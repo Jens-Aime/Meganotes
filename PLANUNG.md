@@ -314,11 +314,19 @@ Meganotes/
 3. Ergebnisse auswerten: Erkennungsqualität, Antwortzeit, Kosten pro Prüfung
 4. Erst dann: MVP
 
-### Offene Fragen an dich
+### Entscheidungen (Stand 02.12.2026)
 
-1. **Plattform:** Nur iPad, oder sollen Android/Windows später wichtig werden? (Das bestimmt, ob Swift die endgültige Wahl bleibt.)
-2. **Fächer-Fokus:** Womit starten wir: Mathe, Sprachen oder alles?
-3. **Zielgruppe:** Schüler (dann Jugendschutz und Eltern-Einwilligung beachten) oder Studierende/Erwachsene?
-4. **Wer entwickelt:** Du allein, mit mir, ein Team? Wie viel Swift-Erfahrung ist vorhanden? Hast du einen Mac?
-5. **Ziel:** Hobby/Lernprojekt oder echtes Produkt im App Store mit Abo?
-6. **Name:** Meganotes oder Meganode?
+| Frage | Entscheidung |
+|---|---|
+| Ziel | **Echtes Produkt im App Store** |
+| Umfang | **GoodNotes-Funktionen + KI-Tutor** (Tutor begleitet beim Lernen: schaut aufs Geschriebene, gibt Hinweise und Verbesserungsvorschläge) |
+| Entwicklung | Claude schreibt den Code, Nutzer testet auf eigenem iPad mit Apple Pencil |
+| KI-Anbindung | **Austauschbarer KI-Anbieter** (`AIProvider`-Schnittstelle). Start mit **Claude**. **Der Nutzer zahlt die KI selbst**: zuerst über einen eigenen API-Schlüssel („Bring your own key“), später optional ein Abo in der App über unser Backend |
+| Name | noch offen: Meganotes (Arbeitstitel), „Free Notes“, „Open Notes“; vor dem Start auf Marken prüfen |
+
+### Noch offene Fragen
+
+1. **Mac vorhanden?** (Sonst Build über GitHub Actions mit macOS-Runnern)
+2. **Fächer-Fokus** für den Tutor-Start: Mathe, Sprachen oder alles?
+3. **Zielgruppe:** Schüler (Jugendschutz, Eltern-Einwilligung) oder Studierende/Erwachsene?
+4. **Plattform später:** Nur iPad/Mac, oder auch Android/Windows?
