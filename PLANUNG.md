@@ -324,9 +324,24 @@ Meganotes/
 | KI-Anbindung | **Austauschbarer KI-Anbieter** (`AIProvider`-Schnittstelle). Start mit **Claude**. **Der Nutzer zahlt die KI selbst**: zuerst über einen eigenen API-Schlüssel („Bring your own key“), später optional ein Abo in der App über unser Backend |
 | Name | noch offen: Meganotes (Arbeitstitel), „Free Notes“, „Open Notes“; vor dem Start auf Marken prüfen |
 
+### Neue Entscheidung (21.12.2026): Zuerst als Web-App
+
+Ohne eigenen Mac und ohne die 99 $/Jahr für Apple starten wir mit einer **Web-App (PWA)**, die sich auf dem iPad über „Teilen → Zum Home-Bildschirm“ wie eine App installieren lässt. Damit testen wir Stift-Gefühl, Bedienung und vor allem den **KI-Tutor**, bevor Geld für die native App ausgegeben wird.
+
+| Bereich | Web-App (jetzt) |
+|---|---|
+| Code | `web/`: TypeScript, React, Vite |
+| Stift | Pointer Events mit Druck (Apple Pencil), `perfect-freehand` für die Strichform, Finger scrollt/zoomt |
+| Speicher | IndexedDB im Browser, nur auf dem Gerät |
+| PDF | Import mit pdf.js, Export mit pdf-lib |
+| KI | Claude direkt aus dem Browser mit eigenem API-Schlüssel des Nutzers |
+| Hosting | fly.io (Static-Server mit nginx), automatisch per GitHub Actions |
+
+Die native Swift-App bleibt das Ziel für den App Store. Datenmodell und Tutor-Prompts aus der Web-App übernehmen wir dann.
+
 ### Noch offene Fragen
 
-1. **Mac vorhanden?** (Sonst Build über GitHub Actions mit macOS-Runnern)
+1. ~~Mac vorhanden?~~ Nein → zuerst Web-App (siehe oben)
 2. **Fächer-Fokus** für den Tutor-Start: Mathe, Sprachen oder alles?
 3. **Zielgruppe:** Schüler (Jugendschutz, Eltern-Einwilligung) oder Studierende/Erwachsene?
 4. **Plattform später:** Nur iPad/Mac, oder auch Android/Windows?

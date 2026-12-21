@@ -1,0 +1,212 @@
+import Anthropic from "@anthropic-ai/sdk";
+import type { HintLevel, ModelId } from "../model/settings";
+
+export interface ChatTurn {
+  role: "user" | "assistant";
+  text: string;
+}
+
+export interface PageContext {
+  imageBase64: string; // PNG/JPEG without data: prefix
+  mediaType: "image/png" | "image/jpeg";
+  pdfText?: string;
+  label: string; // e.g. "Seite 3 von 12" or "Auswahl auf Seite 3"
+}
+
+export interface CheckItem {
+  kind: "error" | "hint" | "good";
+  text: string;
+  region: { x: number; y: number; w: number; h: number };
+}
+
+export interface CheckResult {
+  summary: string;
+  items: CheckItem[];
+}
+
+const LEVEL_TEXT: Record<HintLevel, string> = {
+  hinweis:
+    "Hilfestufe NUR HINWEISE: Zeig, wo etwas nicht stimmt, und gib einen kleinen Denkanstoß oder eine Rückfrage. Verrate keine Lösung und kein Endergebnis.",
+  erklaerung:
+    "Hilfestufe ERKLÄRUNGEN: Erkläre, was falsch ist und welches Prinzip dahintersteckt. Rechne die Aufgabe aber nicht komplett vor.",
+  loesung: "Hilfestufe MIT LÖSUNG: Du darfst den richtigen Lösungsweg Schritt für Schritt zeigen, wenn es hilft.",
+};
+
+function systemPrompt(level: HintLevel) {
+  return `Du bist der Lern-Tutor in der Notiz-App Meganotes. Lernende schreiben mit dem Apple Pencil auf digitalen Seiten (oft Mathe, Physik, Chemie, Sprachen oder Mitschriften) und zeigen dir die Seite als Bild.
+
+Dein Ziel: Die Person soll selbst verstehen und besser werden. Du begleitest sie wie ein guter Nachhilfelehrer: geduldig, ermutigend, ehrlich und konkret.
+
+Regeln:
+- Antworte in der Sprache der Person (meist Deutsch), kurz und klar. Keine langen Einleitungen.
+- ${LEVEL_TEXT[level]}
+- Prüfe Rechnungen Zeile für Zeile und benenne den ERSTEN Fehler genau (welche Zeile, was).
+- Kannst du Handschrift nicht sicher lesen, sag das und frag nach, statt zu raten. Eine falsche Fehlermeldung ist schlimmer als keine.
+- Lob konkret, wenn etwas gut gemacht ist.
+- Gib bei Bedarf Tipps zur Darstellung (Übersicht, Einheiten, saubere Schritte).
+- Schreibe Formeln einfach lesbar (z. B. x², √2, (a+b)/2), kein LaTeX.`;
+}
+
+function client(apiKey: string) {
+  return new Anthropic({ apiKey, dangerouslyAllowBrowser: true, maxRetries: 2 });
+}
+
+/** Server-side fallback on refusals (not available for Haiku). */
+function fallbackParams(model: ModelId) {
+  if (model === "claude-haiku-5-5") return {};
+  return { betas: ["server-side-fallback-2026-07-01"], fallbacks: "default" as const };
+}
+
+function imageBlock(ctx: PageContext): Anthropic.Beta.BetaImageBlockParam {
+  return { type: "image", source: { type: "base64", media_type: ctx.mediaType, data: ctx.imageBase64 } };
+}
+
+function contextText(ctx: PageContext) {
+  let t = `[${ctx.label}]`;
+  if (ctx.pdfText) t += `\nGedruckter Text auf dieser Seite (aus dem PDF): ${ctx.pdfText.slice(0, 6000)}`;
+  return t;
+}
+
+export function friendlyError(e: unknown): string {
+  if (e instanceof Anthropic.AuthenticationError) return "Der API-Schlüssel ist ungültig. Bitte in den Einstellungen prüfen.";
+  if (e instanceof Anthropic.PermissionDeniedError) return "Dieser API-Schlüssel hat keinen Zugriff auf das Modell.";
+  if (e instanceof Anthropic.RateLimitError) return "Zu viele Anfragen oder Guthaben aufgebraucht. Bitte kurz warten oder Guthaben prüfen.";
+  if (e instanceof Anthropic.BadRequestError) return `Anfrage abgelehnt: ${e.message}`;
+  if (e instanceof Anthropic.APIConnectionError) return "Keine Verbindung zu Claude. Bist du online?";
+  if (e instanceof Anthropic.APIError) return `Fehler von Claude (${e.status ?? "?"}): ${e.message}`;
+  return e instanceof Error ? e.message : String(e);
+}
+
+const CHECK_SCHEMA = {
+  type: "object",
+  additionalProperties: false,
+  required: ["summary", "items"],
+  properties: {
+    summary: { type: "string", description: "1-3 kurze Sätze Gesamteindruck an die lernende Person" },
+    items: {
+      type: "array",
+      items: {
+        type: "object",
+        additionalProperties: false,
+        required: ["kind", "text", "region"],
+        properties: {
+          kind: { type: "string", enum: ["error", "hint", "good"] },
+          text: { type: "string", description: "Rückmeldung zu genau dieser Stelle" },
+          region: {
+            type: "object",
+            additionalProperties: false,
+            required: ["x", "y", "w", "h"],
+            description: "Bereich im Bild, relativ zur Bildgröße (0 bis 1), x/y = obere linke Ecke",
+            properties: {
+              x: { type: "number" },
+              y: { type: "number" },
+              w: { type: "number" },
+              h: { type: "number" },
+            },
+          },
+        },
+      },
+    },
+  },
+};
+
+export async function checkPage(opts: {
+  apiKey: string;
+  model: ModelId;
+  level: HintLevel;
+  page: PageContext;
+  focus?: string;
+  signal?: AbortSignal;
+}): Promise<CheckResult> {
+  const res = await client(opts.apiKey).beta.messages.create(
+    {
+      model: opts.model,
+      max_tokens: 16000,
+      system: systemPrompt(opts.level),
+      output_config: { effort: "medium", format: { type: "json_schema", schema: CHECK_SCHEMA } },
+      ...fallbackParams(opts.model),
+      messages: [
+        {
+          role: "user",
+          content: [
+            imageBlock(opts.page),
+            {
+              type: "text",
+              text: `${contextText(opts.page)}
+
+Prüfe diese Seite. Gib höchstens 6 Rückmeldungen zu konkreten Stellen (Fehler, Hinweise oder Lob) mit dem Bereich im Bild, in dem sie stehen. Ist die Seite leer oder nicht lesbar, gib keine Rückmeldungen und sag es in der Zusammenfassung.${opts.focus ? `\nBesonderer Wunsch der Person: ${opts.focus}` : ""}`,
+            },
+          ],
+        },
+      ],
+    },
+    { signal: opts.signal },
+  );
+  if (res.stop_reason === "refusal") throw new Error("Claude hat diese Anfrage abgelehnt.");
+  const text = res.content.flatMap((b) => (b.type === "text" ? [b.text] : [])).join("");
+  try {
+    const parsed = JSON.parse(text) as CheckResult;
+    parsed.items = (parsed.items ?? []).map((it) => ({
+      ...it,
+      region: clampRegion(it.region),
+    }));
+    return parsed;
+  } catch {
+    return { summary: text || "Keine Antwort erhalten.", items: [] };
+  }
+}
+
+function clampRegion(r: CheckItem["region"]) {
+  const c = (v: number) => Math.max(0, Math.min(1, Number.isFinite(v) ? v : 0));
+  // some answers come in percent; normalize
+  const scale = Math.max(r.x, r.y, r.w, r.h) > 1.5 ? 100 : 1;
+  const x = c(r.x / scale),
+    y = c(r.y / scale);
+  return { x, y, w: Math.max(0.02, Math.min(1 - x, c(r.w / scale))), h: Math.max(0.015, Math.min(1 - y, c(r.h / scale))) };
+}
+
+export async function chat(opts: {
+  apiKey: string;
+  model: ModelId;
+  level: HintLevel;
+  history: ChatTurn[];
+  question: string;
+  page?: PageContext;
+  onText: (delta: string) => void;
+  signal?: AbortSignal;
+}): Promise<string> {
+  const messages: Anthropic.Beta.BetaMessageParam[] = opts.history.map((t) => ({ role: t.role, content: t.text }));
+  const content: Anthropic.Beta.BetaContentBlockParam[] = [];
+  if (opts.page) {
+    content.push(imageBlock(opts.page));
+    content.push({ type: "text", text: contextText(opts.page) });
+  }
+  content.push({ type: "text", text: opts.question });
+  messages.push({ role: "user", content });
+
+  const stream = client(opts.apiKey).beta.messages.stream(
+    {
+      model: opts.model,
+      max_tokens: 16000,
+      system: systemPrompt(opts.level),
+      output_config: { effort: "medium" },
+      ...fallbackParams(opts.model),
+      messages,
+    },
+    { signal: opts.signal },
+  );
+  stream.on("text", (t) => opts.onText(t));
+  const final = await stream.finalMessage();
+  if (final.stop_reason === "refusal") throw new Error("Claude hat diese Anfrage abgelehnt.");
+  return final.content.flatMap((b) => (b.type === "text" ? [b.text] : [])).join("");
+}
+
+export async function canvasToBase64(c: HTMLCanvasElement): Promise<Pick<PageContext, "imageBase64" | "mediaType">> {
+  let url = c.toDataURL("image/png");
+  let mediaType: PageContext["mediaType"] = "image/png";
+  if (url.length > 3_500_000) {
+    url = c.toDataURL("image/jpeg", 0.88);
+    mediaType = "image/jpeg";
+  }
+  return { imageBase64: url.slice(url.indexOf(",") + 1), mediaType };
+}

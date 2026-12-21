@@ -1,0 +1,83 @@
+// Core data model. All page coordinates are in PDF points (1/72 inch).
+
+export type Template = "blank" | "lined" | "grid" | "dotted" | "cornell";
+
+export type PenKind = "fountain" | "ballpoint" | "brush";
+
+/** [x, y, pressure] in page points */
+export type Point = [number, number, number];
+
+export interface Stroke {
+  id: string;
+  kind: "pen" | "highlighter";
+  pen?: PenKind;
+  color: string;
+  size: number; // nominal width in points
+  points: Point[];
+  /** input had no real pressure (mouse/finger): simulate it from speed */
+  sim?: boolean;
+}
+
+export interface PdfBackground {
+  fileId: string;
+  pageIndex: number; // 0-based
+}
+
+/** A note the tutor left on the page (normalized 0..1 region). */
+export interface TutorMark {
+  id: string;
+  kind: "error" | "hint" | "good";
+  text: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export interface Page {
+  id: string;
+  notebookId: string;
+  width: number;
+  height: number;
+  template: Template;
+  paper: string; // paper color
+  pdf?: PdfBackground;
+  strokes: Stroke[];
+  marks?: TutorMark[];
+  updatedAt: number;
+}
+
+export interface Notebook {
+  id: string;
+  title: string;
+  cover: string; // cover color
+  pageIds: string[];
+  createdAt: number;
+  updatedAt: number;
+  folderId?: string | null;
+  favorite?: boolean;
+  trashedAt?: number | null;
+  lastPage?: number;
+}
+
+export interface StoredFile {
+  id: string;
+  name: string;
+  type: string;
+  data: Blob;
+}
+
+export const A4 = { width: 595.28, height: 841.89 };
+
+export const COVER_COLORS = [
+  "#2f4b7c",
+  "#c0504d",
+  "#3f8f6b",
+  "#d9a43a",
+  "#7a4f9a",
+  "#3a3a3a",
+  "#5aa3c8",
+  "#e07a5f",
+];
+
+export const PAPER_COLORS = ["#ffffff", "#fbf7ec", "#f2f2f2", "#23262b"];

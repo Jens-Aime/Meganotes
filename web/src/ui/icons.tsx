@@ -1,0 +1,154 @@
+// Simple line icons (own design, 24x24, stroke = currentColor)
+import type { ReactNode } from "react";
+
+function I({ children, size = 22 }: { children: ReactNode; size?: number }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.8}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      {children}
+    </svg>
+  );
+}
+
+export const Icon = {
+  back: () => (
+    <I>
+      <path d="M15 5l-7 7 7 7" />
+    </I>
+  ),
+  plus: () => (
+    <I>
+      <path d="M12 5v14M5 12h14" />
+    </I>
+  ),
+  pen: () => (
+    <I>
+      <path d="M4 20l1.5-5L16 4.5a2.1 2.1 0 013 3L8.5 18 4 20z" />
+      <path d="M14 6.5l3 3" />
+    </I>
+  ),
+  highlighter: () => (
+    <I>
+      <path d="M9 15l-3 3v2h4l3-3" />
+      <path d="M9 15l7-9 3 3-9 7-1-1z" />
+      <path d="M4 21h16" opacity={0.4} />
+    </I>
+  ),
+  eraser: () => (
+    <I>
+      <path d="M8 20h12" />
+      <path d="M4.5 14.5l9-9a2 2 0 012.8 0l3.2 3.2a2 2 0 010 2.8L12 19H8.5l-4-4a.4.4 0 010-.5z" />
+      <path d="M9 10l5 5" />
+    </I>
+  ),
+  lasso: () => (
+    <I>
+      <ellipse cx="12" cy="9" rx="8" ry="5" strokeDasharray="3 2.5" />
+      <path d="M8 13c-1 2 0 4 2 4s2 2 1 4" />
+    </I>
+  ),
+  undo: () => (
+    <I>
+      <path d="M9 7L4 12l5 5" />
+      <path d="M4 12h11a5 5 0 010 10h-2" />
+    </I>
+  ),
+  redo: () => (
+    <I>
+      <path d="M15 7l5 5-5 5" />
+      <path d="M20 12H9a5 5 0 000 10h2" />
+    </I>
+  ),
+  pages: () => (
+    <I>
+      <rect x="4" y="4" width="7" height="9" rx="1.5" />
+      <rect x="13" y="4" width="7" height="9" rx="1.5" />
+      <rect x="4" y="15" width="7" height="5" rx="1.5" />
+      <rect x="13" y="15" width="7" height="5" rx="1.5" />
+    </I>
+  ),
+  tutor: () => (
+    <I>
+      <path d="M12 3l1.8 4.2L18 9l-4.2 1.8L12 15l-1.8-4.2L6 9l4.2-1.8z" />
+      <path d="M18 15l.9 2.1L21 18l-2.1.9L18 21l-.9-2.1L15 18l2.1-.9z" />
+    </I>
+  ),
+  share: () => (
+    <I>
+      <path d="M12 15V3M7.5 7.5L12 3l4.5 4.5" />
+      <path d="M5 12v7a2 2 0 002 2h10a2 2 0 002-2v-7" />
+    </I>
+  ),
+  more: () => (
+    <I>
+      <circle cx="5" cy="12" r="1.2" fill="currentColor" />
+      <circle cx="12" cy="12" r="1.2" fill="currentColor" />
+      <circle cx="19" cy="12" r="1.2" fill="currentColor" />
+    </I>
+  ),
+  settings: () => (
+    <I>
+      <circle cx="12" cy="12" r="3" />
+      <path d="M19.4 15a1.7 1.7 0 00.3 1.8l.1.1a2 2 0 11-2.8 2.8l-.1-.1a1.7 1.7 0 00-1.8-.3 1.7 1.7 0 00-1 1.5V21a2 2 0 11-4 0v-.1a1.7 1.7 0 00-1.1-1.5 1.7 1.7 0 00-1.8.3l-.1.1a2 2 0 11-2.8-2.8l.1-.1a1.7 1.7 0 00.3-1.8 1.7 1.7 0 00-1.5-1H3a2 2 0 110-4h.1a1.7 1.7 0 001.5-1.1 1.7 1.7 0 00-.3-1.8l-.1-.1a2 2 0 112.8-2.8l.1.1a1.7 1.7 0 001.8.3H9a1.7 1.7 0 001-1.5V3a2 2 0 114 0v.1a1.7 1.7 0 001 1.5 1.7 1.7 0 001.8-.3l.1-.1a2 2 0 112.8 2.8l-.1.1a1.7 1.7 0 00-.3 1.8V9a1.7 1.7 0 001.5 1H21a2 2 0 110 4h-.1a1.7 1.7 0 00-1.5 1z" />
+    </I>
+  ),
+  trash: () => (
+    <I>
+      <path d="M4 7h16M10 11v6M14 11v6" />
+      <path d="M6 7l1 13h10l1-13M9 7V4h6v3" />
+    </I>
+  ),
+  copy: () => (
+    <I>
+      <rect x="8" y="8" width="12" height="12" rx="2" />
+      <path d="M16 8V6a2 2 0 00-2-2H6a2 2 0 00-2 2v8a2 2 0 002 2h2" />
+    </I>
+  ),
+  check: () => (
+    <I>
+      <path d="M5 12.5l4.5 4.5L19 7" />
+    </I>
+  ),
+  close: () => (
+    <I>
+      <path d="M6 6l12 12M18 6L6 18" />
+    </I>
+  ),
+  send: () => (
+    <I>
+      <path d="M5 12h14M13 6l6 6-6 6" />
+    </I>
+  ),
+  file: () => (
+    <I>
+      <path d="M14 3H7a2 2 0 00-2 2v14a2 2 0 002 2h10a2 2 0 002-2V8z" />
+      <path d="M14 3v5h5" />
+    </I>
+  ),
+  finger: () => (
+    <I>
+      <path d="M9 11V5a1.5 1.5 0 013 0v5" />
+      <path d="M12 10V9a1.5 1.5 0 013 0v2M15 11a1.5 1.5 0 013 0v3a7 7 0 01-7 7h-.5a6 6 0 01-4.8-2.4L3.5 15a1.5 1.5 0 012.3-1.9L9 16" />
+    </I>
+  ),
+  search: () => (
+    <I>
+      <circle cx="11" cy="11" r="6.5" />
+      <path d="M20 20l-4-4" />
+    </I>
+  ),
+  zoomFit: () => (
+    <I>
+      <path d="M4 9V5a1 1 0 011-1h4M15 4h4a1 1 0 011 1v4M20 15v4a1 1 0 01-1 1h-4M9 20H5a1 1 0 01-1-1v-4" />
+    </I>
+  ),
+};

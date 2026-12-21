@@ -1,0 +1,531 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { Notebook, Page, Template, TutorMark } from "../model/types";
+import { deletePage, getNotebook, getPages, newPage, saveNotebook, savePage } from "../model/db";
+import { uid } from "../model/ids";
+import { getSettings, updateSettings, useSettings } from "../model/settings";
+import { NoteEngine, type Selection, type ToolState } from "./engine";
+import { Toolbar, PEN_COLORS, PEN_SIZES, HL_COLORS, HL_SIZES, ERASER_SIZES } from "./Toolbar";
+import { PageSidebar } from "./PageSidebar";
+import { TutorPanel, type TutorRequest } from "../tutor/TutorPanel";
+import { canvasToBase64 } from "../tutor/claude";
+import { renderPageImage } from "../ink/pageRender";
+import { pdfPageText } from "../pdf/pdf";
+import { exportPdf, downloadBytes } from "../pdf/export";
+import { Icon } from "../ui/icons";
+import { Menu, Popover, type MenuItem } from "../ui/Menu";
+import { TemplatePicker } from "../ui/TemplatePicker";
+
+const TOOLS_KEY = "meganotes.tools.v1";
+
+function loadTools(): ToolState {
+  const base: ToolState = {
+    tool: "pen",
+    penKind: "fountain",
+    penColor: PEN_COLORS[0],
+    penSize: PEN_SIZES[1],
+    hlColor: HL_COLORS[0],
+    hlSize: HL_SIZES[1],
+    eraserSize: ERASER_SIZES[1],
+    fingerDraw: getSettings().fingerDraw,
+  };
+  try {
+    const raw = localStorage.getItem(TOOLS_KEY);
+    if (raw) return { ...base, ...JSON.parse(raw), fingerDraw: getSettings().fingerDraw };
+  } catch {
+    /* ignore */
+  }
+  return base;
+}
+
+export function Editor({
+  notebookId,
+  onClose,
+  onOpenSettings,
+}: {
+  notebookId: string;
+  onClose: () => void;
+  onOpenSettings: () => void;
+}) {
+  const settings = useSettings();
+  const hostRef = useRef<HTMLDivElement>(null);
+  const engineRef = useRef<NoteEngine | null>(null);
+  const [nb, setNb] = useState<Notebook | null>(null);
+  const nbRef = useRef<Notebook | null>(null);
+  const [pages, setPages] = useState<Page[]>([]);
+  const [missing, setMissing] = useState(false);
+  const [tools, setTools] = useState<ToolState>(loadTools);
+  const [hist, setHist] = useState({ undo: false, redo: false });
+  const [current, setCurrent] = useState(0);
+  const [showPages, setShowPages] = useState(() => window.innerWidth > 1000);
+  const [showTutor, setShowTutor] = useState(false);
+  const [selection, setSelection] = useState<Selection | null>(null);
+  const [selRect, setSelRect] = useState<{ x: number; y: number; w: number; h: number } | null>(null);
+  const [moreMenu, setMoreMenu] = useState<DOMRect | null>(null);
+  const [tplPopover, setTplPopover] = useState<DOMRect | null>(null);
+  const [focusMark, setFocusMark] = useState<string | null>(null);
+  const [tutorReq, setTutorReq] = useState<TutorRequest | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
+  const [editingTitle, setEditingTitle] = useState(false);
+  const saveTimers = useRef(new Map<string, number>());
+  const pendingPages = useRef(new Map<string, Page>());
+  const thumbTimer = useRef(0);
+
+  // ---------------------------------------------------------------- persistence
+
+  const flushPage = useCallback((id: string) => {
+    const p = pendingPages.current.get(id);
+    if (!p) return;
+    pendingPages.current.delete(id);
+    void savePage(p);
+  }, []);
+
+  const queueSave = useCallback(
+    (p: Page) => {
+      pendingPages.current.set(p.id, p);
+      const t = saveTimers.current.get(p.id);
+      if (t) clearTimeout(t);
+      saveTimers.current.set(
+        p.id,
+        window.setTimeout(() => flushPage(p.id), 600),
+      );
+      const n = nbRef.current;
+      if (n) {
+        const upd = { ...n, updatedAt: Date.now() };
+        nbRef.current = upd;
+        void saveNotebook(upd);
+      }
+    },
+    [flushPage],
+  );
+
+  useEffect(() => {
+    const flushAll = () => {
+      for (const id of [...pendingPages.current.keys()]) flushPage(id);
+    };
+    const vis = () => document.visibilityState === "hidden" && flushAll();
+    document.addEventListener("visibilitychange", vis);
+    window.addEventListener("pagehide", flushAll);
+    return () => {
+      flushAll();
+      document.removeEventListener("visibilitychange", vis);
+      window.removeEventListener("pagehide", flushAll);
+    };
+  }, [flushPage]);
+
+  const syncPagesState = useCallback(() => {
+    // thumbnails don't need every stroke; refresh the sidebar at most ~2x/s
+    if (thumbTimer.current) return;
+    thumbTimer.current = window.setTimeout(() => {
+      thumbTimer.current = 0;
+      if (engineRef.current) setPages([...engineRef.current.pages]);
+    }, 500);
+  }, []);
+
+  // ---------------------------------------------------------------- engine
+
+  useEffect(() => {
+    let alive = true;
+    const engine = new NoteEngine(hostRef.current!, tools, {
+      onPageChanged: (p) => {
+        queueSave(p);
+        syncPagesState();
+      },
+      onHistory: (u, r) => setHist({ undo: u, redo: r }),
+      onView: (i) => {
+        setCurrent(i);
+        if (engine.selection) setSelRect(engine.selectionScreenRect());
+      },
+      onSelection: (sel) => {
+        setSelection(sel);
+        setSelRect(sel ? engine.selectionScreenRect() : null);
+      },
+      onMarkTap: (_page, mark) => {
+        setShowTutor(true);
+        setFocusMark(mark.id);
+      },
+      onPenDetected: () => {
+        if (getSettings().fingerDraw && !localStorage.getItem("meganotes.penSeen")) {
+          localStorage.setItem("meganotes.penSeen", "1");
+          updateSettings({ fingerDraw: false });
+          setTools((t) => ({ ...t, fingerDraw: false }));
+        }
+      },
+    });
+    engineRef.current = engine;
+    engine.setDarkDesk(getSettings().darkDesk);
+    (async () => {
+      const n = await getNotebook(notebookId);
+      if (!alive) return;
+      if (!n) {
+        setMissing(true);
+        return;
+      }
+      const ps = await getPages(n);
+      if (!alive) return;
+      nbRef.current = n;
+      setNb(n);
+      setPages(ps);
+      engine.setPages(ps, false);
+      if (n.lastPage && n.lastPage < ps.length) {
+        engine.scrollToPage(n.lastPage);
+        setCurrent(n.lastPage);
+      }
+    })();
+    return () => {
+      alive = false;
+      engine.destroy();
+      engineRef.current = null;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [notebookId]);
+
+  useEffect(() => {
+    if (engineRef.current) engineRef.current.tools = tools;
+    try {
+      const { fingerDraw: _f, ...rest } = tools;
+      localStorage.setItem(TOOLS_KEY, JSON.stringify(rest));
+    } catch {
+      /* ignore */
+    }
+    if (tools.fingerDraw !== getSettings().fingerDraw) updateSettings({ fingerDraw: tools.fingerDraw });
+    if (tools.tool !== "lasso") engineRef.current?.clearSelection();
+  }, [tools]);
+
+  useEffect(() => {
+    setTools((t) => (t.fingerDraw === settings.fingerDraw ? t : { ...t, fingerDraw: settings.fingerDraw }));
+    engineRef.current?.setDarkDesk(settings.darkDesk);
+  }, [settings.fingerDraw, settings.darkDesk]);
+
+  // remember the last page
+  useEffect(() => {
+    const n = nbRef.current;
+    if (!n || n.lastPage === current) return;
+    const t = setTimeout(() => {
+      const upd = { ...nbRef.current!, lastPage: current };
+      nbRef.current = upd;
+      void saveNotebook(upd);
+    }, 800);
+    return () => clearTimeout(t);
+  }, [current]);
+
+  // keyboard shortcuts (iPad keyboard / desktop)
+  useEffect(() => {
+    const k = (e: KeyboardEvent) => {
+      if ((e.target as HTMLElement)?.closest("input,textarea")) return;
+      const mod = e.metaKey || e.ctrlKey;
+      if (mod && e.key.toLowerCase() === "z") {
+        e.preventDefault();
+        if (e.shiftKey) engineRef.current?.redo();
+        else engineRef.current?.undo();
+      } else if ((e.key === "Backspace" || e.key === "Delete") && engineRef.current?.selection) {
+        engineRef.current.deleteSelection();
+      }
+    };
+    window.addEventListener("keydown", k);
+    return () => window.removeEventListener("keydown", k);
+  }, []);
+
+  const flash = (t: string) => {
+    setToast(t);
+    setTimeout(() => setToast(null), 2200);
+  };
+
+  // ---------------------------------------------------------------- page ops
+
+  const setAllPages = (ps: Page[], n: Notebook) => {
+    nbRef.current = n;
+    setNb(n);
+    setPages(ps);
+    engineRef.current?.setPages(ps);
+    void saveNotebook(n);
+  };
+
+  const addPage = async (after = current, template?: Template) => {
+    const e = engineRef.current!;
+    const n = nbRef.current!;
+    const ref = e.pages[after] ?? e.pages[e.pages.length - 1];
+    const p = newPage(n.id, template ?? (ref?.pdf ? "blank" : (ref?.template ?? "lined")), ref?.paper ?? "#ffffff", ref && !ref.pdf ? ref : undefined);
+    await savePage(p);
+    const ps = [...e.pages];
+    ps.splice(after + 1, 0, p);
+    setAllPages(ps, { ...n, pageIds: ps.map((x) => x.id), updatedAt: Date.now() });
+    setTimeout(() => e.scrollToPage(after + 1), 30);
+  };
+
+  const duplicatePage = async () => {
+    const e = engineRef.current!;
+    const n = nbRef.current!;
+    const src = e.pages[current];
+    if (!src) return;
+    const p: Page = { ...src, id: uid(), strokes: src.strokes.map((s) => ({ ...s, id: uid() })), marks: [], updatedAt: Date.now() };
+    await savePage(p);
+    const ps = [...e.pages];
+    ps.splice(current + 1, 0, p);
+    setAllPages(ps, { ...n, pageIds: ps.map((x) => x.id), updatedAt: Date.now() });
+    setTimeout(() => e.scrollToPage(current + 1), 30);
+  };
+
+  const removePage = async () => {
+    const e = engineRef.current!;
+    const n = nbRef.current!;
+    if (e.pages.length <= 1) {
+      flash("Ein Notizbuch braucht mindestens eine Seite.");
+      return;
+    }
+    if (!confirm(`Seite ${current + 1} löschen?`)) return;
+    const p = e.pages[current];
+    const ps = e.pages.filter((x) => x.id !== p.id);
+    await deletePage(p.id);
+    e.resetHistory();
+    setAllPages(ps, { ...n, pageIds: ps.map((x) => x.id), updatedAt: Date.now() });
+  };
+
+  const changeTemplate = (t: Template) => {
+    const e = engineRef.current!;
+    const p = e.pages[current];
+    if (!p || p.pdf) return;
+    const np = { ...p, template: t, updatedAt: Date.now() };
+    e.pageUpdated(np);
+    queueSave(np);
+    setPages([...e.pages]);
+  };
+
+  const doExport = async () => {
+    const n = nbRef.current;
+    const e = engineRef.current;
+    if (!n || !e) return;
+    flash("PDF wird erstellt …");
+    try {
+      const bytes = await exportPdf(n, e.pages);
+      downloadBytes(bytes, `${n.title || "Notizbuch"}.pdf`);
+    } catch (err) {
+      alert("Export fehlgeschlagen: " + (err instanceof Error ? err.message : err));
+    }
+  };
+
+  // ---------------------------------------------------------------- tutor
+
+  const getContext = async (scope: "page" | "selection") => {
+    const e = engineRef.current;
+    if (!e) return null;
+    let page = e.pages[e.currentIndex()];
+    let region: { x: number; y: number; w: number; h: number } | undefined;
+    if (scope === "selection" && e.selection) {
+      page = e.selectionPage() ?? page;
+      const b = e.selection.bbox;
+      const pad = 24;
+      const x = Math.max(0, b.x - pad),
+        y = Math.max(0, b.y - pad);
+      region = { x, y, w: Math.min(page.width - x, b.w + pad * 2), h: Math.min(page.height - y, b.h + pad * 2) };
+    }
+    if (!page) return null;
+    const index = e.pages.indexOf(page);
+    const canvas = await renderPageImage(page, region ? 1200 : 1568, region);
+    const img = await canvasToBase64(canvas);
+    const pdfText = page.pdf ? await pdfPageText(page.pdf.fileId, page.pdf.pageIndex) : undefined;
+    const label = region
+      ? `Ausschnitt (mit dem Lasso markiert) von Seite ${index + 1} im Notizbuch „${nbRef.current?.title ?? ""}“`
+      : `Seite ${index + 1} von ${e.pages.length} im Notizbuch „${nbRef.current?.title ?? ""}“`;
+    const preview = canvas.toDataURL("image/jpeg", 0.7);
+    return { ctx: { ...img, pdfText, label }, page, preview };
+  };
+
+  const setMarks = (page: Page, marks: TutorMark[]) => {
+    const e = engineRef.current!;
+    const cur = e.pages.find((p) => p.id === page.id) ?? page;
+    const np = { ...cur, marks };
+    e.pageUpdated(np, false);
+    queueSave(np);
+  };
+
+  const clearMarks = () => {
+    const e = engineRef.current!;
+    for (const p of e.pages) {
+      if (p.marks?.length) {
+        const np = { ...p, marks: [] };
+        e.pageUpdated(np, false);
+        queueSave(np);
+      }
+    }
+    setFocusMark(null);
+  };
+
+  const askAboutSelection = () => {
+    setShowTutor(true);
+    setTutorReq({
+      id: uid(),
+      scope: "selection",
+      question: "Schau dir diese markierte Stelle an. Stimmt das so? Gib mir eine Rückmeldung.",
+    });
+  };
+
+  // ---------------------------------------------------------------- render
+
+  const moreItems: MenuItem[] = [
+    { label: "Seite danach einfügen", icon: <Icon.plus />, onClick: () => void addPage() },
+    { label: "Seite duplizieren", icon: <Icon.copy />, onClick: () => void duplicatePage() },
+    {
+      label: "Vorlage dieser Seite ändern",
+      onClick: () => setTplPopover(new DOMRect(window.innerWidth - 300, 60, 280, 0)),
+    },
+    { label: "Als PDF exportieren", icon: <Icon.share />, onClick: () => void doExport() },
+    { label: "An Breite anpassen", icon: <Icon.zoomFit />, onClick: () => engineRef.current?.fitWidth() },
+    { label: "Einstellungen", icon: <Icon.settings />, onClick: onOpenSettings },
+    { label: "Seite löschen", icon: <Icon.trash />, danger: true, onClick: () => void removePage() },
+  ];
+
+  if (missing) {
+    return (
+      <div className="empty">
+        <h2>Notizbuch nicht gefunden</h2>
+        <button className="btn primary" onClick={onClose}>
+          Zur Bibliothek
+        </button>
+      </div>
+    );
+  }
+
+  const curPage = pages[current];
+
+  return (
+    <div className="editor">
+      <header className="nav">
+        <div className="nav-left">
+          <button className="icon-btn" onClick={onClose} aria-label="Zurück zur Bibliothek">
+            <Icon.back />
+          </button>
+          <button
+            className={"icon-btn" + (showPages ? " active" : "")}
+            onClick={() => setShowPages(!showPages)}
+            aria-label="Seitenübersicht"
+          >
+            <Icon.pages />
+          </button>
+          <button className="icon-btn" disabled={!hist.undo} onClick={() => engineRef.current?.undo()} aria-label="Rückgängig">
+            <Icon.undo />
+          </button>
+          <button className="icon-btn" disabled={!hist.redo} onClick={() => engineRef.current?.redo()} aria-label="Wiederholen">
+            <Icon.redo />
+          </button>
+        </div>
+        <div className="nav-title">
+          {editingTitle && nb ? (
+            <input
+              className="title-input"
+              autoFocus
+              defaultValue={nb.title}
+              onBlur={(e) => {
+                const t = e.target.value.trim() || nb.title;
+                const n = { ...nbRef.current!, title: t, updatedAt: Date.now() };
+                nbRef.current = n;
+                setNb(n);
+                void saveNotebook(n);
+                setEditingTitle(false);
+              }}
+              onKeyDown={(e) => e.key === "Enter" && (e.target as HTMLInputElement).blur()}
+            />
+          ) : (
+            <button className="title-btn" onClick={() => setEditingTitle(true)}>
+              {nb?.title ?? ""}
+            </button>
+          )}
+        </div>
+        <div className="nav-right">
+          <button
+            className={"tutor-btn" + (showTutor ? " active" : "")}
+            onClick={() => setShowTutor(!showTutor)}
+            aria-label="Tutor"
+          >
+            <Icon.tutor />
+            <span>Tutor</span>
+          </button>
+          <button className="icon-btn" onClick={() => void doExport()} aria-label="Exportieren">
+            <Icon.share />
+          </button>
+          <button className="icon-btn" onClick={(e) => setMoreMenu(e.currentTarget.getBoundingClientRect())} aria-label="Mehr">
+            <Icon.more />
+          </button>
+        </div>
+      </header>
+
+      <Toolbar tools={tools} onChange={(p) => setTools((t) => ({ ...t, ...p }))} />
+
+      <div className="workspace">
+        {showPages && (
+          <PageSidebar
+            pages={pages}
+            current={current}
+            onSelect={(i) => {
+              engineRef.current?.scrollToPage(i);
+              setCurrent(i);
+            }}
+            onAdd={() => void addPage(pages.length - 1)}
+          />
+        )}
+        <div className="canvas-wrap">
+          <div ref={hostRef} className="canvas-host" />
+          {selection && selRect && (
+            <div
+              className="sel-menu"
+              style={{
+                left: Math.max(8, selRect.x + selRect.w / 2),
+                top: Math.max(8, selRect.y - 52),
+              }}
+            >
+              <button onClick={() => engineRef.current?.deleteSelection()}>Löschen</button>
+              <button onClick={() => engineRef.current?.duplicateSelection()}>Duplizieren</button>
+              <span className="sel-colors">
+                {PEN_COLORS.map((c) => (
+                  <button
+                    key={c}
+                    className="color-dot tiny"
+                    style={{ ["--c" as string]: c }}
+                    onClick={() => engineRef.current?.recolorSelection(c)}
+                    aria-label={`Farbe ${c}`}
+                  />
+                ))}
+              </span>
+              <button className="sel-tutor" onClick={askAboutSelection}>
+                <Icon.tutor /> Tutor fragen
+              </button>
+            </div>
+          )}
+          <div className="page-pill">
+            <span>
+              {pages.length ? current + 1 : 0} / {pages.length}
+            </span>
+            <button onClick={() => void addPage()} aria-label="Seite hinzufügen">
+              <Icon.plus />
+            </button>
+          </div>
+        </div>
+        {showTutor && nb && (
+          <TutorPanel
+            notebookId={nb.id}
+            getContext={getContext}
+            onMarks={setMarks}
+            onClearMarks={clearMarks}
+            focusMarkId={focusMark}
+            request={tutorReq}
+            onClose={() => setShowTutor(false)}
+            onOpenSettings={onOpenSettings}
+          />
+        )}
+      </div>
+
+      {moreMenu && <Menu anchor={moreMenu} items={moreItems} onClose={() => setMoreMenu(null)} />}
+      {tplPopover && curPage && (
+        <Popover anchor={tplPopover} onClose={() => setTplPopover(null)} width={460}>
+          <div className="tpl-pop">
+            {curPage.pdf ? (
+              <p className="hint">Diese Seite ist eine PDF-Seite. Die Vorlage gilt nur für leere Seiten.</p>
+            ) : (
+              <TemplatePicker template={curPage.template} paper={curPage.paper} onTemplate={(t) => changeTemplate(t)} />
+            )}
+          </div>
+        </Popover>
+      )}
+      {toast && <div className="toast">{toast}</div>}
+    </div>
+  );
+}
