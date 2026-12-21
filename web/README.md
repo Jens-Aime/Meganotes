@@ -12,9 +12,9 @@ npm run build    # Produktions-Build nach dist/
 
 ## Veröffentlichen (fly.io)
 
-Jeder Push auf den Entwicklungs-Branch baut die App per GitHub Actions
-(`.github/workflows/deploy-web.yml`) und veröffentlicht sie auf fly.io,
-sobald das GitHub-Secret `FLY_API_TOKEN` hinterlegt ist.
+fly.io ist direkt mit dem GitHub-Repository verbunden und baut mit
+`Dockerfile` und `fly.toml` im Hauptordner. GitHub Actions
+(`.github/workflows/web-build.yml`) prüft bei jedem Push, ob die App baut.
 
 ## Aufbau
 

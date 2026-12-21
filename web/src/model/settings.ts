@@ -3,8 +3,13 @@ import { useSyncExternalStore } from "react";
 export type HintLevel = "hinweis" | "erklaerung" | "loesung";
 export type ModelId = "claude-opus-5-5" | "claude-sonnet-5-5" | "claude-haiku-5-5";
 
+export type Provider = "anthropic" | "openrouter";
+
 export interface Settings {
+  provider: Provider;
   apiKey: string;
+  openrouterKey: string;
+  openrouterModel: string;
   model: ModelId;
   hintLevel: HintLevel;
   fingerDraw: boolean;
@@ -13,7 +18,10 @@ export interface Settings {
 
 const KEY = "meganotes.settings.v1";
 const defaults: Settings = {
+  provider: "anthropic",
   apiKey: "",
+  openrouterKey: "",
+  openrouterModel: "qwen/qwen3-vl-235b-a22b-instruct",
   model: "claude-opus-5-5",
   hintLevel: "hinweis",
   fingerDraw: false,
@@ -67,4 +75,12 @@ export const HINT_LEVELS: { id: HintLevel; name: string; note: string }[] = [
   { id: "hinweis", name: "Nur Hinweise", note: "zeigt, wo etwas nicht stimmt, verrät keine Lösung" },
   { id: "erklaerung", name: "Erklärungen", note: "erklärt Fehler und Prinzip, rechnet nicht vor" },
   { id: "loesung", name: "Mit Lösung", note: "darf den richtigen Weg zeigen" },
+];
+
+/** Open-weight models with image input on OpenRouter (IDs can change; any ID can be typed in). */
+export const OPEN_MODELS: { id: string; name: string; note: string }[] = [
+  { id: "qwen/qwen3-vl-235b-a22b-instruct", name: "Qwen3-VL 235B", note: "stärkstes offenes Modell für Bilder und Handschrift" },
+  { id: "qwen/qwen3-vl-30b-a3b-instruct", name: "Qwen3-VL 30B", note: "kleiner, schneller, noch günstiger" },
+  { id: "meta-llama/llama-4-maverick", name: "Llama 4 Maverick", note: "Meta, versteht Bilder" },
+  { id: "google/gemma-3-27b-it", name: "Gemma 3 27B", note: "Google, sehr günstig" },
 ];

@@ -1,0 +1,33 @@
+// Picks the AI provider from the settings, so the tutor UI doesn't care which one runs.
+import type { Settings } from "../model/settings";
+import { chat as claudeChat, checkPage as claudeCheck, friendlyError, type ChatTurn, type PageContext } from "./claude";
+import { orChat, orCheckPage, openRouterError } from "./openrouter";
+
+export function hasKey(s: Settings) {
+  return s.provider === "openrouter" ? !!s.openrouterKey : !!s.apiKey;
+}
+
+export function modelLabel(s: Settings, claudeName: string) {
+  return s.provider === "openrouter" ? s.openrouterModel : claudeName;
+}
+
+export function checkPage(s: Settings, page: PageContext, signal?: AbortSignal) {
+  if (s.provider === "openrouter") {
+    return orCheckPage({ apiKey: s.openrouterKey, model: s.openrouterModel, level: s.hintLevel, page, signal });
+  }
+  return claudeCheck({ apiKey: s.apiKey, model: s.model, level: s.hintLevel, page, signal });
+}
+
+export function chat(
+  s: Settings,
+  o: { history: ChatTurn[]; question: string; page?: PageContext; onText: (d: string) => void; signal?: AbortSignal },
+) {
+  if (s.provider === "openrouter") {
+    return orChat({ apiKey: s.openrouterKey, model: s.openrouterModel, level: s.hintLevel, ...o });
+  }
+  return claudeChat({ apiKey: s.apiKey, model: s.model, level: s.hintLevel, ...o });
+}
+
+export function errorText(e: unknown) {
+  return openRouterError(e) ?? friendlyError(e);
+}

@@ -1,5 +1,5 @@
 # fly.io configuration for the Meganotes web app (static files, no server code)
-app = "meganotes-tutor"
+app = "meganotes"
 primary_region = "fra"
 
 [build]

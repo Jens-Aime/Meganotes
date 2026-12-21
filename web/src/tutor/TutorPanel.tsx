@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import type { Page, TutorMark } from "../model/types";
 import { useSettings, MODELS } from "../model/settings";
 import { uid } from "../model/ids";
-import { chat, checkPage, friendlyError, type ChatTurn, type PageContext } from "./claude";
+import type { ChatTurn, PageContext } from "./claude";
+import { chat, checkPage, errorText, hasKey, modelLabel } from "./ai";
 import { Icon } from "../ui/icons";
 
 interface Msg {
@@ -94,7 +95,7 @@ export function TutorPanel({
       const reply: Msg = { id: uid(), role: "assistant", text: "", pending: true };
       setMsgs((m) => [...m, { id: uid(), role: "user", text: "Prüf bitte meine Seite.", image: got.preview }, reply]);
       try {
-        const res = await checkPage({ apiKey: s.apiKey, model: s.model, level: s.hintLevel, page: got.ctx, signal });
+        const res = await checkPage(s, got.ctx, signal);
         const marks: TutorMark[] = res.items.map((it) => ({ id: uid(), kind: it.kind, text: it.text, ...it.region }));
         onMarks(got.page, marks);
         setMsgs((m) =>
@@ -111,7 +112,7 @@ export function TutorPanel({
         );
       } catch (e) {
         if (signal.aborted) return setMsgs((m) => m.filter((x) => x.id !== reply.id));
-        setMsgs((m) => m.map((x) => (x.id === reply.id ? { ...x, pending: false, error: true, text: friendlyError(e) } : x)));
+        setMsgs((m) => m.map((x) => (x.id === reply.id ? { ...x, pending: false, error: true, text: errorText(e) } : x)));
       }
     });
 
@@ -125,10 +126,7 @@ export function TutorPanel({
       setMsgs((m) => [...m, { id: uid(), role: "user", text: q, image: scope === "selection" ? got?.preview : undefined }, reply]);
       setInput("");
       try {
-        await chat({
-          apiKey: s.apiKey,
-          model: s.model,
-          level: s.hintLevel,
+        await chat(s, {
           history: prior,
           question: q,
           page: got?.ctx,
@@ -138,18 +136,18 @@ export function TutorPanel({
         setMsgs((m) => m.map((x) => (x.id === reply.id ? { ...x, pending: false } : x)));
       } catch (e) {
         if (signal.aborted) return setMsgs((m) => m.map((x) => (x.id === reply.id ? { ...x, pending: false } : x)));
-        setMsgs((m) => m.map((x) => (x.id === reply.id ? { ...x, pending: false, error: true, text: friendlyError(e) } : x)));
+        setMsgs((m) => m.map((x) => (x.id === reply.id ? { ...x, pending: false, error: true, text: errorText(e) } : x)));
       }
     });
 
   useEffect(() => {
-    if (!request || handled.current === request.id || !s.apiKey) return;
+    if (!request || handled.current === request.id || !hasKey(s)) return;
     handled.current = request.id;
     void ask(request.question, request.scope);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [request, s.apiKey]);
+  }, [request, s.apiKey, s.openrouterKey, s.provider]);
 
-  const modelName = MODELS.find((m) => m.id === s.model)?.name ?? s.model;
+  const modelName = modelLabel(s, MODELS.find((m) => m.id === s.model)?.name ?? s.model);
 
   return (
     <aside className="tutor">
@@ -170,12 +168,12 @@ export function TutorPanel({
         </button>
       </div>
 
-      {!s.apiKey ? (
+      {!hasKey(s) ? (
         <div className="tutor-setup">
           <h3>Tutor einrichten</h3>
           <p>
-            Der Tutor nutzt Claude. Dafür brauchst du einen eigenen API-Schlüssel von <b>platform.claude.com</b>. Du zahlst dort
-            direkt nach Nutzung, meist nur Cent-Beträge pro Prüfung.
+            Der Tutor braucht einen eigenen API-Schlüssel: für Claude von <b>platform.claude.com</b> oder für günstigere offene
+            Modelle (z. B. Qwen) von <b>openrouter.ai</b>. Du zahlst dort direkt nach Nutzung.
           </p>
           <button className="btn primary" onClick={onOpenSettings}>
             Schlüssel eintragen

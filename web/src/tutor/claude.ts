@@ -32,7 +32,7 @@ const LEVEL_TEXT: Record<HintLevel, string> = {
   loesung: "Hilfestufe MIT LÖSUNG: Du darfst den richtigen Lösungsweg Schritt für Schritt zeigen, wenn es hilft.",
 };
 
-function systemPrompt(level: HintLevel) {
+export function systemPrompt(level: HintLevel) {
   return `Du bist der Lern-Tutor in der Notiz-App Meganotes. Lernende schreiben mit dem Apple Pencil auf digitalen Seiten (oft Mathe, Physik, Chemie, Sprachen oder Mitschriften) und zeigen dir die Seite als Bild.
 
 Dein Ziel: Die Person soll selbst verstehen und besser werden. Du begleitest sie wie ein guter Nachhilfelehrer: geduldig, ermutigend, ehrlich und konkret.
@@ -61,7 +61,7 @@ function imageBlock(ctx: PageContext): Anthropic.Beta.BetaImageBlockParam {
   return { type: "image", source: { type: "base64", media_type: ctx.mediaType, data: ctx.imageBase64 } };
 }
 
-function contextText(ctx: PageContext) {
+export function contextText(ctx: PageContext) {
   let t = `[${ctx.label}]`;
   if (ctx.pdfText) t += `\nGedruckter Text auf dieser Seite (aus dem PDF): ${ctx.pdfText.slice(0, 6000)}`;
   return t;
@@ -77,7 +77,28 @@ export function friendlyError(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
-const CHECK_SCHEMA = {
+export function checkInstruction(page: PageContext, focus?: string) {
+  return `${contextText(page)}
+
+Prüfe diese Seite. Gib höchstens 6 Rückmeldungen zu konkreten Stellen (Fehler, Hinweise oder Lob) mit dem Bereich im Bild, in dem sie stehen. Ist die Seite leer oder nicht lesbar, gib keine Rückmeldungen und sag es in der Zusammenfassung.${focus ? `\nBesonderer Wunsch der Person: ${focus}` : ""}`;
+}
+
+/** Turn a model's JSON answer into a CheckResult (tolerates text around the JSON). */
+export function parseCheck(text: string): CheckResult {
+  const start = text.indexOf("{");
+  const end = text.lastIndexOf("}");
+  try {
+    const parsed = JSON.parse(start >= 0 ? text.slice(start, end + 1) : text) as CheckResult;
+    return {
+      summary: String(parsed.summary ?? ""),
+      items: (parsed.items ?? []).map((it) => ({ ...it, region: clampRegion(it.region ?? { x: 0, y: 0, w: 0, h: 0 }) })),
+    };
+  } catch {
+    return { summary: text || "Keine Antwort erhalten.", items: [] };
+  }
+}
+
+export const CHECK_SCHEMA = {
   type: "object",
   additionalProperties: false,
   required: ["summary", "items"],
@@ -132,9 +153,7 @@ export async function checkPage(opts: {
             imageBlock(opts.page),
             {
               type: "text",
-              text: `${contextText(opts.page)}
-
-Prüfe diese Seite. Gib höchstens 6 Rückmeldungen zu konkreten Stellen (Fehler, Hinweise oder Lob) mit dem Bereich im Bild, in dem sie stehen. Ist die Seite leer oder nicht lesbar, gib keine Rückmeldungen und sag es in der Zusammenfassung.${opts.focus ? `\nBesonderer Wunsch der Person: ${opts.focus}` : ""}`,
+              text: checkInstruction(opts.page, opts.focus),
             },
           ],
         },
@@ -143,20 +162,10 @@ Prüfe diese Seite. Gib höchstens 6 Rückmeldungen zu konkreten Stellen (Fehler
     { signal: opts.signal },
   );
   if (res.stop_reason === "refusal") throw new Error("Claude hat diese Anfrage abgelehnt.");
-  const text = res.content.flatMap((b) => (b.type === "text" ? [b.text] : [])).join("");
-  try {
-    const parsed = JSON.parse(text) as CheckResult;
-    parsed.items = (parsed.items ?? []).map((it) => ({
-      ...it,
-      region: clampRegion(it.region),
-    }));
-    return parsed;
-  } catch {
-    return { summary: text || "Keine Antwort erhalten.", items: [] };
-  }
+  return parseCheck(res.content.flatMap((b) => (b.type === "text" ? [b.text] : [])).join(""));
 }
 
-function clampRegion(r: CheckItem["region"]) {
+export function clampRegion(r: CheckItem["region"]) {
   const c = (v: number) => Math.max(0, Math.min(1, Number.isFinite(v) ? v : 0));
   // some answers come in percent; normalize
   const scale = Math.max(r.x, r.y, r.w, r.h) > 1.5 ? 100 : 1;

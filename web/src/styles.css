@@ -1155,3 +1155,11 @@ button:disabled {
   box-shadow: var(--shadow);
   z-index: 100;
 }
+.provider-seg {
+  display: inline-flex;
+  margin: 0;
+}
+.provider-seg .seg-btn {
+  padding: 8px 14px;
+  font-size: 14px;
+}

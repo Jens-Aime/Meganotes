@@ -1,14 +1,15 @@
 import { useState } from "react";
-import { HINT_LEVELS, MODELS, updateSettings, useSettings } from "../model/settings";
+import { HINT_LEVELS, MODELS, OPEN_MODELS, updateSettings, useSettings } from "../model/settings";
 import { Dialog } from "./Menu";
 
 export function SettingsDialog({ onClose }: { onClose: () => void }) {
   const s = useSettings();
   const [key, setKey] = useState(s.apiKey);
+  const [orKey, setOrKey] = useState(s.openrouterKey);
   const [show, setShow] = useState(false);
 
   const save = () => {
-    updateSettings({ apiKey: key.trim() });
+    updateSettings({ apiKey: key.trim(), openrouterKey: orKey.trim() });
     onClose();
   };
 
@@ -24,43 +25,114 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
     >
       <section className="settings-section">
         <h3>KI-Tutor</h3>
-        <label className="field-label" htmlFor="apikey">
-          Claude-API-Schlüssel
-        </label>
-        <div className="row">
-          <input
-            id="apikey"
-            className="text-input mono"
-            type={show ? "text" : "password"}
-            placeholder="sk-ant-…"
-            autoComplete="off"
-            spellCheck={false}
-            value={key}
-            onChange={(e) => setKey(e.target.value)}
-          />
-          <button className="btn" onClick={() => setShow(!show)}>
-            {show ? "Verbergen" : "Zeigen"}
+        <div className="field-label">Anbieter</div>
+        <div className="seg provider-seg">
+          <button
+            className={"seg-btn" + (s.provider === "anthropic" ? " active" : "")}
+            onClick={() => updateSettings({ provider: "anthropic" })}
+          >
+            Claude
+          </button>
+          <button
+            className={"seg-btn" + (s.provider === "openrouter" ? " active" : "")}
+            onClick={() => updateSettings({ provider: "openrouter" })}
+          >
+            Offene Modelle (günstiger)
           </button>
         </div>
-        <p className="hint">
-          Den Schlüssel bekommst du auf <b>platform.claude.com</b> unter „API Keys“. Du zahlst dort direkt nach Nutzung. Ein
-          normales Claude-Abo (Pro/Max) funktioniert hier nicht. Der Schlüssel bleibt nur auf diesem Gerät gespeichert und
-          wird nur an Anthropic geschickt.
-        </p>
 
-        <div className="field-label">Modell</div>
-        <div className="choice-list">
-          {MODELS.map((m) => (
-            <button
-              key={m.id}
-              className={"choice" + (s.model === m.id ? " active" : "")}
-              onClick={() => updateSettings({ model: m.id })}
-            >
-              <span className="choice-name">{m.name}</span>
-              <span className="choice-note">{m.note}</span>
-            </button>
-          ))}
-        </div>
+        {s.provider === "anthropic" ? (
+          <>
+            <label className="field-label" htmlFor="apikey">
+              Claude-API-Schlüssel
+            </label>
+            <div className="row">
+              <input
+                id="apikey"
+                className="text-input mono"
+                type={show ? "text" : "password"}
+                placeholder="sk-ant-…"
+                autoComplete="off"
+                spellCheck={false}
+                value={key}
+                onChange={(e) => setKey(e.target.value)}
+              />
+              <button className="btn" onClick={() => setShow(!show)}>
+                {show ? "Verbergen" : "Zeigen"}
+              </button>
+            </div>
+            <p className="hint">
+              Den Schlüssel bekommst du auf <b>platform.claude.com</b> unter „API Keys“. Du zahlst dort direkt nach Nutzung. Ein
+              normales Claude-Abo (Pro/Max) funktioniert hier nicht. Der Schlüssel bleibt nur auf diesem Gerät gespeichert und
+              wird nur an Anthropic geschickt.
+            </p>
+
+            <div className="field-label">Modell</div>
+            <div className="choice-list">
+              {MODELS.map((m) => (
+                <button
+                  key={m.id}
+                  className={"choice" + (s.model === m.id ? " active" : "")}
+                  onClick={() => updateSettings({ model: m.id })}
+                >
+                  <span className="choice-name">{m.name}</span>
+                  <span className="choice-note">{m.note}</span>
+                </button>
+              ))}
+            </div>
+          </>
+        ) : (
+          <>
+            <label className="field-label" htmlFor="orkey">
+              OpenRouter-API-Schlüssel
+            </label>
+            <div className="row">
+              <input
+                id="orkey"
+                className="text-input mono"
+                type={show ? "text" : "password"}
+                placeholder="sk-or-…"
+                autoComplete="off"
+                spellCheck={false}
+                value={orKey}
+                onChange={(e) => setOrKey(e.target.value)}
+              />
+              <button className="btn" onClick={() => setShow(!show)}>
+                {show ? "Verbergen" : "Zeigen"}
+              </button>
+            </div>
+            <p className="hint">
+              Über <b>openrouter.ai</b> erreichst du mit einem Schlüssel viele offene Modelle. Die sind meist deutlich günstiger
+              als Claude, lesen Handschrift aber oft schlechter. Am besten vergleichst du selbst. Der Schlüssel bleibt nur auf
+              diesem Gerät.
+            </p>
+            <div className="field-label">Modell (muss Bilder verstehen)</div>
+            <div className="choice-list">
+              {OPEN_MODELS.map((m) => (
+                <button
+                  key={m.id}
+                  className={"choice" + (s.openrouterModel === m.id ? " active" : "")}
+                  onClick={() => updateSettings({ openrouterModel: m.id })}
+                >
+                  <span className="choice-name">{m.name}</span>
+                  <span className="choice-note">{m.note}</span>
+                </button>
+              ))}
+            </div>
+            <label className="field-label" htmlFor="ormodel">
+              Oder eigene Modell-ID von openrouter.ai/models
+            </label>
+            <input
+              id="ormodel"
+              className="text-input mono"
+              style={{ width: "100%" }}
+              spellCheck={false}
+              autoComplete="off"
+              value={s.openrouterModel}
+              onChange={(e) => updateSettings({ openrouterModel: e.target.value.trim() })}
+            />
+          </>
+        )}
 
         <div className="field-label">Wie viel darf der Tutor verraten?</div>
         <div className="choice-list">
