@@ -1,5 +1,5 @@
 // Offline support: cache the app shell, network-first for HTML, cache-first for assets.
-const CACHE = "meganotes-v2";
+const CACHE = "meganotes-v3";
 self.addEventListener("install", (e) => {
   self.skipWaiting();
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(["./", "./index.html", "./manifest.webmanifest", "./icon.svg"])));
@@ -12,7 +12,7 @@ self.addEventListener("activate", (e) => {
 self.addEventListener("fetch", (e) => {
   const req = e.request;
   const url = new URL(req.url);
-  if (req.method !== "GET" || url.origin !== location.origin) return; // never touch API calls
+  if (req.method !== "GET" || url.origin !== location.origin || url.pathname.startsWith("/api/")) return; // never touch API calls
   if (req.mode === "navigate") {
     const cached = caches.match("./index.html", { ignoreVary: true });
     const fresh = fetch(req).then((res) => {

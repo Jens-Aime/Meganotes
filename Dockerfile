@@ -1,4 +1,4 @@
-# Meganotes web app: build with Node, serve the static files with nginx.
+# Meganotes: build the web app, then serve it with our own small server.
 FROM node:22-alpine AS build
 WORKDIR /app
 COPY web/package.json web/package-lock.json ./
@@ -6,7 +6,11 @@ RUN npm ci
 COPY web/ .
 RUN npm run build
 
-FROM nginx:1.27-alpine
-COPY nginx.conf /etc/nginx/conf.d/default.conf
-COPY --from=build /app/dist /usr/share/nginx/html
+FROM node:22-alpine
+ENV NODE_ENV=production
+WORKDIR /srv
+COPY server/server.mjs .
+COPY --from=build /app/dist ./public
+USER node
 EXPOSE 8080
+CMD ["node", "server.mjs"]

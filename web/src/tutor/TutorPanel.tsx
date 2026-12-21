@@ -3,6 +3,8 @@ import type { Page, TutorMark } from "../model/types";
 import { useSettings, MODELS } from "../model/settings";
 import { uid } from "../model/ids";
 import type { ChatTurn, PageContext } from "./claude";
+import { refreshAccount, useAccount } from "./account";
+import { SignIn } from "./SignIn";
 import { chat, checkPage, errorText, hasKey, modelLabel } from "./ai";
 import type { TutorHost } from "./tools";
 import { Icon } from "../ui/icons";
@@ -149,7 +151,7 @@ export function TutorPanel({
         );
       } catch (e) {
         if (signal.aborted) return setMsgs((m) => m.filter((x) => x.id !== reply.id));
-        setMsgs((m) => m.map((x) => (x.id === reply.id ? { ...x, pending: false, error: true, text: errorText(e) } : x)));
+        setMsgs((m) => m.map((x) => (x.id === reply.id ? { ...x, pending: false, error: true, text: errorText(e, s) } : x)));
       }
     });
 
@@ -176,16 +178,18 @@ export function TutorPanel({
         setMsgs((m) => m.map((x) => (x.id === reply.id ? { ...x, pending: false } : x)));
       } catch (e) {
         if (signal.aborted) return setMsgs((m) => m.map((x) => (x.id === reply.id ? { ...x, pending: false } : x)));
-        setMsgs((m) => m.map((x) => (x.id === reply.id ? { ...x, pending: false, error: true, text: errorText(e) } : x)));
+        setMsgs((m) => m.map((x) => (x.id === reply.id ? { ...x, pending: false, error: true, text: errorText(e, s) } : x)));
       }
     });
 
+  const account = useAccount();
+  useEffect(() => void refreshAccount(), []);
   useEffect(() => {
     if (!request || handled.current === request.id || !hasKey(s)) return;
     handled.current = request.id;
     void ask(request.question, request.scope);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [request, s.apiKey, s.openrouterKey, s.provider]);
+  }, [request, s.apiKey, s.openrouterKey, s.provider, account.signedIn]);
 
   const modelName = modelLabel(s, MODELS.find((m) => m.id === s.model)?.name ?? s.model);
 
@@ -210,14 +214,24 @@ export function TutorPanel({
 
       {!hasKey(s) ? (
         <div className="tutor-setup">
-          <h3>Tutor einrichten</h3>
-          <p>
-            Der Tutor braucht einen eigenen API-Schlüssel: für Claude von <b>platform.claude.com</b> oder für günstigere offene
-            Modelle (z. B. Qwen) von <b>openrouter.ai</b>. Du zahlst dort direkt nach Nutzung.
-          </p>
-          <button className="btn primary" onClick={onOpenSettings}>
-            Schlüssel eintragen
-          </button>
+          <h3>Tutor freischalten</h3>
+          {s.provider === "builtin" && account.available ? (
+            <>
+              <p>Gib einmal deinen Zugangscode ein. Danach ist der Tutor auf diesem Gerät immer bereit.</p>
+              <SignIn />
+            </>
+          ) : (
+            <>
+              <p>
+                {s.provider === "builtin"
+                  ? "Die eingebaute KI ist auf dem Server noch nicht eingerichtet. Bis dahin kannst du in den Einstellungen einen eigenen Schlüssel eintragen."
+                  : "Für den gewählten Anbieter fehlt noch dein Schlüssel."}
+              </p>
+              <button className="btn primary" onClick={onOpenSettings}>
+                Einstellungen öffnen
+              </button>
+            </>
+          )}
         </div>
       ) : (
         <>
@@ -254,7 +268,7 @@ export function TutorPanel({
               <div className="tutor-empty">
                 <p>Schreib deine Aufgabe oder Mitschrift auf die Seite und tippe auf „Seite prüfen“.</p>
                 <p>Oder umkreise eine Stelle mit dem Lasso und frag gezielt nach.</p>
-                {s.provider === "anthropic" && (
+                {s.provider !== "openrouter" && (
                   <p>
                     Der Tutor kann auch im Notizbuch arbeiten, z. B. „Schreib mir drei Übungsaufgaben auf eine neue Seite“ oder
                     „Schau dir Seite 1 an und erklär mir den Unterschied“.

@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import { createBackup, lastBackup, markBackup, restoreBackup } from "../model/backup";
 import { downloadBlob } from "../pdf/export";
 import { HINT_LEVELS, MODELS, OPEN_MODELS, updateSettings, useSettings } from "../model/settings";
+import { refreshAccount, signOut, useAccount } from "../tutor/account";
+import { SignIn } from "../tutor/SignIn";
 import { Dialog } from "./Menu";
 
 const size = (n: number) =>
@@ -15,8 +17,10 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
   const [busy, setBusy] = useState<string | null>(null);
   const [backup, setBackup] = useState<Blob | null>(null);
   const [usage, setUsage] = useState<{ used: number; quota: number } | null>(null);
+  const account = useAccount();
   const last = lastBackup();
   useEffect(() => {
+    void refreshAccount();
     navigator.storage?.estimate?.().then(
       (e) => e.quota && setUsage({ used: e.usage ?? 0, quota: e.quota }),
       () => {},
@@ -42,23 +46,46 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
     >
       <section className="settings-section">
         <h3>KI-Tutor</h3>
-        <div className="field-label">Anbieter</div>
+        {s.provider === "builtin" &&
+          (account.signedIn ? (
+            <div className="row ai-status">
+              <span>Freigeschaltet. Claude ist fest eingebaut.</span>
+              <button className="btn" onClick={async () => (await signOut()) || alert("Abmelden klappt nur mit Internet.")}>
+                Abmelden
+              </button>
+            </div>
+          ) : account.available ? (
+            <>
+              <p className="hint">Gib einmal deinen Zugangscode ein, dann ist die KI auf diesem Gerät freigeschaltet.</p>
+              <SignIn />
+            </>
+          ) : (
+            <p className="hint">Die eingebaute KI ist auf dem Server noch nicht eingerichtet.</p>
+          ))}
+        <details className="advanced" open={s.provider !== "builtin"}>
+        <summary>Anbieter ändern</summary>
         <div className="seg provider-seg">
+          <button
+            className={"seg-btn" + (s.provider === "builtin" ? " active" : "")}
+            onClick={() => updateSettings({ provider: "builtin" })}
+          >
+            Eingebaut
+          </button>
           <button
             className={"seg-btn" + (s.provider === "anthropic" ? " active" : "")}
             onClick={() => updateSettings({ provider: "anthropic" })}
           >
-            Claude
+            Eigener Claude-Schlüssel
           </button>
           <button
             className={"seg-btn" + (s.provider === "openrouter" ? " active" : "")}
             onClick={() => updateSettings({ provider: "openrouter" })}
           >
-            Offene Modelle (günstiger)
+            Offene Modelle
           </button>
         </div>
 
-        {s.provider === "anthropic" ? (
+        {s.provider === "builtin" ? null : s.provider === "anthropic" ? (
           <>
             <label className="field-label" htmlFor="apikey">
               Claude-API-Schlüssel
@@ -83,20 +110,6 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
               normales Claude-Abo (Pro/Max) funktioniert hier nicht. Der Schlüssel bleibt nur auf diesem Gerät gespeichert und
               wird nur an Anthropic geschickt.
             </p>
-
-            <div className="field-label">Modell</div>
-            <div className="choice-list">
-              {MODELS.map((m) => (
-                <button
-                  key={m.id}
-                  className={"choice" + (s.model === m.id ? " active" : "")}
-                  onClick={() => updateSettings({ model: m.id })}
-                >
-                  <span className="choice-name">{m.name}</span>
-                  <span className="choice-note">{m.note}</span>
-                </button>
-              ))}
-            </div>
           </>
         ) : (
           <>
@@ -150,6 +163,24 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
             />
           </>
         )}
+        </details>
+        {s.provider !== "openrouter" && (
+          <>
+            <div className="field-label">Modell</div>
+            <div className="choice-list">
+              {MODELS.map((m) => (
+                <button
+                  key={m.id}
+                  className={"choice" + (s.model === m.id ? " active" : "")}
+                  onClick={() => updateSettings({ model: m.id })}
+                >
+                  <span className="choice-name">{m.name}</span>
+                  <span className="choice-note">{m.note}</span>
+                </button>
+              ))}
+            </div>
+          </>
+        )}
 
         <label className="toggle-row">
           <span>
@@ -161,7 +192,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
           </span>
           <input type="checkbox" checked={s.liveTutor} onChange={(e) => updateSettings({ liveTutor: e.target.checked })} />
         </label>
-        {s.provider === "anthropic" && (
+        {s.provider !== "openrouter" && (
           <div className="seg provider-seg" style={{ marginTop: 8 }}>
             {MODELS.filter((m) => m.id !== "claude-opus-5-5").map((m) => (
               <button

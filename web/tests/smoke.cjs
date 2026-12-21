@@ -1,5 +1,5 @@
 // End-to-end checks in a real browser. Run against a served build:
-//   npx vite preview --port 4173   then   node tests/smoke.cjs [url] [part of a test name]
+//   STATIC_DIR=dist PORT=4173 node ../server/server.mjs   then   node tests/smoke.cjs [url] [part of a test name]
 // Needs the "playwright" package (CI installs it).
 const { chromium } = require("playwright");
 const { PDFDocument, StandardFonts, degrees } = require("pdf-lib");
@@ -480,6 +480,45 @@ const tests = {
     ok((await p.locator(".page-item").count()) === 1 && (await p.locator(".page-mark-name").textContent()) === "Klausurthema", "Lesezeichen fehlt");
   },
 
+  async "Eingebaute KI: Zugangscode, Antwort über den eigenen Server, abgelaufene Anmeldung"(p) {
+    let signedIn = false,
+      asked = null;
+    const json = (r, status, data) => r.fulfill({ status, contentType: "application/json", body: JSON.stringify(data) });
+    await p.route("**/api/status", (r) => json(r, 200, { ai: true, signedIn }));
+    await p.route("**/api/login", (r) => {
+      signedIn = r.request().postDataJSON().code === "mein-code";
+      return signedIn ? json(r, 200, { ok: true }) : json(r, 401, { error: "Der Zugangscode stimmt nicht." });
+    });
+    await p.route("**/api/ai/v1/messages*", (r) => {
+      if (!signedIn) return json(r, 401, { type: "error", error: { type: "authentication_error", message: "Bitte melde dich mit deinem Zugangscode an." } });
+      asked = { url: r.request().url(), body: r.request().postDataJSON() };
+      const ev = [
+        { type: "message_start", message: { id: "m", type: "message", role: "assistant", model: asked.body.model, content: [], stop_reason: null, usage: { input_tokens: 1, output_tokens: 1 } } },
+        { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
+        { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "Schau dir Zeile 2 an." } },
+        { type: "content_block_stop", index: 0 },
+        { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 5 } },
+        { type: "message_stop" },
+      ];
+      return r.fulfill({ contentType: "text/event-stream", body: ev.map((e) => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`).join("") });
+    });
+    await p.reload();
+    await newNotebook(p);
+    await p.click("button:has-text('Tutor')");
+    await p.fill("[aria-label=Zugangscode]", "falsch");
+    await p.click("button:has-text('Freischalten')");
+    await p.waitForSelector("text=Der Zugangscode stimmt nicht.");
+    await p.fill("[aria-label=Zugangscode]", "mein-code");
+    await p.click("button:has-text('Freischalten')");
+    await p.click(".tutor-actions >> text=Hinweis");
+    await p.waitForSelector("text=Schau dir Zeile 2 an.");
+    ok(asked.url.startsWith(new URL("/", BASE).href), "Anfrage ging nicht an den eigenen Server");
+    ok(!(await p.evaluate(() => JSON.stringify(localStorage))).includes("mein-code"), "Zugangscode liegt im Browser-Speicher");
+    signedIn = false;
+    await p.click(".tutor-actions >> text=Hinweis");
+    await p.waitForSelector("[aria-label=Zugangscode]");
+  },
+
   async "Voller Speicher wird gemeldet und nichts geht verloren"(p) {
     await newNotebook(p);
     await p.evaluate(() => {
@@ -595,7 +634,7 @@ const tests = {
     let ready = false;
     for (let i = 0; i < 50 && !ready; i++) {
       ready = await p.evaluate(async () => {
-        const keys = (await (await caches.open("meganotes-v2")).keys()).map((r) => r.url);
+        const keys = (await (await caches.open("meganotes-v3")).keys()).map((r) => r.url);
         return ["pdf.worker", ".css", "index.html"].every((x) => keys.some((u) => u.includes(x))) && keys.some((u) => /index-.*\.js/.test(u));
       });
       if (!ready) await p.waitForTimeout(200);

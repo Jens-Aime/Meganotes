@@ -1,0 +1,182 @@
+// Attacks and misuse against the running server, with a fake Anthropic behind it.
+//   node --test server/server.test.mjs
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { createServer, request } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, before, test } from "node:test";
+
+const CODE = "richtig-langer-code";
+const KEY = "sk-ant-geheim-nur-server";
+let upstream, upUrl, seen, reply;
+const children = [];
+
+const dir = mkdtempSync(join(tmpdir(), "mega-srv-"));
+writeFileSync(join(dir, "index.html"), "<!doctype html>Meganotes");
+writeFileSync(join(tmpdir(), "mega-secret.txt"), "geheim");
+
+const start = (env = {}) =>
+  new Promise((resolve, reject) => {
+    const c = spawn(process.execPath, [new URL("./server.mjs", import.meta.url).pathname], {
+      env: { PATH: process.env.PATH, PORT: "0", STATIC_DIR: dir, ANTHROPIC_BASE_URL: upUrl, INSECURE_COOKIE: "1", ANTHROPIC_API_KEY: KEY, APP_CODE: CODE, ...env },
+    });
+    children.push(c);
+    c.log = "";
+    c.stderr.on("data", (d) => (c.log += d));
+    c.stdout.on("data", (d) => {
+      c.log += d;
+      const port = /port (\d+)/.exec(c.log)?.[1];
+      if (port) resolve({ url: `http://127.0.0.1:${port}`, c });
+    });
+    c.on("exit", () => reject(new Error(c.log)));
+  });
+const same = { "sec-fetch-site": "same-origin", "content-type": "application/json" };
+const post = (s, path, body, headers = {}) =>
+  fetch(s.url + path, { method: "POST", headers: { ...same, ...headers }, body: typeof body === "string" ? body : JSON.stringify(body) });
+const login = async (s, code = CODE) => (await post(s, "/api/login", { code })).headers.get("set-cookie")?.split(";")[0];
+const ask = { model: "claude-haiku-5-5", max_tokens: 100, messages: [{ role: "user", content: "hi" }] };
+
+before(async () => {
+  upstream = createServer(async (req, res) => {
+    let b = "";
+    for await (const c of req) b += c;
+    seen = { headers: req.headers, url: req.url, body: JSON.parse(b) };
+    reply(res);
+  });
+  await new Promise((r) => upstream.listen(0, "127.0.0.1", r));
+  upUrl = `http://127.0.0.1:${upstream.address().port}`;
+  reply = (res) => res.writeHead(200, { "content-type": "application/json" }).end('{"usage":{"input_tokens":10,"output_tokens":5}}');
+});
+after(() => {
+  children.forEach((c) => (c.removeAllListeners("exit"), c.kill()));
+  upstream.close();
+});
+
+test("ohne Anmeldung keine KI, falscher Code wird abgelehnt und gebremst", async () => {
+  const s = await start();
+  assert.equal((await post(s, "/api/ai/v1/messages", ask)).status, 401);
+  assert.equal((await post(s, "/api/login", { code: ["x"] })).status, 401);
+  const codes = [];
+  for (let i = 0; i < 9; i++) codes.push((await post(s, "/api/login", { code: "falsch" + i })).status);
+  assert.equal(codes[0], 401);
+  assert.equal(codes.at(-1), 429);
+  // the limit holds even for the right code, otherwise guessing would show
+  assert.equal((await post(s, "/api/login", { code: CODE })).status, 429);
+});
+
+test("gefälschte, veränderte und abgelaufene Cookies gelten nicht", async () => {
+  const s = await start();
+  const good = await login(s);
+  const status = async (cookie) => (await (await fetch(s.url + "/api/status", { headers: { cookie } })).json()).signedIn;
+  assert.equal(await status(good), true);
+  const [id, exp, mac] = good.slice(5).split(".");
+  for (const bad of [`mega=${id}.${+exp + 1e9}.${mac}`, `mega=x.${exp}.${mac}`, `mega=${id}.${exp}.`, `mega=${id}.${exp}`, "mega=..", "mega="]) assert.equal(await status(bad), false, bad);
+  const other = await start({ APP_CODE: "ein-anderer-code-hier" });
+  assert.equal((await (await fetch(other.url + "/api/status", { headers: { cookie: good } })).json()).signedIn, false);
+});
+
+test("Cookie ist geschützt, fremde Seiten kommen nicht durch", async () => {
+  const s = await start({ INSECURE_COOKIE: "" });
+  const c = (await post(s, "/api/login", { code: CODE })).headers.get("set-cookie");
+  for (const part of ["__Host-", "HttpOnly", "Secure", "SameSite=Strict", "Path=/"]) assert.ok(c.includes(part), part);
+  const cookie = c.split(";")[0];
+  for (const h of [{ "sec-fetch-site": "cross-site" }, { "sec-fetch-site": "same-site" }]) assert.equal((await post(s, "/api/ai/v1/messages", ask, { cookie, ...h })).status, 403);
+  const raw = await fetch(s.url + "/api/ai/v1/messages", { method: "POST", headers: { cookie, origin: "https://boese.example" }, body: "{}" });
+  assert.equal(raw.status, 403);
+});
+
+test("nur erlaubte Anfragen erreichen Claude, der Schlüssel bleibt auf dem Server", async () => {
+  const s = await start();
+  const cookie = await login(s);
+  const go = (b, h) => post(s, "/api/ai/v1/messages?beta=true", b, { cookie, ...h });
+  for (const bad of [
+    { ...ask, model: "claude-fable-5-2" },
+    { ...ask, model: "constructor" },
+    { ...ask, tools: [{ type: "web_search_20260318", name: "web_search" }] },
+    { ...ask, messages: [] },
+    [],
+    null,
+  ])
+    assert.equal((await go(bad)).status, 400);
+  assert.equal((await go("{kaputt")).status, 400);
+  const r = await go(
+    { ...ask, max_tokens: 1e9, metadata: { user_id: "x" }, fallbacks: [{ model: "claude-fable-5-2" }], mcp_servers: [{}] },
+    { "x-api-key": "fremd", "anthropic-version": "2026-10-21", "anthropic-beta": "server-side-fallback-2026-07-01" },
+  );
+  assert.equal(r.status, 200);
+  assert.equal(seen.headers["x-api-key"], KEY);
+  assert.equal(seen.headers["anthropic-version"], "2026-10-21");
+  assert.equal(seen.headers.cookie, undefined);
+  assert.deepEqual(Object.keys(seen.body).sort(), ["max_tokens", "messages", "model"]);
+  assert.equal(seen.body.max_tokens, 16000);
+  assert.ok(!(JSON.stringify([...r.headers]) + (await r.text())).includes(KEY));
+  // a rejected server key must not show details
+  const old = reply;
+  reply = (res) => res.writeHead(401).end(`{"error":"invalid key ${KEY}"}`);
+  const e = await go(ask);
+  assert.equal(e.status, 502);
+  assert.ok(!(await e.text()).includes("sk-ant"));
+  reply = old;
+});
+
+test("Antworten kommen Stück für Stück und zählen auch bei Abbruch zum Budget", async () => {
+  const s = await start({ AI_DAILY_LIMIT_USD: "0.5" });
+  const cookie = await login(s);
+  const old = reply;
+  reply = (res) => {
+    res.writeHead(200, { "content-type": "text/event-stream" });
+    res.write('data: {"usage":{"input_to');
+    setTimeout(() => res.write('kens":6000000,"output_tokens":1}}\n\n'), 50);
+  };
+  const ctl = new AbortController();
+  const r = await fetch(s.url + "/api/ai/v1/messages", { method: "POST", headers: { ...same, cookie }, body: JSON.stringify(ask), signal: ctl.signal });
+  const reader = r.body.getReader();
+  await reader.read();
+  await reader.read();
+  ctl.abort();
+  await new Promise((x) => setTimeout(x, 200));
+  reply = old;
+  const next = await post(s, "/api/ai/v1/messages", ask, { cookie });
+  assert.equal(next.status, 429);
+  assert.match(await next.text(), /Tagesbudget/);
+});
+
+test("zu große Anfragen werden abgewiesen, mit und ohne Längenangabe", async () => {
+  const s = await start();
+  const cookie = await login(s);
+  assert.equal((await post(s, "/api/login", { code: "x".repeat(5000) })).status, 413);
+  const chunked = await new Promise((resolve) => {
+    const req = request(s.url + "/api/ai/v1/messages", { method: "POST", headers: { ...same, cookie } }, (r) => resolve(r.statusCode));
+    req.on("error", () => resolve(413));
+    const piece = Buffer.alloc(1024 * 1024, 32);
+    for (let i = 0; i < 14; i++) req.write(piece);
+    req.end();
+  });
+  assert.equal(chunked, 413);
+  assert.equal((await fetch(s.url + "/api/status")).status, 200);
+});
+
+test("keine Dateien außerhalb der App, Schutz-Header überall", async () => {
+  const s = await start();
+  for (const path of ["/../mega-secret.txt", "/..%2fmega-secret.txt", "/%2e%2e/mega-secret.txt", "//etc/passwd", "/server.mjs", "/%", "/__proto__"]) {
+    const status = await new Promise((resolve) => request({ host: "127.0.0.1", port: new URL(s.url).port, path }, (r) => (r.resume(), resolve(r.statusCode))).end());
+    assert.equal(status, 404, path);
+  }
+  for (const path of ["/", "/api/status", "/gibt-es-nicht"]) {
+    const h = (await fetch(s.url + path)).headers;
+    assert.match(h.get("content-security-policy"), /default-src 'none'.*frame-ancestors 'none'/);
+    assert.equal(h.get("x-content-type-options"), "nosniff");
+  }
+  assert.equal((await fetch(s.url + "/", { method: "DELETE" })).status, 405);
+});
+
+test("ohne Einrichtung oder mit zu kurzem Code bleibt die KI aus", async () => {
+  for (const env of [{ ANTHROPIC_API_KEY: "" }, { APP_CODE: "" }, { APP_CODE: "kurz" }]) {
+    const s = await start(env);
+    assert.deepEqual(await (await fetch(s.url + "/api/status")).json(), { ai: false, signedIn: false });
+    assert.equal((await post(s, "/api/login", { code: env.APP_CODE ?? "" })).status, 503);
+    assert.equal((await post(s, "/api/ai/v1/messages", ask)).status, 401);
+  }
+});

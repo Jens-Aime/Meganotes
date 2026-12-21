@@ -3,7 +3,8 @@ import { useSyncExternalStore } from "react";
 export type HintLevel = "hinweis" | "erklaerung" | "loesung";
 export type ModelId = "claude-opus-5-5" | "claude-sonnet-5-5" | "claude-haiku-5-5";
 
-export type Provider = "anthropic" | "openrouter";
+/** builtin = AI of the Meganotes server, the others need a key of one's own */
+export type Provider = "builtin" | "anthropic" | "openrouter";
 
 export interface Settings {
   provider: Provider;
@@ -22,7 +23,7 @@ export interface Settings {
 
 const KEY = "meganotes.settings.v1";
 const defaults: Settings = {
-  provider: "anthropic",
+  provider: "builtin",
   apiKey: "",
   openrouterKey: "",
   openrouterModel: "qwen/qwen3-vl-235b-a22b-instruct",
@@ -39,7 +40,12 @@ const defaults: Settings = {
 function load(): Settings {
   try {
     const raw = localStorage.getItem(KEY);
-    if (raw) return { ...defaults, ...JSON.parse(raw) };
+    if (raw) {
+      const s: Settings = { ...defaults, ...JSON.parse(raw) };
+      // people without a key of their own move to the built-in AI
+      if ((s.provider === "anthropic" && !s.apiKey) || (s.provider === "openrouter" && !s.openrouterKey)) s.provider = "builtin";
+      return s;
+    }
   } catch {
     /* private mode etc. */
   }

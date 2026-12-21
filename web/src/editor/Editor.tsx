@@ -722,7 +722,7 @@ export function Editor({
         }
       } catch (err) {
         console.warn("live tutor", err);
-        flash("Live-Tutor: " + errorText(err));
+        flash("Live-Tutor: " + errorText(err, getSettings()));
       } finally {
         L.busy = false;
         setLiveState("idle");
@@ -748,7 +748,7 @@ export function Editor({
     const st = getSettings();
     if (!hasKey(st)) {
       setShowTutor(true);
-      flash("Für den Live-Tutor brauchst du zuerst einen API-Schlüssel.");
+      flash("Schalte zuerst den Tutor frei.");
       return;
     }
     updateSettings({ liveTutor: !st.liveTutor });

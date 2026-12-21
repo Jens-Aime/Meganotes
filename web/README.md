@@ -52,3 +52,16 @@ im Browser getestet und nur bei Erfolg auf fly.io veröffentlicht.
 | `src/pdf/` | PDF-Import (pdf.js) und -Export (pdf-lib) |
 | `src/tutor/` | Claude-Anbindung und Tutor-Seitenleiste |
 | `src/library/` | Bibliothek mit Notizbüchern |
+
+## Eingebaute KI
+
+`server/server.mjs` liefert die App aus und reicht Anfragen an Claude weiter. Der
+Schlüssel liegt nur als Secret auf dem Server (fly.io → App → Secrets):
+
+- `ANTHROPIC_API_KEY`: Schlüssel von platform.claude.com
+- `APP_CODE`: selbst gewählter Zugangscode, mindestens 12 Zeichen
+- `AI_DAILY_LIMIT_USD` (optional): Tagesbremse, Standard 3. Sie beginnt nach einem
+  Neustart des Servers von vorn. Die feste Grenze gehört in die Claude Console.
+
+Lokal mit KI starten: `STATIC_DIR=web/dist INSECURE_COOKIE=1 node server/server.mjs`
+(Secrets als Umgebungsvariablen). Angriffstests: `node --test server/server.test.mjs`.

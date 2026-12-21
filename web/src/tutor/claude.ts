@@ -1,5 +1,6 @@
 import Anthropic from "@anthropic-ai/sdk";
 import type { HintLevel, ModelId } from "../model/settings";
+import { AI_BASE } from "./account";
 import { TOOL_GUIDE, TOOLS, runTool, type TutorHost } from "./tools";
 
 export interface ChatTurn {
@@ -48,7 +49,9 @@ Regeln:
 - Schreibe Formeln einfach lesbar (z. B. x², √2, (a+b)/2), kein LaTeX.`;
 }
 
-function client(apiKey: string) {
+/** Without a key, requests go to our own server, which adds its key there. */
+function client(apiKey: string | null) {
+  if (apiKey === null) return new Anthropic({ apiKey: "builtin", baseURL: AI_BASE, dangerouslyAllowBrowser: true, maxRetries: 2 });
   return new Anthropic({ apiKey, dangerouslyAllowBrowser: true, maxRetries: 2 });
 }
 
@@ -144,7 +147,7 @@ export const CHECK_SCHEMA = {
 };
 
 export async function checkPage(opts: {
-  apiKey: string;
+  apiKey: string | null;
   model: ModelId;
   level: HintLevel;
   page: PageContext;
@@ -189,7 +192,7 @@ export function clampRegion(r: CheckItem["region"]) {
 }
 
 export async function chat(opts: {
-  apiKey: string;
+  apiKey: string | null;
   model: ModelId;
   level: HintLevel;
   history: ChatTurn[];

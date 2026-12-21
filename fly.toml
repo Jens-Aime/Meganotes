@@ -1,4 +1,4 @@
-# fly.io configuration for the Meganotes web app (static files, no server code)
+# fly.io configuration for the Meganotes web app (server/server.mjs)
 app = "meganotes"
 primary_region = "fra"
 
@@ -11,6 +11,13 @@ primary_region = "fra"
   auto_stop_machines = "stop"
   auto_start_machines = true
   min_machines_running = 0
+
+  [[http_service.checks]]
+    grace_period = "10s"
+    interval = "30s"
+    timeout = "5s"
+    method = "GET"
+    path = "/api/status"
 
 [[vm]]
   size = "shared-cpu-1x"

@@ -21,7 +21,7 @@ if ("serviceWorker" in navigator && import.meta.env.PROD) {
       // Keep the running version for offline use right from the first start
       // (files loaded before the service worker was active are not cached yet)
       // and drop files of older versions.
-      const cache = await caches.open("meganotes-v2");
+      const cache = await caches.open("meganotes-v3");
       const here = performance
         .getEntriesByType("resource")
         .map((e) => e.name)

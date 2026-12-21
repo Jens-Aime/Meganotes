@@ -3,10 +3,13 @@ name: Web-App bauen und veröffentlichen
 on:
   push:
     branches: ["claude/loving-gauss-jntnm6", "main"]
-    paths: ["web/**", "Dockerfile", "fly.toml", "nginx.conf", ".github/workflows/web-build.yml"]
+    paths: ["web/**", "server/**", "Dockerfile", "fly.toml", ".github/workflows/web-build.yml"]
   pull_request:
-    paths: ["web/**"]
+    paths: ["web/**", "server/**"]
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 concurrency:
   group: deploy-web-${{ github.ref }}
@@ -27,10 +30,13 @@ jobs:
           cache-dependency-path: web/package-lock.json
       - run: npm ci
       - run: npm run build
+      - run: npm audit --omit=dev --audit-level=high
+      - run: node --test ../server/server.test.mjs
       # real-browser checks; a failure stops the release
       - run: npm install --no-save playwright@1 && npx playwright install --with-deps --only-shell chromium
       - run: |
-          npx vite preview --port 4173 --strictPort &
+          # the real server, so its security headers are tested too
+          STATIC_DIR=dist PORT=4173 node ../server/server.mjs &
           for i in $(seq 30); do curl -sf http://localhost:4173 >/dev/null && break; sleep 1; done
           node tests/smoke.cjs
 

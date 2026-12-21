@@ -1,0 +1,325 @@
+// Meganotes server: delivers the app and gives it access to the AI.
+//
+// The Anthropic key only exists here, as a secret of the server. The app signs in
+// once with an access code and then holds a cookie that scripts cannot read.
+// Page contents are passed through and neither stored nor logged.
+//
+// Environment:
+//   ANTHROPIC_API_KEY   key used for all requests          } without both, the built-in
+//   APP_CODE            access code, at least 12 characters } AI is simply switched off
+//   AI_DAILY_LIMIT_USD  spending brake per day (default 3). It is kept in memory and starts
+//                       again when the machine restarts, so the hard limit belongs in the
+//                       Claude Console (monthly spend limit).
+import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { readFileSync, readdirSync } from "node:fs";
+import { createServer } from "node:http";
+import { extname, join, relative, sep } from "node:path";
+import { Readable } from "node:stream";
+import { gzipSync } from "node:zlib";
+
+const env = process.env;
+const ROOT = env.STATIC_DIR ?? new URL("./public", import.meta.url).pathname;
+const UPSTREAM = env.ANTHROPIC_BASE_URL ?? "https://api.anthropic.com";
+const KEY = env.ANTHROPIC_API_KEY ?? "";
+const CODE = env.APP_CODE ?? "";
+const AI = KEY.length > 0 && CODE.length >= 12;
+const DAILY_USD = Number(env.AI_DAILY_LIMIT_USD ?? 3);
+const SECURE = env.INSECURE_COOKIE !== "1"; // only for tests over plain http
+
+if (KEY && !AI) console.warn("AI is off: APP_CODE is missing or shorter than 12 characters.");
+
+const MINUTE = 60_000;
+const DAY = 24 * 60 * MINUTE;
+const SESSION_DAYS = 180;
+const MAX_BODY = 12 * 1024 * 1024;
+const MAX_TOKENS = 16_000;
+/** USD per million tokens: input, output */
+const PRICES = {
+  "claude-opus-5-5": [4, 20],
+  "claude-sonnet-5-5": [2, 10],
+  "claude-haiku-5-5": [0.1, 0.5], // up to 100k tokens per prompt, five times that beyond
+};
+
+// ------------------------------------------------------------------ static files
+
+const TYPES = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".mjs": "text/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".wasm": "application/wasm",
+  ".webmanifest": "application/manifest+json",
+};
+
+const files = new Map();
+for (const f of readdirSync(ROOT, { recursive: true, withFileTypes: true })) {
+  if (!f.isFile()) continue;
+  const full = join(f.parentPath, f.name);
+  const path = "/" + relative(ROOT, full).split(sep).join("/");
+  const body = readFileSync(full);
+  const type = TYPES[extname(f.name)] ?? "application/octet-stream";
+  const zip = /text|javascript|svg|manifest|wasm/.test(type) ? gzipSync(body, { level: 9 }) : null;
+  files.set(path, { body, zip, type, etag: `"${createHash("sha256").update(body).digest("base64url").slice(0, 20)}"` });
+}
+
+const SECURITY = {
+  "content-security-policy": [
+    "default-src 'none'",
+    "script-src 'self' 'wasm-unsafe-eval'",
+    "style-src 'self'",
+    "style-src-attr 'unsafe-inline'",
+    "img-src 'self' data: blob:",
+    "font-src 'self' data: blob:",
+    "media-src 'self' blob:",
+    "worker-src 'self' blob:",
+    "manifest-src 'self'",
+    // the last two are only used by people who enter a key of their own
+    "connect-src 'self' data: blob: https://api.anthropic.com https://openrouter.ai",
+    "form-action 'self'",
+    "base-uri 'none'",
+    "frame-ancestors 'none'",
+  ].join("; "),
+  "x-content-type-options": "nosniff",
+  "x-frame-options": "DENY",
+  "referrer-policy": "no-referrer",
+  "permissions-policy": "camera=(), geolocation=(), payment=(), usb=(), microphone=(self)",
+  "cross-origin-opener-policy": "same-origin",
+  "cross-origin-resource-policy": "same-origin",
+  "strict-transport-security": "max-age=31536000",
+};
+
+function serveFile(req, res, path) {
+  const f = files.get(path === "/" ? "/index.html" : path);
+  if (!f) return send(res, 404, { error: "Nicht gefunden" });
+  res.setHeader("cache-control", path.startsWith("/assets/") ? "public, max-age=31536000, immutable" : "no-cache");
+  res.setHeader("etag", f.etag);
+  if (req.headers["if-none-match"] === f.etag) return res.writeHead(304).end();
+  const zip = f.zip && /\bgzip\b/.test(req.headers["accept-encoding"] ?? "");
+  res.setHeader("content-type", f.type);
+  if (f.zip) res.setHeader("vary", "accept-encoding");
+  if (zip) res.setHeader("content-encoding", "gzip");
+  const body = zip ? f.zip : f.body;
+  res.setHeader("content-length", body.length);
+  res.writeHead(200).end(req.method === "HEAD" ? undefined : body);
+}
+
+// ------------------------------------------------------------------ helpers
+
+function send(res, status, data) {
+  if (res.headersSent) return res.end();
+  res.setHeader("cache-control", "no-store");
+  res.writeHead(status, { "content-type": "application/json; charset=utf-8" }).end(JSON.stringify(data));
+}
+
+/** Errors in the shape the Anthropic SDK understands. */
+const fail = (res, status, type, message) => {
+  if (!res.headersSent) res.setHeader("x-should-retry", "false");
+  send(res, status, { type: "error", error: { type, message } });
+};
+
+/** Sliding window counter; returns false when the limit is reached. */
+function limiter(max, windowMs) {
+  const hits = new Map();
+  setInterval(() => {
+    const old = Date.now() - windowMs;
+    for (const [k, v] of hits) if (v.at(-1) < old) hits.delete(k);
+  }, MINUTE).unref();
+  return (key) => {
+    const now = Date.now();
+    const list = (hits.get(key) ?? []).filter((t) => t > now - windowMs);
+    if (list.length >= max) return false;
+    list.push(now);
+    hits.set(key, list);
+    return true;
+  };
+}
+
+async function readBody(req, max) {
+  if (Number(req.headers["content-length"] ?? 0) > max) throw Object.assign(new Error("too large"), { status: 413 });
+  const chunks = [];
+  let size = 0;
+  for await (const c of req) {
+    size += c.length;
+    if (size > max) throw Object.assign(new Error("too large"), { status: 413 });
+    chunks.push(c);
+  }
+  try {
+    return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+  } catch {
+    throw Object.assign(new Error("invalid json"), { status: 400 });
+  }
+}
+
+// ------------------------------------------------------------------ sign-in
+
+// derived from both secrets: changing the code signs every device out
+const signKey = createHash("sha256").update(`meganotes-session|${KEY}|${CODE}`).digest();
+const sign = (s) => createHmac("sha256", signKey).update(s).digest("base64url");
+const digest = (s) => createHash("sha256").update(String(s)).digest();
+const COOKIE = SECURE ? "__Host-mega" : "mega";
+
+function newSession() {
+  const payload = `${randomBytes(12).toString("base64url")}.${Date.now() + SESSION_DAYS * DAY}`;
+  return `${payload}.${sign(payload)}`;
+}
+
+function session(req) {
+  if (!AI) return null;
+  const raw = (req.headers.cookie ?? "").split(/;\s*/).find((c) => c.startsWith(COOKIE + "="));
+  const [id, exp, mac] = (raw?.slice(COOKIE.length + 1) ?? "").split(".");
+  if (!id || !exp || !mac) return null;
+  if (!timingSafeEqual(digest(mac), digest(sign(`${id}.${exp}`)))) return null;
+  return Number(exp) > Date.now() ? id : null;
+}
+
+function setCookie(res, value, maxAge) {
+  res.setHeader("set-cookie", `${COOKIE}=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${SECURE ? "; Secure" : ""}`);
+}
+
+const loginPerIp = limiter(8, 15 * MINUTE);
+const loginTotal = limiter(100, 15 * MINUTE);
+
+async function login(req, res) {
+  if (!AI) return send(res, 503, { error: "Die eingebaute KI ist noch nicht eingerichtet." });
+  // Fly sets this header itself and overwrites whatever a client sends
+  const ip = req.headers["fly-client-ip"] ?? req.socket.remoteAddress;
+  if (!loginPerIp(ip) || !loginTotal("all")) return send(res, 429, { error: "Zu viele Versuche. Bitte warte eine Viertelstunde." });
+  const { code } = await readBody(req, 2048);
+  if (typeof code !== "string" || !timingSafeEqual(digest(code.trim()), digest(CODE))) {
+    return send(res, 401, { error: "Der Zugangscode stimmt nicht." });
+  }
+  setCookie(res, newSession(), SESSION_DAYS * 86400);
+  send(res, 200, { ok: true });
+}
+
+// ------------------------------------------------------------------ AI
+
+const perMinute = limiter(30, MINUTE);
+const running = new Map();
+let spent = { day: "", usd: 0 };
+
+function budgetLeft() {
+  const day = new Date().toISOString().slice(0, 10);
+  if (spent.day !== day) spent = { day, usd: 0 };
+  return spent.usd < DAILY_USD;
+}
+
+/** Only what the app needs: no other models, no paid server tools, no surprises. */
+function cleanRequest(b) {
+  if (!b || typeof b !== "object" || Array.isArray(b)) return null;
+  if (!Object.hasOwn(PRICES, b.model) || !Array.isArray(b.messages) || !b.messages.length) return null;
+  if (b.tools !== undefined && (!Array.isArray(b.tools) || b.tools.some((t) => t?.type !== undefined && t.type !== "custom"))) return null;
+  const out = {};
+  for (const k of ["model", "messages", "system", "tools", "output_config", "stream"]) if (b[k] !== undefined) out[k] = b[k];
+  // only the standard fallback: a list could name any other model
+  if (b.fallbacks === "default") out.fallbacks = "default";
+  out.max_tokens = Math.min(MAX_TOKENS, Math.max(1, Math.floor(Number(b.max_tokens)) || 4000));
+  return out;
+}
+
+async function ai(req, res) {
+  const id = session(req);
+  if (!id) return fail(res, 401, "authentication_error", "Bitte melde dich mit deinem Zugangscode an.");
+  if (!budgetLeft()) return fail(res, 429, "rate_limit_error", "Das Tagesbudget für die KI ist aufgebraucht. Morgen geht es weiter.");
+  if ((running.get(id) ?? 0) >= 4 || !perMinute(id)) return fail(res, 429, "rate_limit_error", "Zu viele Anfragen auf einmal. Bitte kurz warten.");
+  const body = cleanRequest(await readBody(req, MAX_BODY));
+  if (!body) return fail(res, 400, "invalid_request_error", "Diese Anfrage ist nicht erlaubt.");
+
+  const headers = { "content-type": "application/json", "x-api-key": KEY, "anthropic-version": "2023-06-01" };
+  // the app's SDK decides which API version it understands
+  const version = req.headers["anthropic-version"];
+  if (typeof version === "string" && /^\d{4}-\d{2}-\d{2}$/.test(version)) headers["anthropic-version"] = version;
+  const beta = req.headers["anthropic-beta"];
+  if (typeof beta === "string" && /^server-side-fallback-[\d-]+$/.test(beta)) headers["anthropic-beta"] = beta;
+  else delete body.fallbacks;
+
+  const abort = new AbortController();
+  res.on("close", () => abort.abort());
+  running.set(id, (running.get(id) ?? 0) + 1);
+  const used = {};
+  try {
+    const up = await fetch(`${UPSTREAM}/v1/messages${headers["anthropic-beta"] ? "?beta=true" : ""}`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(body),
+      signal: abort.signal,
+    });
+    if (up.status === 401 || up.status === 403) {
+      console.error("Upstream rejected the server key:", up.status);
+      return fail(res, 502, "api_error", "Der KI-Zugang des Servers funktioniert gerade nicht.");
+    }
+    res.writeHead(up.status, {
+      "content-type": up.headers.get("content-type") ?? "application/json",
+      "cache-control": "no-store",
+      ...(up.headers.get("retry-after") ? { "retry-after": up.headers.get("retry-after") } : {}),
+    });
+    // pass everything on immediately and only pick the token counts out of it
+    let tail = "";
+    const decoder = new TextDecoder();
+    for await (const chunk of Readable.fromWeb(up.body)) {
+      if (!res.write(chunk)) await new Promise((r) => (res.once("drain", r), res.once("close", r)));
+      const text = tail + decoder.decode(chunk, { stream: true });
+      for (const m of text.matchAll(/"(cache_creation_input|cache_read_input|input|output)_tokens":(\d+)(?=\D)/g)) {
+        used[m[1]] = Math.max(used[m[1]] ?? 0, +m[2]);
+      }
+      tail = text.slice(-80);
+    }
+    res.end();
+  } catch (e) {
+    if (abort.signal.aborted) return res.destroy();
+    console.error("AI request failed:", e?.name);
+    fail(res, 502, "api_error", "Claude ist gerade nicht erreichbar.");
+  } finally {
+    // also counts answers that were cancelled half way; cached input is rounded up to full price
+    const input = (used.input ?? 0) + (used.cache_creation_input ?? 0) * 1.25 + (used.cache_read_input ?? 0);
+    const [i, o] = PRICES[body.model];
+    const long = body.model === "claude-haiku-5-5" && input > 100_000 ? 5 : 1;
+    spent.usd += ((input * i + (used.output ?? 0) * o) * long) / 1e6;
+    running.set(id, running.get(id) - 1);
+    if (!running.get(id)) running.delete(id);
+  }
+}
+
+// ------------------------------------------------------------------ routes
+
+/** Requests that change something must come from our own page. */
+function sameOrigin(req) {
+  const site = req.headers["sec-fetch-site"];
+  if (site) return site === "same-origin";
+  try {
+    return new URL(req.headers.origin).host === req.headers.host;
+  } catch {
+    return false;
+  }
+}
+
+const server = createServer(async (req, res) => {
+  for (const [k, v] of Object.entries(SECURITY)) res.setHeader(k, v);
+  try {
+    const path = new URL(req.url, "http://x").pathname;
+    if (!path.startsWith("/api/")) {
+      if (req.method !== "GET" && req.method !== "HEAD") return send(res, 405, { error: "Nicht erlaubt" });
+      return serveFile(req, res, path);
+    }
+    if (req.method === "GET" && path === "/api/status") return send(res, 200, { ai: AI, signedIn: !!session(req) });
+    if (req.method !== "POST") return send(res, 405, { error: "Nicht erlaubt" });
+    if (!sameOrigin(req)) return send(res, 403, { error: "Nicht erlaubt" });
+    if (path === "/api/login") return await login(req, res);
+    if (path === "/api/logout") {
+      setCookie(res, "", 0);
+      return send(res, 200, { ok: true });
+    }
+    if (path === "/api/ai/v1/messages") return await ai(req, res);
+    send(res, 404, { error: "Nicht gefunden" });
+  } catch (e) {
+    const status = e?.status ?? (e instanceof URIError || e instanceof TypeError ? 400 : 500);
+    if (status === 500) console.error("Unexpected:", e?.name, e?.message);
+    fail(res, status, "invalid_request_error", status === 413 ? "Die Anfrage ist zu groß." : "Die Anfrage konnte nicht verarbeitet werden.");
+  }
+});
+server.requestTimeout = 5 * MINUTE;
+server.headersTimeout = 20_000;
+server.listen(Number(env.PORT ?? 8080), () => console.log(`Meganotes on port ${server.address().port}, AI ${AI ? "on" : "off"}`));
+for (const s of ["SIGTERM", "SIGINT"]) process.on(s, () => (server.close(() => process.exit(0)), setTimeout(() => process.exit(0), 8000).unref()));
