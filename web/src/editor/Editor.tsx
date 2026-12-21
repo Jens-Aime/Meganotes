@@ -216,6 +216,8 @@ export function Editor({
       }
       const ps = await getPages(n);
       if (!alive) return;
+      n.openedAt = Date.now();
+      void saveNotebook(n);
       nbRef.current = n;
       setNb(n);
       setPages(ps);

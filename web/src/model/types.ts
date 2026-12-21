@@ -61,7 +61,14 @@ export interface Folder {
   id: string;
   name: string;
   createdAt: number;
+  /** parent folder; null/undefined = top level */
+  parentId?: string | null;
+  color?: string;
+  /** a "module" is a folder for one course (Vorlesung, Übungen, …) */
+  kind?: "folder" | "module";
 }
+
+export const FOLDER_COLORS = ["#7f95d6", "#5aa38a", "#d98b5f", "#c96f8f", "#9a82cf", "#d1b14d", "#6aa9c9", "#8a8f99"];
 
 export interface Page {
   id: string;
@@ -88,6 +95,8 @@ export interface Notebook {
   favorite?: boolean;
   trashedAt?: number | null;
   lastPage?: number;
+  /** last time the notebook was opened (for "Zuletzt benutzt") */
+  openedAt?: number;
 }
 
 export interface StoredFile {

@@ -6,12 +6,14 @@ import { TemplatePicker } from "../ui/TemplatePicker";
 export function NewNotebookDialog({
   onClose,
   onCreate,
+  initialCover,
 }: {
+  initialCover?: string;
   onClose: () => void;
   onCreate: (o: { title: string; cover: string; template: Template; paper: string }) => void;
 }) {
   const [title, setTitle] = useState("");
-  const [cover, setCover] = useState(COVER_COLORS[0]);
+  const [cover, setCover] = useState(initialCover ?? COVER_COLORS[0]);
   const [template, setTemplate] = useState<Template>("lined");
   const [paper, setPaper] = useState(PAPER_COLORS[0]);
 

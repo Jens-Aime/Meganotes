@@ -95,12 +95,17 @@ export async function saveFolder(f: Folder) {
   await (await db()).put("folders", f);
 }
 
-/** Deletes a folder; its notebooks move to the top level. */
+/** Deletes a folder; its notebooks and subfolders move up one level. */
 export async function deleteFolder(id: string) {
   const d = await db();
   const tx = d.transaction(["folders", "notebooks"], "readwrite");
+  const folder = await tx.objectStore("folders").get(id);
+  const parent = folder?.parentId ?? null;
   for (const nb of await tx.objectStore("notebooks").getAll()) {
-    if (nb.folderId === id) await tx.objectStore("notebooks").put({ ...nb, folderId: null });
+    if (nb.folderId === id) await tx.objectStore("notebooks").put({ ...nb, folderId: parent });
+  }
+  for (const f of await tx.objectStore("folders").getAll()) {
+    if (f.parentId === id) await tx.objectStore("folders").put({ ...f, parentId: parent });
   }
   await tx.objectStore("folders").delete(id);
   await tx.done;
@@ -139,6 +144,7 @@ export async function createNotebook(opts: {
   paper: string;
   pages?: Page[];
   folderId?: string | null;
+  createdAt?: number;
 }): Promise<Notebook> {
   const id = uid();
   const pages = opts.pages ?? [newPage(id, opts.template, opts.paper)];
@@ -148,8 +154,8 @@ export async function createNotebook(opts: {
     title: opts.title,
     cover: opts.cover,
     pageIds: pages.map((p) => p.id),
-    createdAt: Date.now(),
-    updatedAt: Date.now(),
+    createdAt: opts.createdAt ?? Date.now(),
+    updatedAt: opts.createdAt ?? Date.now(),
     folderId: opts.folderId ?? null,
   };
   const d = await db();

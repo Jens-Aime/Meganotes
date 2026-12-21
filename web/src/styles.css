@@ -1485,3 +1485,116 @@ button:disabled {
 .editor.teaching .canvas-host {
   inset: 0;
 }
+
+/* ------------------------------------------------------------ organisation */
+
+.lib-quick {
+  display: flex;
+  gap: 8px;
+  padding: 0 28px 4px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.lib-quick .btn {
+  flex-shrink: 0;
+}
+.crumbs {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px;
+  font-size: 15px;
+  margin-left: -8px;
+}
+.crumb {
+  display: inline-flex;
+  align-items: center;
+  color: var(--accent);
+  margin: 0;
+}
+.crumb-link {
+  color: var(--accent);
+  padding: 2px 4px;
+  border-radius: 6px;
+}
+.crumb-sep {
+  color: var(--text-2);
+  margin: 0 2px;
+}
+.module-badge {
+  position: absolute;
+  left: 8px;
+  bottom: 14%;
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: #fff;
+  background: rgba(0, 0, 0, 0.25);
+  padding: 2px 7px;
+  border-radius: 8px;
+}
+.module-badge.inline {
+  position: static;
+  margin-left: 10px;
+  vertical-align: middle;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 12px;
+}
+.folder-books {
+  display: flex;
+  gap: 6px;
+  align-items: flex-end;
+  height: 60%;
+}
+.folder-book {
+  width: 22px;
+  height: 100%;
+  border-radius: 2px 5px 5px 2px;
+  box-shadow:
+    inset 4px 0 0 rgba(0, 0, 0, 0.2),
+    0 2px 4px rgba(0, 0, 0, 0.2);
+  border: 1.5px solid rgba(255, 255, 255, 0.7);
+}
+.folder-book:nth-child(2) {
+  height: 88%;
+}
+.folder-book:nth-child(3) {
+  height: 94%;
+}
+.check-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+}
+.check-row input {
+  width: 20px;
+  height: 20px;
+  accent-color: var(--accent);
+}
+.check-row span {
+  flex: 1;
+  font-weight: 500;
+}
+.check-row small {
+  color: var(--text-2);
+}
+.nb-grid.recent {
+  grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
+}
+.folder-book {
+  filter: brightness(0.78) saturate(1.1);
+}
+.nb-folder {
+  display: inline-block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--accent);
+  font-weight: 500;
+}
