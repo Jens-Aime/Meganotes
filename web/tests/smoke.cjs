@@ -336,14 +336,16 @@ const tests = {
 
   async "Startet nach dem ersten Besuch ohne Internet"(p, b) {
     await newNotebook(p, "Offline-Heft");
-    await p.waitForFunction(
-      async () => {
+    // (waitForFunction doesn't wait for async conditions, so poll by hand)
+    let ready = false;
+    for (let i = 0; i < 50 && !ready; i++) {
+      ready = await p.evaluate(async () => {
         const keys = (await (await caches.open("meganotes-v2")).keys()).map((r) => r.url);
-        return keys.some((u) => u.includes("pdf.worker")) && keys.some((u) => /index-.*\.js/.test(u)) && keys.some((u) => u.includes(".css"));
-      },
-      null,
-      { timeout: 10000 },
-    );
+        return ["pdf.worker", ".css", "index.html"].every((x) => keys.some((u) => u.includes(x))) && keys.some((u) => /index-.*\.js/.test(u));
+      });
+      if (!ready) await p.waitForTimeout(200);
+    }
+    ok(ready, "App wurde nicht für offline gespeichert");
     await p.context().setOffline(true);
     await p.goto(BASE);
     await p.waitForSelector("text=Offline-Heft", { timeout: 8000 });
