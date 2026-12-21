@@ -528,7 +528,8 @@ export class NoteEngine {
   private drawMarks(ctx: CanvasRenderingContext2D, page: Page, sx: number, sy: number) {
     const z = this.zoom;
     ctx.save();
-    page.marks!.forEach((m, i) => {
+    let n = 0;
+    page.marks!.forEach((m) => {
       const color = m.kind === "error" ? "#e0464e" : m.kind === "good" ? "#2f9e6b" : "#e8a33d";
       const x = sx + m.x * page.width * z;
       const y = sy + m.y * page.height * z;
@@ -567,7 +568,7 @@ export class NoteEngine {
       ctx.font = "600 12px -apple-system, system-ui, sans-serif";
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
-      ctx.fillText(String(i + 1), bx, by + 0.5);
+      ctx.fillText(String(++n), bx, by + 0.5);
     });
     ctx.restore();
   }

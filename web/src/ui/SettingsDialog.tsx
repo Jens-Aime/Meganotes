@@ -134,6 +134,30 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
           </>
         )}
 
+        <label className="toggle-row">
+          <span>
+            Live-Tutor
+            <small>
+              Liest beim Schreiben mit und setzt einen roten Punkt an den Rand, wenn etwas eindeutig falsch ist. Nutzt ein
+              schnelles, günstiges Modell, höchstens 200 Prüfungen am Tag.
+            </small>
+          </span>
+          <input type="checkbox" checked={s.liveTutor} onChange={(e) => updateSettings({ liveTutor: e.target.checked })} />
+        </label>
+        {s.provider === "anthropic" && (
+          <div className="seg provider-seg" style={{ marginTop: 8 }}>
+            {MODELS.filter((m) => m.id !== "claude-opus-5-5").map((m) => (
+              <button
+                key={m.id}
+                className={"seg-btn" + (s.liveModel === m.id ? " active" : "")}
+                onClick={() => updateSettings({ liveModel: m.id })}
+              >
+                Live: {m.name.replace("Claude ", "")}
+              </button>
+            ))}
+          </div>
+        )}
+
         <div className="field-label">Wie viel darf der Tutor verraten?</div>
         <div className="choice-list">
           {HINT_LEVELS.map((h) => (

@@ -19,6 +19,14 @@ export function checkPage(s: Settings, page: PageContext, signal?: AbortSignal) 
   return claudeCheck({ apiKey: s.apiKey, model: s.model, level: s.hintLevel, page, signal });
 }
 
+/** Live tutor: quick check of a freshly written snippet with a fast model. */
+export function liveCheck(s: Settings, page: PageContext, signal?: AbortSignal) {
+  if (s.provider === "openrouter") {
+    return orCheckPage({ apiKey: s.openrouterKey, model: s.openrouterModel, level: s.hintLevel, page, signal, live: true });
+  }
+  return claudeCheck({ apiKey: s.apiKey, model: s.liveModel, level: s.hintLevel, page, signal, live: true });
+}
+
 export function chat(
   s: Settings,
   o: {

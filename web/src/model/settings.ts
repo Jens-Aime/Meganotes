@@ -15,6 +15,8 @@ export interface Settings {
   fingerDraw: boolean;
   darkDesk: boolean;
   shapeHold: boolean;
+  liveTutor: boolean;
+  liveModel: ModelId;
 }
 
 const KEY = "meganotes.settings.v1";
@@ -28,6 +30,8 @@ const defaults: Settings = {
   fingerDraw: false,
   darkDesk: false,
   shapeHold: true,
+  liveTutor: false,
+  liveModel: "claude-haiku-5-5",
 };
 
 function load(): Settings {

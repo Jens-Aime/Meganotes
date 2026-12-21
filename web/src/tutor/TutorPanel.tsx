@@ -14,6 +14,7 @@ interface Msg {
   marks?: { id: string; kind: TutorMark["kind"]; text: string; n: number }[];
   image?: string;
   actions?: string[];
+  live?: boolean;
   error?: boolean;
   pending?: boolean;
 }
@@ -25,6 +26,26 @@ export interface TutorRequest {
 }
 
 const conversations = new Map<string, Msg[]>();
+const convListeners = new Set<(notebookId: string) => void>();
+
+/** Add a tutor message from outside the panel (e.g. the live tutor). */
+export function pushTutorMessage(
+  notebookId: string,
+  m: { text: string; marks?: { id: string; kind: TutorMark["kind"]; text: string }[] },
+) {
+  const list = conversations.get(notebookId) ?? [];
+  conversations.set(notebookId, [
+    ...list,
+    {
+      id: uid(),
+      role: "assistant",
+      text: m.text,
+      marks: m.marks?.map((k, i) => ({ ...k, n: i + 1 })),
+      live: true,
+    },
+  ]);
+  convListeners.forEach((l) => l(notebookId));
+}
 
 export function TutorPanel({
   notebookId,
@@ -60,6 +81,14 @@ export function TutorPanel({
   useEffect(() => {
     conversations.set(notebookId, msgs);
   }, [msgs, notebookId]);
+
+  useEffect(() => {
+    const l = (id: string) => id === notebookId && setMsgs(conversations.get(id) ?? []);
+    convListeners.add(l);
+    return () => {
+      convListeners.delete(l);
+    };
+  }, [notebookId]);
 
   useEffect(() => {
     const el = listRef.current;
@@ -221,7 +250,8 @@ export function TutorPanel({
               </div>
             )}
             {msgs.map((m) => (
-              <div key={m.id} className={`msg ${m.role}${m.error ? " error" : ""}`}>
+              <div key={m.id} className={`msg ${m.role}${m.error ? " error" : ""}${m.live ? " live" : ""}`}>
+                {m.live && <div className="live-label">Live-Tutor</div>}
                 {m.image && <img className="msg-img" src={m.image} alt="Ausschnitt" />}
                 {m.actions && m.actions.length > 0 && (
                   <div className="msg-actions">

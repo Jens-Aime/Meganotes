@@ -6,6 +6,7 @@ import {
   CHECK_SCHEMA,
   checkInstruction,
   contextText,
+  liveInstruction,
   parseCheck,
   systemPrompt,
   type ChatTurn,
@@ -70,6 +71,7 @@ export async function orCheckPage(opts: {
   page: PageContext;
   focus?: string;
   signal?: AbortSignal;
+  live?: boolean;
 }): Promise<CheckResult> {
   const messages: Msg[] = [
     {
@@ -78,7 +80,7 @@ export async function orCheckPage(opts: {
         systemPrompt(opts.level) +
         '\n\nAntworte bei Seitenprüfungen ausschließlich mit JSON im Format {"summary": string, "items": [{"kind": "error"|"hint"|"good", "text": string, "region": {"x": number, "y": number, "w": number, "h": number}}]}. Die Region ist relativ zur Bildgröße (0 bis 1).',
     },
-    { role: "user", content: [pageParts(opts.page)[0], { type: "text", text: checkInstruction(opts.page, opts.focus) }] },
+    { role: "user", content: [pageParts(opts.page)[0], { type: "text", text: opts.live ? liveInstruction(opts.page) : checkInstruction(opts.page, opts.focus) }] },
   ];
   const body = (structured: boolean) =>
     JSON.stringify({

@@ -7,11 +7,12 @@ import { NoteEngine, type Selection, type ToolState } from "./engine";
 import { Toolbar, PEN_COLORS, PEN_SIZES, HL_COLORS, HL_SIZES, ERASER_SIZES, TEXT_SIZES } from "./Toolbar";
 import { TextEditor } from "./TextEditor";
 import { itemBBox, prepareImage, textHeight } from "../ink/items";
-import { strokeBBox, type BBox } from "../ink/geometry";
+import { strokeBBox, unionBBox, type BBox } from "../ink/geometry";
 import type { TutorHost } from "../tutor/tools";
 import { saveFile } from "../model/db";
 import { PageSidebar } from "./PageSidebar";
-import { TutorPanel, type TutorRequest } from "../tutor/TutorPanel";
+import { TutorPanel, pushTutorMessage, type TutorRequest } from "../tutor/TutorPanel";
+import { errorText, hasKey, liveCheck } from "../tutor/ai";
 import { canvasToBase64 } from "../tutor/claude";
 import { renderPageImage } from "../ink/pageRender";
 import { pdfPageText } from "../pdf/pdf";
@@ -21,6 +22,22 @@ import { Menu, Popover, type MenuItem } from "../ui/Menu";
 import { TemplatePicker } from "../ui/TemplatePicker";
 
 const TOOLS_KEY = "meganotes.tools.v1";
+const LIVE_USAGE_KEY = "meganotes.live.usage";
+const LIVE_DAILY_LIMIT = 200;
+
+/** Cost brake for the live tutor: at most LIVE_DAILY_LIMIT checks per day. */
+function liveBudget(): boolean {
+  const today = new Date().toISOString().slice(0, 10);
+  try {
+    const u = JSON.parse(localStorage.getItem(LIVE_USAGE_KEY) ?? "{}");
+    const n = u.d === today ? u.n : 0;
+    if (n >= LIVE_DAILY_LIMIT) return false;
+    localStorage.setItem(LIVE_USAGE_KEY, JSON.stringify({ d: today, n: n + 1 }));
+  } catch {
+    /* ignore */
+  }
+  return true;
+}
 
 function loadTools(): ToolState {
   const base: ToolState = {
@@ -76,6 +93,9 @@ export function Editor({
   const [editingTitle, setEditingTitle] = useState(false);
   const [editingText, setEditingText] = useState<{ pageId: string; item: TextItem; isNew: boolean } | null>(null);
   const imageRef = useRef<HTMLInputElement>(null);
+  const [liveState, setLiveState] = useState<"idle" | "checking">("idle");
+  const live = useRef({ pending: new Map<string, Set<string>>(), timer: 0, busy: false });
+  const runLiveRef = useRef<() => void>(() => {});
   /** page the tutor last worked on, so follow-up tool calls land there */
   const focusIdx = useRef<number | null>(null);
   const saveTimers = useRef(new Map<string, number>());
@@ -159,6 +179,16 @@ export function Editor({
         engine.clearSelection();
         engine.setEditing(item.id);
         setEditingText({ pageId: page.id, item, isNew });
+      },
+      onStrokeDone: (page, stroke) => {
+        const st = getSettings();
+        if (!st.liveTutor || !hasKey(st)) return;
+        const L = live.current;
+        if (!L.pending.has(page.id)) L.pending.set(page.id, new Set());
+        L.pending.get(page.id)!.add(stroke.id);
+        clearTimeout(L.timer);
+        // wait for a writing pause before looking
+        L.timer = window.setTimeout(() => runLiveRef.current(), 2500);
       },
       onPenDetected: () => {
         if (getSettings().fingerDraw && !localStorage.getItem("meganotes.penSeen")) {
@@ -379,7 +409,7 @@ export function Editor({
   // ---------------------------------------------------------------- tutor
 
   /** Image + text of a page (or a region of it) for the AI. */
-  const pageContext = async (page: Page, region?: BBox) => {
+  const pageContext = async (page: Page, region?: BBox, liveSnippet = false) => {
     const e = engineRef.current!;
     const index = e.pages.findIndex((p) => p.id === page.id);
     const canvas = await renderPageImage(page, region ? 1200 : 1568, region);
@@ -389,7 +419,9 @@ export function Editor({
       .filter((i): i is TextItem => i.type === "text" && !!i.text.trim())
       .map((i) => i.text.trim())
       .join("\n");
-    const label = region
+    const label = liveSnippet
+      ? `Gerade geschriebener Ausschnitt von Seite ${index + 1} im Notizbuch „${nbRef.current?.title ?? ""}“`
+      : region
       ? `Ausschnitt (mit dem Lasso markiert) von Seite ${index + 1} im Notizbuch „${nbRef.current?.title ?? ""}“`
       : `Seite ${index + 1} von ${e.pages.length} im Notizbuch „${nbRef.current?.title ?? ""}“`;
     const extra = typed ? `${pdfText ? pdfText + "\n" : ""}Getippter Text auf der Seite: ${typed}` : pdfText;
@@ -532,6 +564,88 @@ export function Editor({
     });
   };
 
+  // ---------------------------------------------------------------- live tutor
+
+  runLiveRef.current = async () => {
+    const L = live.current;
+    const e = engineRef.current;
+    const n = nbRef.current;
+    if (!e || !n) return;
+    if (L.busy) {
+      L.timer = window.setTimeout(() => runLiveRef.current(), 1500);
+      return;
+    }
+    const entries = [...L.pending.entries()];
+    L.pending.clear();
+    for (const [pageId, ids] of entries) {
+      const page = e.page(pageId);
+      if (!page) continue;
+      const strokes = page.strokes.filter((st) => ids.has(st.id));
+      if (!strokes.length) continue;
+      if (!liveBudget()) {
+        flash("Der Live-Tutor hat sein Tageslimit erreicht (200 Prüfungen).");
+        return;
+      }
+      const b = unionBBox(strokes.map(strokeBBox))!;
+      const top = Math.max(0, b.y - 150);
+      const bottom = Math.min(page.height, b.y + b.h + 16);
+      const region = { x: 0, y: top, w: page.width, h: Math.max(40, bottom - top) };
+      L.busy = true;
+      setLiveState("checking");
+      try {
+        const { ctx } = await pageContext(page, region, true);
+        const res = await liveCheck(getSettings(), ctx);
+        const cur = e.page(pageId);
+        if (!cur) continue;
+        // replace earlier live warnings in this band (the person may have fixed them)
+        const old = cur.marks ?? [];
+        const keep = old.filter(
+          (m) => !(m.id.startsWith("live:") && m.y * cur.height < bottom && (m.y + m.h) * cur.height > top),
+        );
+        const marks: TutorMark[] = res.items
+          .filter((it) => it.kind === "error" && it.text.trim())
+          .slice(0, 2)
+          .map((it) => ({
+            id: "live:" + uid(),
+            kind: "error",
+            text: it.text,
+            x: (region.x + it.region.x * region.w) / cur.width,
+            y: (region.y + it.region.y * region.h) / cur.height,
+            w: (it.region.w * region.w) / cur.width,
+            h: (it.region.h * region.h) / cur.height,
+          }));
+        if (keep.length !== old.length || marks.length) setMarks(cur, [...keep, ...marks]);
+        if (marks.length) {
+          pushTutorMessage(n.id, {
+            text: `Auf Seite ${e.pages.findIndex((x) => x.id === pageId) + 1} ist mir etwas aufgefallen:`,
+            marks: marks.map((m) => ({ id: m.id, kind: m.kind, text: m.text })),
+          });
+        }
+      } catch (err) {
+        console.warn("live tutor", err);
+        flash("Live-Tutor: " + errorText(err));
+      } finally {
+        L.busy = false;
+        setLiveState("idle");
+      }
+    }
+  };
+
+  const toggleLive = () => {
+    const st = getSettings();
+    if (!hasKey(st)) {
+      setShowTutor(true);
+      flash("Für den Live-Tutor brauchst du zuerst einen API-Schlüssel.");
+      return;
+    }
+    updateSettings({ liveTutor: !st.liveTutor });
+    flash(
+      !st.liveTutor
+        ? "Live-Tutor an: Er schaut nach jeder Schreibpause kurz drüber und meldet sich nur bei Fehlern."
+        : "Live-Tutor aus.",
+    );
+  };
+
   // ---------------------------------------------------------------- render
 
   const moreItems: MenuItem[] = [
@@ -604,6 +718,17 @@ export function Editor({
           )}
         </div>
         <div className="nav-right">
+          <button
+            className={"live-btn" + (settings.liveTutor ? " on" : "") + (liveState === "checking" ? " checking" : "")}
+            onClick={toggleLive}
+            aria-label="Live-Tutor"
+            aria-pressed={settings.liveTutor}
+            title="Live-Tutor: liest beim Schreiben mit"
+          >
+            <Icon.eye />
+            <span>Live</span>
+            {settings.liveTutor && <span className="live-dot" />}
+          </button>
           <button
             className={"tutor-btn" + (showTutor ? " active" : "")}
             onClick={() => setShowTutor(!showTutor)}

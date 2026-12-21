@@ -84,6 +84,17 @@ export function checkInstruction(page: PageContext, focus?: string) {
 Prüfe diese Seite. Gib höchstens 6 Rückmeldungen zu konkreten Stellen (Fehler, Hinweise oder Lob) mit dem Bereich im Bild, in dem sie stehen. Ist die Seite leer oder nicht lesbar, gib keine Rückmeldungen und sag es in der Zusammenfassung.${focus ? `\nBesonderer Wunsch der Person: ${focus}` : ""}`;
 }
 
+export function liveInstruction(page: PageContext) {
+  return `${contextText(page)}
+
+LIVE-MODUS: Das Bild zeigt nur den Ausschnitt, der gerade geschrieben wurde (unten), mit etwas Kontext darüber. Die Person schreibt vielleicht noch weiter.
+Melde nur EINDEUTIGE Fehler im neu Geschriebenen: Rechenfehler, Vorzeichenfehler, falsche Umformung, falsche Einheit, Rechtschreib- oder Grammatikfehler, falsche Fakten.
+- Unvollständige Zeilen, Zwischenschritte und unleserliche Stellen sind KEIN Fehler.
+- Bist du nicht sicher, gib keine Rückmeldung (leere items).
+- Höchstens 2 items, nur kind "error", Text höchstens ein kurzer Satz passend zur Hilfestufe, Region = genau die fehlerhafte Stelle im Bild.
+- summary: leer lassen.`;
+}
+
 /** Turn a model's JSON answer into a CheckResult (tolerates text around the JSON). */
 export function parseCheck(text: string): CheckResult {
   const start = text.indexOf("{");
@@ -139,13 +150,15 @@ export async function checkPage(opts: {
   page: PageContext;
   focus?: string;
   signal?: AbortSignal;
+  /** live mode: only flag clear mistakes in a freshly written snippet */
+  live?: boolean;
 }): Promise<CheckResult> {
   const res = await client(opts.apiKey).beta.messages.create(
     {
       model: opts.model,
       max_tokens: 16000,
       system: systemPrompt(opts.level),
-      output_config: { effort: "medium", format: { type: "json_schema", schema: CHECK_SCHEMA } },
+      output_config: { effort: opts.live ? "low" : "medium", format: { type: "json_schema", schema: CHECK_SCHEMA } },
       ...fallbackParams(opts.model),
       messages: [
         {
@@ -154,7 +167,7 @@ export async function checkPage(opts: {
             imageBlock(opts.page),
             {
               type: "text",
-              text: checkInstruction(opts.page, opts.focus),
+              text: opts.live ? liveInstruction(opts.page) : checkInstruction(opts.page, opts.focus),
             },
           ],
         },

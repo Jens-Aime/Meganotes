@@ -1289,3 +1289,48 @@ button:disabled {
   background: #fdecec;
   color: #8a1f1f;
 }
+.msg.live {
+  border-left: 3px solid var(--danger);
+}
+.live-label {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--danger);
+  margin-bottom: 2px;
+}
+.live-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 36px;
+  padding: 0 10px;
+  border-radius: 18px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-2);
+  margin-right: 4px;
+}
+.live-btn svg {
+  width: 18px;
+  height: 18px;
+}
+.live-btn.on {
+  color: var(--good);
+  background: rgba(47, 158, 107, 0.12);
+}
+.live-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.live-btn.checking .live-dot {
+  animation: blink 1s infinite ease-in-out;
+}
+@media (max-width: 700px) {
+  .live-btn span:not(.live-dot) {
+    display: none;
+  }
+}
