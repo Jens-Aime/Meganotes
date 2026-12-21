@@ -7,10 +7,10 @@ import type { Page, PageItem, PenKind, Point, Stroke, TapeItem, TextItem, TutorM
 import { uid } from "../model/ids";
 import { drawLiveStroke, drawStrokes, drawTemplate, isDark } from "../ink/render";
 import { drawPageContent, renderBase, renderInk } from "../ink/pageRender";
-import { hitStroke, strokeBBox, strokeInLasso, unionBBox, pointInPolygon, type BBox } from "../ink/geometry";
+import { connected, hitStroke, strokeBBox, strokeCrossed, strokeInLasso, unionBBox, pointInPolygon, type BBox } from "../ink/geometry";
 import { drawItems, drawTape, drawTapes, hitItem, itemBBox, itemBox } from "../ink/items";
 import { renderPdfRegion } from "../pdf/pdf";
-import { adjustShape, isScribble, recognizeShape, type ShapeKind } from "../ink/shapes";
+import { adjustShape, isScribble, moveHandle, recognizeShape, shapeHandles, shapeOf, type ShapeKind } from "../ink/shapes";
 
 export type Tool = "pen" | "highlighter" | "eraser" | "lasso" | "text" | "tape" | "laser" | "fade";
 
@@ -34,6 +34,7 @@ export interface ToolState {
   textSize: number;
   fingerDraw: boolean;
   shapeHold: boolean;
+  lassoMode: "rect" | "free";
 }
 
 interface Snap {
@@ -209,6 +210,13 @@ export class NoteEngine {
     sy: number;
     t: Transform;
   } = null;
+  /** handles on a clean shape, to change it after drawing */
+  private shaping: null | {
+    pageId: string;
+    id: string;
+    drag: null | { pointerId: number; handle: number; dx: number; dy: number; stroke: Stroke };
+  } = null;
+  private shapingTimer = 0;
   private tap: null | { pointerId: number; x: number; y: number; t: number } = null;
   selection: Selection | null = null;
   private playback: { from: number; to: number; now: number } | null = null;
@@ -258,6 +266,7 @@ export class NoteEngine {
   }
 
   destroy() {
+    clearTimeout(this.shapingTimer);
     this.ro.disconnect();
     cancelAnimationFrame(this.raf);
     cancelAnimationFrame(this.overlayRaf);
@@ -297,7 +306,7 @@ export class NoteEngine {
 
   /** Is something being drawn, erased or moved right now? */
   get active() {
-    return !!(this.live || this.taping || this.erasing || this.lasso || this.dragSel || this.ephLive);
+    return !!(this.live || this.taping || this.erasing || this.lasso || this.dragSel || this.shaping?.drag || this.ephLive);
   }
 
   page(id: string) {
@@ -516,6 +525,7 @@ export class NoteEngine {
     const ex = new Set<string>();
     if (this.dragSel?.page.id === pageId && this.selection) this.selection.ids.forEach((i) => ex.add(i));
     if (this.editingId) ex.add(this.editingId);
+    if (this.shaping?.drag && this.shaping.pageId === pageId) ex.add(this.shaping.id);
     return ex.size ? ex : undefined;
   }
 
@@ -716,7 +726,7 @@ export class NoteEngine {
     return null;
   }
 
-  private requestOverlay() {
+  requestOverlay() {
     if (this.overlayRaf) return;
     this.overlayRaf = requestAnimationFrame(() => {
       this.overlayRaf = 0;
@@ -737,6 +747,7 @@ export class NoteEngine {
       pageTransform(this.live.page);
       drawLiveStroke(ctx, this.live.stroke);
     }
+    this.drawShapeHandles(ctx, pageTransform);
     if (this.lasso && this.lasso.poly.length > 1) {
       pageTransform(this.lasso.page);
       ctx.lineWidth = 1.2 / this.zoom;
@@ -1098,6 +1109,123 @@ export class NoteEngine {
     this.setSelection(this.page(page.id)!, new Set([...strokes.map((s) => s.id), ...items.map((i) => i.id)]));
   }
 
+  // ---------------------------------------------------------------- handles on shapes
+
+  /** The shape with handles, as it is right now, with the handles in page coordinates. */
+  private shapingNow() {
+    const s = this.tools.tool === "pen" || this.tools.tool === "highlighter" ? this.shaping : null;
+    const page = s && this.page(s.pageId);
+    const stroke = s?.drag?.stroke ?? page?.strokes.find((x) => x.id === s!.id);
+    const shape = stroke && shapeOf(stroke.points);
+    if (!page || !stroke || !shape) return null;
+    const handles = shapeHandles(shape);
+    // The knobs sit a little outside, so the next line can start exactly at a corner.
+    const [mx, my] = handles[handles.length - 1];
+    const out = 20 / this.zoom;
+    const knobs = handles.map(([x, y], i) => {
+      let [vx, vy] = [x - mx, y - my];
+      if (i === handles.length - 1) {
+        if (shape.kind !== "line") return [x, y];
+        [vx, vy] = [shape.corners[1][1] - shape.corners[0][1], shape.corners[0][0] - shape.corners[1][0]];
+        if (vy > 0) [vx, vy] = [-vx, -vy]; // above the line
+      }
+      const n = Math.hypot(vx, vy) || 1;
+      return [x + (vx / n) * out, y + (vy / n) * out];
+    });
+    return { page, stroke, shape, handles, knobs };
+  }
+
+  private showHandles(pageId: string, id: string) {
+    this.shaping = { pageId, id, drag: null };
+    if (!this.shapingNow()) this.shaping = null;
+    this.restShaping();
+    this.requestOverlay();
+  }
+
+  /** They go away by themselves, so they are never in the way for long. */
+  private restShaping() {
+    clearTimeout(this.shapingTimer);
+    if (this.shaping) this.shapingTimer = window.setTimeout(() => this.hideHandles(), 8000);
+  }
+
+  private hideHandles() {
+    clearTimeout(this.shapingTimer);
+    if (!this.shaping || this.shaping.drag) return;
+    this.shaping = null;
+    this.requestOverlay();
+  }
+
+  private grabHandle(e: PointerEvent, p: { x: number; y: number }): boolean {
+    const now = this.shapingNow();
+    if (!now) return false;
+    const r = this.pageScreenRect(now.page)!;
+    let best = -1,
+      near = e.pointerType === "touch" ? 28 : 15;
+    now.knobs.forEach(([x, y], i) => {
+      const d = Math.hypot(r.x + x * this.zoom - p.x, r.y + y * this.zoom - p.y);
+      if (d < near) [best, near] = [i, d];
+    });
+    if (best < 0) return false;
+    clearTimeout(this.shapingTimer);
+    const at = this.toPage(now.page, p.x, p.y);
+    const [hx, hy] = now.handles[best];
+    this.capture(e.pointerId);
+    this.shaping!.drag = { pointerId: e.pointerId, handle: best, dx: hx - at.x, dy: hy - at.y, stroke: now.stroke };
+    this.shapeStart = now.shape;
+    this.bump(now.page.id);
+    this.requestRender();
+    this.requestOverlay();
+    return true;
+  }
+  /** the shape as it was when the handle was grabbed */
+  private shapeStart: ReturnType<typeof shapeOf> = null;
+
+  private dragHandle(p: { x: number; y: number }) {
+    const s = this.shaping!,
+      d = s.drag!;
+    const page = this.page(s.pageId);
+    if (!page || !this.shapeStart) return;
+    const q = this.toPage(page, p.x, p.y);
+    d.stroke = { ...d.stroke, points: moveHandle(this.shapeStart, d.handle, [q.x + d.dx, q.y + d.dy]) };
+    this.requestOverlay();
+  }
+
+  private dropHandle(cancelled: boolean) {
+    const s = this.shaping!,
+      { stroke } = s.drag!;
+    const page = this.page(s.pageId);
+    s.drag = null;
+    const before = page?.strokes.find((x) => x.id === s.id);
+    if (page && before && !cancelled && before.points !== stroke.points) {
+      this.change(page.id, { strokes: page.strokes.map((x) => (x.id === s.id ? stroke : x)) });
+    } else {
+      this.bump(s.pageId);
+      this.requestRender();
+    }
+    this.restShaping();
+    this.requestOverlay();
+  }
+
+  private drawShapeHandles(ctx: CanvasRenderingContext2D, transform: (p: Page) => void) {
+    const now = this.shapingNow();
+    if (!now) return;
+    transform(now.page);
+    if (this.shaping!.drag) drawStrokes(ctx, [now.stroke], isDark(now.page.paper));
+    const u = 1 / this.zoom;
+    ctx.save();
+    ctx.lineWidth = 2 * u;
+    ctx.strokeStyle = "#3478f6";
+    now.knobs.forEach(([x, y], i) => {
+      const middle = i === now.knobs.length - 1;
+      ctx.fillStyle = middle ? "#3478f6" : "#fff";
+      ctx.beginPath();
+      ctx.arc(x, y, (middle ? 5 : 7) * u, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    });
+    ctx.restore();
+  }
+
   // ---------------------------------------------------------------- input
 
   private unbind?: () => void;
@@ -1183,6 +1311,12 @@ export class NoteEngine {
     if (this.reading || (e.pointerType === "mouse" && e.button !== 0)) {
       this.startGesture(e, p);
       return;
+    }
+
+    if (this.shaping && !(e.pointerType === "touch" && this.touches.size > 0)) {
+      if (this.grabHandle(e, p)) return;
+      // a finger may scroll on, writing somewhere else ends it
+      if (e.pointerType !== "touch" || this.tools.fingerDraw) this.hideHandles();
     }
 
     // with a pen, a finger can still grab the selection to move it
@@ -1414,6 +1548,7 @@ export class NoteEngine {
 
   private onMove(e: PointerEvent) {
     const p = this.local(e);
+    if (this.shaping?.drag?.pointerId === e.pointerId) return this.dragHandle(p);
     if (e.pointerType === "pen" && e.buttons) this.penAt = performance.now();
     if (this.taping?.pointerId === e.pointerId) {
       const page = this.page(this.taping.pageId);
@@ -1497,7 +1632,10 @@ export class NoteEngine {
     }
     if (this.lasso && this.lasso.pointerId === e.pointerId) {
       const lp = this.toPage(this.lasso.page, p.x, p.y);
-      this.lasso.poly.push([lp.x, lp.y]);
+      if (this.tools.lassoMode === "rect") {
+        const [x, y] = this.lasso.poly[0];
+        this.lasso.poly = [[x, y], [lp.x, y], [lp.x, lp.y], [x, lp.y]];
+      } else this.lasso.poly.push([lp.x, lp.y]);
       this.requestOverlay();
       return;
     }
@@ -1563,6 +1701,7 @@ export class NoteEngine {
     this.tap = null;
     if (e.pointerType === "pen") this.penAt = performance.now();
 
+    if (this.shaping?.drag?.pointerId === e.pointerId) return this.dropHandle(cancelled);
     if (this.taping?.pointerId === e.pointerId) {
       const { pageId } = this.taping;
       const r = this.tapeRect();
@@ -1581,7 +1720,7 @@ export class NoteEngine {
 
     if (this.live && this.live.pointerId === e.pointerId) {
       if (!this.live.shaped && !cancelled) this.addSamples(this.live, e);
-      const { page, stroke } = this.live;
+      const { page, stroke, shaped } = this.live;
       clearTimeout(this.live.holdTimer);
       this.live = null;
       const tapped = wasTap ? this.markAt(p.x, p.y) : null;
@@ -1594,6 +1733,7 @@ export class NoteEngine {
         const cur = this.page(page.id)!;
         this.change(page.id, { strokes: [...cur.strokes, stroke] }, { incremental: stroke });
         this.cb.onStrokeDone?.(this.page(page.id)!, stroke);
+        if (shaped) this.showHandles(page.id, stroke.id);
       }
       this.touches.delete(e.pointerId);
       this.requestOverlay();
@@ -1647,10 +1787,19 @@ export class NoteEngine {
           // tap on a text box or image selects it
           const lp = this.toPage(cur, p.x, p.y);
           const it = [...(cur.items ?? [])].reverse().find((i) => hitItem(i, lp.x, lp.y, 4));
-          if (it) this.setSelection(cur, new Set([it.id]));
+          const ink = [...cur.strokes].reverse().find((s) => hitStroke(s, lp.x, lp.y, 9 / this.zoom));
+          if (it?.type === "image" && ink) this.setSelection(cur, new Set([ink.id]));
+          else if (it) this.setSelection(cur, new Set([it.id]));
+          // tap on handwriting: the whole word
+          else if (ink) this.setSelection(cur, ink.shape || ink.kind !== "pen" ? new Set([ink.id]) : connected(cur.strokes, new Set([ink.id]), 0.35));
         }
-      } else if (poly.length > 4) {
+      } else if (poly.length > 3) {
         const ids = new Set(cur.strokes.filter((s) => strokeInLasso(s, poly)).map((s) => s.id));
+        // a line drawn through the writing selects what it touches, no circle needed
+        const [first, last] = [poly[0], poly[poly.length - 1]];
+        const length = poly.reduce((n, q, i) => (i ? n + Math.hypot(q[0] - poly[i - 1][0], q[1] - poly[i - 1][1]) : 0), 0);
+        if (this.tools.lassoMode === "free" && Math.hypot(first[0] - last[0], first[1] - last[1]) > length * 0.6)
+          for (const s of cur.strokes) if (strokeCrossed(s, poly, 2)) ids.add(s.id);
         for (const it of cur.items ?? []) {
           const b = itemBBox(it);
           if (pointInPolygon(b.x + b.w / 2, b.y + b.h / 2, poly)) ids.add(it.id);
@@ -1681,6 +1830,8 @@ export class NoteEngine {
         if (wasTap) {
           const t = this.selectedText();
           if (t) this.cb.onEditText(cur, t, false);
+          // a second tap on a word takes the whole line
+          else if (cur.strokes.some((s) => ids.has(s.id) && !s.shape && s.kind === "pen")) this.setSelection(cur, new Set([...ids, ...connected(cur.strokes, new Set(cur.strokes.filter((s) => ids.has(s.id)).map((s) => s.id)), 2.5)]));
         }
       }
       this.touches.delete(e.pointerId);
@@ -1701,7 +1852,13 @@ export class NoteEngine {
           // while a recording plays, a tap on the ink jumps to when it was written
           const said = this.seekTo && hit?.page.strokes.find((s) => s.t && hitStroke(s, hit.x, hit.y, 6 / this.zoom));
           if (said && this.seekTo!(said.t!)) return void (this.gesture = null);
-          if (hit) this.cb.onTap?.(hit.page, hit.x, hit.y);
+          // tapping a line or shape with the finger brings its handles back
+          const shape = !this.reading && [...(hit?.page.strokes ?? [])].reverse().find((s) => s.shape && hitStroke(s, hit!.x, hit!.y, 10 / this.zoom) && shapeOf(s.points));
+          if (shape) this.showHandles(hit!.page.id, shape.id);
+          else {
+            this.hideHandles();
+            if (hit) this.cb.onTap?.(hit.page, hit.x, hit.y);
+          }
         }
       }
       if (cancelled) this.multi = null;

@@ -437,6 +437,103 @@ const tests = {
     ok(sharp < before * 0.8, `nicht schärfer: ${sharp.toFixed(3)} statt ${before.toFixed(3)}`);
   },
 
+  async "Griffe an Formen und zittrige Linien"(p) {
+    await newNotebook(p);
+    await p.waitForTimeout(300);
+    const ends = () =>
+      p.evaluate(() => {
+        const e = window.__engine,
+          q = e.pages[0].strokes.at(-1).points,
+          at = ([x, y]) => [Math.round(x * e.zoom + e.offX), Math.round(y * e.zoom + e.offY)];
+        return { n: e.pages[0].strokes.length, a: at(q[0]), b: at(q.at(-1)), straight: q.every(([x, y]) => Math.abs((q.at(-1)[0] - q[0][0]) * (y - q[0][1]) - (q.at(-1)[1] - q[0][1]) * (x - q[0][0])) < 5) };
+      });
+    const near = (a, b, what) => ok(Math.hypot(a[0] - b[0], a[1] - b[1]) < 4, `${what}: ${a} statt ${b}`);
+    // so much trembling that the path is far longer than the line
+    const shaky = Array.from({ length: 121 }, (_, i) => [200 + i * 2, 200 + i * 0.6 + (i % 2) * 4]);
+    await input(p, "pen", [["down", 3, ...shaky[0]], ...shaky.slice(1).map((q) => ["move", 3, ...q])]);
+    await p.waitForTimeout(700);
+    await input(p, "pen", [["move", 3, 420, 330], ["move", 3, 400, 400], ["up", 3, 400, 400]]);
+    let l = await ends();
+    ok(l.straight, "nicht gerade");
+    near(l.b, [400, 400], "Ende folgt dem Stift nicht");
+    // after lifting: pull the end, then the start, then move all of it by the middle
+    const drag = async (type, knob, by) => {
+      const k = await p.evaluate((i) => ((e) => ((q) => [q[0] * e.zoom + e.offX, q[1] * e.zoom + e.offY])(e.shapingNow().knobs[i]))(window.__engine), knob);
+      const to = [k[0] + by[0], k[1] + by[1]];
+      await input(p, type, [["down", 4, ...k], ["move", 4, k[0] + by[0] / 2, k[1] + by[1] / 2], ["move", 4, ...to], ["up", 4, ...to]]);
+    };
+    await drag("pen", 1, [158, -96]);
+    l = await ends();
+    near(l.b, [558, 304], "Griff am Ende");
+    near(l.a, [200, 200], "Anfang verrutscht");
+    await p.waitForTimeout(300); // right after the pencil a touch counts as the palm
+    await drag("touch", 0, [50, 220]);
+    l = await ends();
+    near(l.a, [250, 420], "Griff am Anfang mit dem Finger");
+    await drag("pen", 2, [20, 100]);
+    l = await ends();
+    near(l.a, [270, 520], "Verschieben an der Mitte");
+    near(l.b, [578, 404], "Verschieben an der Mitte");
+    ok(l.n === 1, "beim Ziehen wurde geschrieben");
+    await p.click("[aria-label=Rückgängig]");
+    near((await ends()).a, [250, 420], "Rückgängig");
+    // the next line may start exactly where this one ends
+    await input(p, "pen", [["down", 7, 558, 304], ...line(556, 310, 540, 380).map((q) => ["move", 7, ...q]), ["up", 7, 540, 380]]);
+    ok((await ends()).n === 2, "am Linienende lässt sich nicht weiterzeichnen");
+    await p.click("[aria-label=Rückgängig]");
+    // writing elsewhere puts the handles away, a tap with the finger brings them back
+    await input(p, "pen", [["down", 5, 300, 650], ...line(305, 650, 380, 660).map((q) => ["move", 5, ...q]), ["up", 5, 380, 660]]);
+    ok((await ends()).n === 2, "daneben schreiben geht nicht");
+    ok(await p.evaluate(() => !window.__engine.shaping), "Griffe bleiben stehen");
+    await p.waitForTimeout(350);
+    await input(p, "touch", [["down", 6, 404, 362], ["up", 6, 404, 362]]);
+    ok(await p.evaluate(() => !!window.__engine.shaping), "Antippen zeigt keine Griffe");
+  },
+
+  async "Lasso: Rahmen, Wort antippen, ganze Zeile, durchstreichen"(p) {
+    await newNotebook(p);
+    await p.evaluate(() => {
+      const e = window.__engine;
+      // two lines of three words with four letters each
+      const strokes = [];
+      for (let r = 0; r < 2; r++)
+        for (let w = 0; w < 3; w++)
+          for (let l = 0; l < 4; l++) {
+            const x = 60 + w * 70 + l * 11,
+              y = 100 + r * 26;
+            strokes.push({ id: `${r}${w}${l}`, kind: "pen", pen: "fountain", color: "#111111", size: 1.6, points: Array.from({ length: 12 }, (_, i) => [x + 4 + 4 * Math.cos(i / 2), y + 6 + 6 * Math.sin(i / 2), 0.5]) });
+          }
+      e.change(e.pages[0].id, { strokes });
+    });
+    await p.click("[aria-label=Lasso]");
+    const sel = () => p.evaluate(() => [...(window.__engine.selection?.ids ?? [])].sort().join());
+    const at = (x, y) => p.evaluate(([x, y]) => ((e) => [x * e.zoom + e.offX, y * e.zoom + e.offY])(window.__engine), [x, y]);
+    const tap = async (x, y) => {
+      const q = await at(x, y);
+      await input(p, "pen", [["down", 3, ...q], ["up", 3, ...q]]);
+    };
+    const word = (r, w) => [0, 1, 2, 3].map((l) => `${r}${w}${l}`).join();
+    await tap(142, 106);
+    ok((await sel()) === word(0, 1), "Wort: " + (await sel()));
+    await tap(142, 106);
+    ok((await sel()) === [0, 1, 2].map((w) => word(0, w)).join(), "Zeile: " + (await sel()));
+    await tap(400, 400);
+    ok((await sel()) === "", "daneben tippen hebt nicht auf");
+    const drag = async (...path) => {
+      const q = await Promise.all(path.map(([x, y]) => at(x, y)));
+      await input(p, "pen", [["down", 3, ...q[0]], ...q.slice(1).map((x) => ["move", 3, ...x]), ["up", 3, ...q.at(-1)]]);
+    };
+    await drag([255, 145], [200, 120], [123, 90]); // from the bottom right, that has to work too
+    ok((await sel()) === [word(0, 1), word(0, 2), word(1, 1), word(1, 2)].join(), "Rahmen: " + (await sel()));
+    await tap(400, 400);
+    await p.click("button:has-text('Frei')");
+    await drag(...line(56, 132, 112, 133, 40));
+    ok((await sel()) === word(1, 0), "Durchstreichen: " + (await sel()));
+    await tap(400, 400);
+    await drag(...Array.from({ length: 40 }, (_, i) => [220 + 40 * Math.cos(i / 6.2), 106 + 12 * Math.sin(i / 6.2)]));
+    ok((await sel()) === word(0, 2), "Umkreisen: " + (await sel()));
+  },
+
   async "Eingerastete Formen folgen dem Stift"(p) {
     await newNotebook(p);
     await p.waitForTimeout(300);

@@ -67,6 +67,7 @@ function loadTools(): ToolState {
     hlStraight: false,
     tapeColor: TAPE_COLORS[0],
     textSize: TEXT_SIZES[1],
+    lassoMode: "rect",
     fingerDraw: getSettings().fingerDraw,
     shapeHold: getSettings().shapeHold,
   };
@@ -289,6 +290,7 @@ export function Editor({
     }
     if (tools.fingerDraw !== getSettings().fingerDraw) updateSettings({ fingerDraw: tools.fingerDraw });
     if (tools.tool !== "lasso") engineRef.current?.clearSelection();
+    engineRef.current?.requestOverlay();
   }, [tools]);
 
   useEffect(() => {

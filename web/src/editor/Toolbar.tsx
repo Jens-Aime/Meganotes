@@ -148,6 +148,16 @@ export function Toolbar({
         </div>
       )}
 
+      {t === "lasso" && (
+        <div className="tool-group seg">
+          {(["rect", "free"] as const).map((m) => (
+            <button key={m} className={"seg-btn" + (tools.lassoMode === m ? " active" : "")} onClick={() => onChange({ lassoMode: m })}>
+              {m === "rect" ? "Rechteck" : "Frei"}
+            </button>
+          ))}
+        </div>
+      )}
+
       {t === "eraser" && (
         <>
           <div className="tool-group seg">
@@ -236,7 +246,7 @@ export function Toolbar({
           <Icon.paste /> Einsetzen
         </button>
       )}
-      {t === "lasso" && !onPaste && <div className="tool-hint">Umkreisen zum Auswählen · ziehen zum Verschieben · unten an den Ecken drehen und Größe ändern</div>}
+      {t === "lasso" && !onPaste && <div className="tool-hint">{tools.lassoMode === "rect" ? "Rahmen aufziehen" : "Umkreisen oder durchstreichen"} · Wort antippen · nochmal antippen: ganze Zeile</div>}
       {t === "text" && <div className="tool-hint">Tippe auf die Seite, um zu schreiben</div>}
       {t === "tape" && <div className="tool-hint">Über das ziehen, was du abfragen willst · antippen deckt auf</div>}
       <div className="spacer" />

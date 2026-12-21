@@ -76,8 +76,8 @@ export function recognizeShape(points: Point[]): { kind: ShapeKind; points: Poin
     end = pts[pts.length - 1];
   const gap = dist(start, end);
 
-  // nearly straight → line
-  if (gap / len > 0.9) return { kind: "line", points: densify([start, end], 4) };
+  // nearly straight → line. The path length alone would be fooled by a trembling hand.
+  if (gap / len > 0.9 || (gap > 12 && gap / len > 0.35 && simplify(pts, Math.max(3, gap * 0.05)).length === 2)) return { kind: "line", points: densify([start, end], 4) };
 
   let minX = Infinity,
     minY = Infinity,
@@ -144,6 +144,7 @@ export function recognizeShape(points: Point[]): { kind: ShapeKind; points: Poin
 
   // open shape with a few corners (angle, arrow, zigzag)
   const simple = simplify(pts, Math.max(4, len * 0.04));
+  if (simple.length === 2) return { kind: "line", points: densify([start, end], 4) };
   if (simple.length <= 5) return { kind: "polyline", points: densify(simple, 4) };
   return null;
 }
@@ -156,13 +157,7 @@ export function recognizeShape(points: Point[]): { kind: ShapeKind; points: Poin
 export function adjustShape(kind: ShapeKind, points: Point[], grab: P, pen: P): Point[] {
   const start: P = [points[0][0], points[0][1]];
   if (kind === "line") {
-    let [x, y] = pen;
-    const dx = Math.abs(x - start[0]),
-      dy = Math.abs(y - start[1]);
-    // snaps to exactly level or upright when it is close (about 2.5°)
-    if (dy < dx * 0.045) y = start[1];
-    else if (dx < dy * 0.045) x = start[0];
-    return densify([start, [x, y]], 4);
+    return densify([start, level(start, pen)], 4);
   }
   const xs = points.map((p) => p[0]),
     ys = points.map((p) => p[1]);
@@ -203,4 +198,103 @@ export function isScribble(points: Point[]): boolean {
     if (ax * bx + ay * by < -0.6 * Math.hypot(ax, ay) * Math.hypot(bx, by)) turns++;
   }
   return turns >= 4;
+}
+
+export interface Shape {
+  kind: "line" | "circle" | "ellipse" | "rectangle" | "polygon" | "polyline";
+  corners: P[];
+}
+
+const RIGHT = 0.6; // points this close to the box count as on it
+
+/** Reads the geometry of an already cleaned-up shape back from its points. */
+export function shapeOf(points: Point[]): Shape | null {
+  if (points.length < 2) return null;
+  const pts = points.map((p) => [p[0], p[1]] as P);
+  const corners = simplify(pts, 0.15);
+  if (corners.length === 2) return { kind: "line", corners };
+  const xs = pts.map((p) => p[0]),
+    ys = pts.map((p) => p[1]);
+  const x1 = Math.min(...xs),
+    x2 = Math.max(...xs),
+    y1 = Math.min(...ys),
+    y2 = Math.max(...ys);
+  if (dist(pts[0], pts[pts.length - 1]) > 0.5) return corners.length <= 9 ? { kind: "polyline", corners } : null;
+  corners.pop();
+  if (corners.length > 9) {
+    // turned ellipses have no simple handles
+    const rx = (x2 - x1) / 2,
+      ry = (y2 - y1) / 2;
+    const round = pts.every(([x, y]) => Math.abs(Math.hypot((x - x1) / (rx || 1) - 1, (y - y1) / (ry || 1) - 1) - 1) < 0.03);
+    const mx = x1 + rx,
+      my = y1 + ry;
+    return round ? { kind: Math.abs(rx - ry) < 0.3 ? "circle" : "ellipse", corners: [[mx, y1], [x2, my], [mx, y2], [x1, my]] } : null;
+  }
+  const inBox = corners.every(([x, y]) => (x - x1 < RIGHT || x2 - x < RIGHT) && (y - y1 < RIGHT || y2 - y < RIGHT));
+  return corners.length === 4 && inBox
+    ? { kind: "rectangle", corners: [[x1, y1], [x2, y1], [x2, y2], [x1, y2]] }
+    : { kind: "polygon", corners };
+}
+
+/** Where to grab a shape: its corners and, last, the middle (moves the whole shape). */
+export function shapeHandles(s: Shape): P[] {
+  const n = s.corners.length;
+  if (s.kind === "polyline" && n > 2) return [...s.corners, s.corners.reduce((a, c) => [a[0] + c[0] / n, a[1] + c[1] / n] as P, [0, 0] as P)];
+  const xs = s.corners.map((c) => c[0]),
+    ys = s.corners.map((c) => c[1]);
+  return [...s.corners, [(Math.min(...xs) + Math.max(...xs)) / 2, (Math.min(...ys) + Math.max(...ys)) / 2]];
+}
+
+/** The shape after handle `i` was dragged to `to`. */
+export function moveHandle(s: Shape, i: number, to: P): Point[] {
+  const c = s.corners;
+  if (i >= c.length) {
+    const [mx, my] = shapeHandles(s)[c.length];
+    return outline({ ...s, corners: c.map(([x, y]) => [x + to[0] - mx, y + to[1] - my]) });
+  }
+  if (s.kind === "line") {
+    const anchor = c[1 - i];
+    const end = level(anchor, to);
+    return densify(i ? [anchor, end] : [end, anchor], 4);
+  }
+  if (s.kind === "circle") {
+    const [mx, my] = [c[0][0], c[1][1]];
+    const r = Math.max(2, dist([mx, my], to));
+    return ellipse(mx, my, r, r);
+  }
+  if (s.kind === "ellipse") {
+    // the opposite side stays where it is
+    const n = c.map((q) => [...q] as P);
+    const axis = i % 2 ? 0 : 1;
+    n[i][axis] = to[axis];
+    return outline({ ...s, corners: n });
+  }
+  if (s.kind === "rectangle") {
+    const o = c[(i + 2) % 4];
+    const x1 = Math.min(o[0], to[0]),
+      x2 = Math.max(o[0], to[0]),
+      y1 = Math.min(o[1], to[1]),
+      y2 = Math.max(o[1], to[1]);
+    return outline({ ...s, corners: [[x1, y1], [x2, y1], [x2, y2], [x1, y2]] });
+  }
+  return outline({ ...s, corners: c.map((q, k) => (k === i ? to : q)) });
+}
+
+function outline(s: Shape): Point[] {
+  const c = s.corners;
+  if (s.kind === "circle" || s.kind === "ellipse") {
+    const rx = Math.max(1, Math.abs(c[1][0] - c[3][0]) / 2),
+      ry = Math.max(1, Math.abs(c[2][1] - c[0][1]) / 2);
+    return ellipse((c[1][0] + c[3][0]) / 2, (c[0][1] + c[2][1]) / 2, rx, ry);
+  }
+  return densify(s.kind === "line" || s.kind === "polyline" ? c : [...c, c[0]], 4);
+}
+
+/** Snaps to exactly level or upright when it is close (about 2.5°). */
+function level(from: P, [x, y]: P): P {
+  const dx = Math.abs(x - from[0]),
+    dy = Math.abs(y - from[1]);
+  if (dy < dx * 0.045) return [x, from[1]];
+  if (dx < dy * 0.045) return [from[0], y];
+  return [x, y];
 }

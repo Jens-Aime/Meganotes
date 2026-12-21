@@ -91,3 +91,40 @@ export function strokeInLasso(s: Stroke, poly: [number, number][]): boolean {
 export function translateStroke(s: Stroke, dx: number, dy: number): Stroke {
   return { ...s, points: s.points.map(([x, y, p]) => [x + dx, y + dy, p] as [number, number, number]) };
 }
+
+/** Does a line drawn through the writing touch this stroke? */
+export function strokeCrossed(s: Stroke, path: [number, number][], r: number) {
+  return path.some(([x, y]) => hitStroke(s, x, y, r));
+}
+
+/**
+ * The writing that belongs together with a stroke: the word it is part of or,
+ * with a wider gap, the whole line. `gap` is relative to the height of the writing.
+ */
+export function connected(strokes: Stroke[], seed: Set<string>, gap: number): Set<string> {
+  const ids = new Set(seed);
+  const start = unionBBox(strokes.filter((s) => ids.has(s.id)).map(strokeBBox));
+  if (!start) return ids;
+  let box = start;
+  for (let grew = true; grew; ) {
+    grew = false;
+    const h = Math.max(10, Math.min(box.h, 40));
+    for (const s of strokes) {
+      if (ids.has(s.id) || s.shape || s.kind !== "pen") continue;
+      const b = strokeBBox(s);
+      if (b.h > h * 3 || b.w > h * 14) continue; // a drawing, not writing
+      const apart = Math.max(b.x - (box.x + box.w), box.x - (b.x + b.w));
+      if (apart > h * gap) continue;
+      // on the same line: dots and accents may sit a little above
+      const over = Math.min(b.y + b.h, box.y + box.h) - Math.max(b.y, box.y);
+      if (over < Math.min(b.h, box.h) * 0.4 && !(b.h < h * 0.4 && over > -h * 0.45)) continue;
+      // don't creep into the lines above and below
+      const next = unionBBox([box, b])!;
+      if (next.h > Math.max(start.h, 10) * 2.6) continue;
+      ids.add(s.id);
+      box = next;
+      grew = true;
+    }
+  }
+  return ids;
+}
