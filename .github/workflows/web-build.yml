@@ -1,9 +1,9 @@
-name: Web-App bauen (Prüfung)
+name: Web-App bauen und veröffentlichen
 
 on:
   push:
     branches: ["claude/loving-gauss-jntnm6", "main"]
-    paths: ["web/**", "Dockerfile", "fly.toml", ".github/workflows/web-build.yml"]
+    paths: ["web/**", "Dockerfile", "fly.toml", "nginx.conf", ".github/workflows/web-build.yml"]
   pull_request:
     paths: ["web/**"]
   workflow_dispatch:
@@ -27,3 +27,22 @@ jobs:
           cache-dependency-path: web/package-lock.json
       - run: npm ci
       - run: npm run build
+
+  # Publishes to fly.io once the GitHub secret FLY_API_TOKEN exists
+  # (a deploy token from fly.io → app "meganotes" → Tokens).
+  deploy:
+    needs: build
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    env:
+      FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Hinweis, falls der fly.io-Schlüssel fehlt
+        if: env.FLY_API_TOKEN == ''
+        run: echo "::notice::Kein FLY_API_TOKEN hinterlegt – gebaut, aber nicht veröffentlicht."
+      - uses: superfly/flyctl-actions/setup-flyctl@master
+        if: env.FLY_API_TOKEN != ''
+      - name: Auf fly.io veröffentlichen
+        if: env.FLY_API_TOKEN != ''
+        run: flyctl deploy --remote-only --app meganotes
