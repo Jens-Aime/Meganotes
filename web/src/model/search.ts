@@ -1,7 +1,11 @@
-// Full-text search through typed text and imported PDFs (not handwriting).
+// Full-text search through typed text, imported PDFs and handwriting the AI has read.
 import { pdfTexts } from "../pdf/pdf";
-import { getPages } from "./db";
-import type { Notebook } from "./types";
+import { renderPageImage } from "../ink/pageRender";
+import { readHandwriting } from "../tutor/ai";
+import { canvasToBase64 } from "../tutor/claude";
+import { db, getPages } from "./db";
+import { getSettings } from "./settings";
+import type { Notebook, Page } from "./types";
 
 export interface Hit {
   notebook: Notebook;
@@ -20,11 +24,12 @@ export async function searchPages(
 ) {
   const q = query.toLowerCase();
   const hits: Hit[] = [];
+  const ink = new Map((await (await db()).getAll("ink")).map((x) => [x.id, x.text]));
   for (const nb of notebooks) {
     for (const [i, p] of (await getPages(nb)).entries()) {
       if (cancelled()) return;
       const typed = (p.items ?? []).flatMap((it) => (it.type === "text" ? [it.text] : [])).join(" ");
-      const text = `${typed} ${p.pdf ? ((await pdfTexts(p.pdf.fileId))[p.pdf.pageIndex] ?? "") : ""}`.replace(/\s+/g, " ");
+      const text = `${typed} ${ink.get(p.id) ?? ""} ${p.pdf ? ((await pdfTexts(p.pdf.fileId))[p.pdf.pageIndex] ?? "") : ""}`.replace(/\s+/g, " ");
       const at = text.toLowerCase().indexOf(q);
       if (at < 0) continue;
       hits.push({
@@ -39,4 +44,31 @@ export async function searchPages(
     if (cancelled()) return;
     onHits([...hits]);
   }
+}
+
+const hasInk = (p: Page) => p.strokes.filter((s) => s.kind === "pen").length > 3;
+
+/** Pages whose handwriting has not been read yet, or has changed since. */
+export async function unreadPages(notebooks: Notebook[]): Promise<Page[]> {
+  const stamps = new Map((await (await db()).getAll("ink")).map((x) => [x.id, x.stamp]));
+  const out: Page[] = [];
+  for (const nb of notebooks) {
+    for (const p of await getPages(nb)) if (hasInk(p) && stamps.get(p.id) !== String(p.updatedAt)) out.push(p);
+  }
+  return out;
+}
+
+/** Lets the AI read the handwriting of these pages, so the search finds it. */
+export async function readPages(pages: Page[], onProgress: (done: number) => void, signal: AbortSignal) {
+  let done = 0;
+  const queue = [...pages];
+  const worker = async () => {
+    for (let p; (p = queue.shift()) && !signal.aborted; ) {
+      const img = await canvasToBase64(await renderPageImage(p, 1568));
+      const text = await readHandwriting(getSettings(), { ...img, label: "" }, { quick: true, signal });
+      await (await db()).put("ink", { id: p.id, stamp: String(p.updatedAt), text });
+      onProgress(++done);
+    }
+  };
+  await Promise.all([worker(), worker()]);
 }

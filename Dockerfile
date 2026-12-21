@@ -13,4 +13,5 @@ COPY server/server.mjs .
 COPY --from=build /app/dist ./public
 USER node
 EXPOSE 8080
-CMD ["node", "server.mjs"]
+# the machine has 256 MB in total
+CMD ["node", "--max-old-space-size=96", "server.mjs"]

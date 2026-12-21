@@ -2161,3 +2161,226 @@ button:disabled {
   width: 13px;
   height: 13px;
 }
+
+/* ------------------------------------------------------------ learning */
+
+.learn,
+.card-edit {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.card-face {
+  min-height: 150px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 18px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--surface);
+  font-size: 19px;
+  line-height: 1.45;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+.card-face p {
+  margin: 0;
+  white-space: pre-wrap;
+}
+.card-face img {
+  max-width: 100%;
+  max-height: 38vh;
+  border-radius: 8px;
+  background: #fff;
+}
+.card-back {
+  align-self: stretch;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border);
+}
+.grades {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 8px;
+}
+.grade {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding: 10px 4px;
+  border-radius: 12px;
+  background: var(--surface-2);
+}
+.grade b {
+  font-size: 15px;
+}
+.grade span {
+  font-size: 12px;
+  color: var(--text-2);
+}
+.grade.again b {
+  color: var(--danger);
+}
+.grade.good b,
+.grade.easy b {
+  color: var(--good);
+}
+.btn.wide {
+  width: 100%;
+  justify-content: center;
+  min-height: 46px;
+}
+.card-list {
+  list-style: none;
+  margin: 14px 0 0;
+  padding: 0;
+}
+.card-list li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border-top: 1px solid var(--border);
+}
+.card-list li > button:first-child {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 11px 2px;
+  text-align: left;
+}
+.card-list b,
+.card-list span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.card-list b {
+  font-weight: 600;
+}
+.card-list span,
+.card-list i {
+  font-size: 13px;
+  font-style: normal;
+  color: var(--text-2);
+}
+.card-edit label {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--text-2);
+}
+.card-edit textarea,
+.read-text {
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--text);
+  font: 16px/1.4 var(--font);
+  resize: vertical;
+}
+.read-actions {
+  flex-wrap: wrap;
+}
+.link:disabled {
+  opacity: 0.4;
+}
+.link.strong {
+  font-weight: 600;
+}
+.error-text {
+  color: var(--danger);
+  font-size: 14px;
+}
+.read-hint {
+  margin-top: 18px;
+}
+
+/* ------------------------------------------------------------ audio */
+
+.rec-pill {
+  position: fixed;
+  left: 50%;
+  bottom: calc(20px + env(safe-area-inset-bottom));
+  transform: translateX(-50%);
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 6px 6px 16px;
+  border-radius: 24px;
+  background: #2b2c30;
+  color: #fff;
+  box-shadow: var(--shadow);
+  font-variant-numeric: tabular-nums;
+}
+body:has(.teacher-bar, .player, .grid-bar) .rec-pill {
+  bottom: calc(92px + env(safe-area-inset-bottom));
+}
+.rec-pill button {
+  min-height: 36px;
+  padding: 0 14px;
+  border-radius: 18px;
+  background: rgba(255, 255, 255, 0.16);
+  color: #fff;
+}
+.rec-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #ff4d4d;
+  animation: rec 1.6s ease-in-out infinite;
+}
+@keyframes rec {
+  50% {
+    opacity: 0.35;
+  }
+}
+.player {
+  position: absolute;
+  left: 50%;
+  bottom: calc(18px + env(safe-area-inset-bottom));
+  transform: translateX(-50%);
+  z-index: 5;
+  width: min(560px, calc(100% - 210px));
+  min-width: min(340px, calc(100% - 16px));
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  padding: 4px 8px;
+  border-radius: 24px;
+  background: var(--surface);
+  box-shadow: var(--shadow);
+}
+.teaching .player {
+  bottom: calc(90px + env(safe-area-inset-bottom));
+}
+.player input {
+  flex: 1;
+  min-width: 60px;
+  accent-color: var(--accent);
+}
+.player-time {
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-2);
+}
+.player-text {
+  min-width: 44px;
+  min-height: 40px;
+  font-size: 14px;
+  color: var(--accent);
+}

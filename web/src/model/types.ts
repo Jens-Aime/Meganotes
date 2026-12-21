@@ -173,8 +173,10 @@ export interface Card {
   notebookId: string;
   front: string;
   back: string;
-  /** picture of the page on the front (JPEG) */
+  /** picture of a part of a page */
   image?: Blob;
+  /** which side the picture is on, "front" if missing */
+  imageSide?: "front" | "back";
   createdAt: number;
   due: number;
   /** days until the next repetition */

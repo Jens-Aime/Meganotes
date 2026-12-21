@@ -13,7 +13,11 @@ import {
 import { uid } from "../model/ids";
 import { importPdf, pdfTexts } from "../pdf/pdf";
 import { purgeTrash, TRASH_DAYS } from "../model/db";
-import { searchPages, type Hit } from "../model/search";
+import { readPages, searchPages, unreadPages, type Hit } from "../model/search";
+import { getSettings } from "../model/settings";
+import { errorText, hasKey } from "../tutor/ai";
+import { listCards } from "../model/cards";
+import { CardsDialog } from "../ui/Cards";
 import { lastBackup } from "../model/backup";
 import { useSaveError } from "../model/saver";
 import { closeTab } from "../model/tabs";
@@ -53,6 +57,13 @@ export function Library({ onOpen, onOpenSettings }: { onOpen: (id: string, page?
   const [trash, setTrash] = useState(false);
   const [hits, setHits] = useState<{ q: string; list: Hit[]; done: boolean } | null>(null);
   const [dragging, setDragging] = useState(false);
+  const [cards, setCards] = useState<{ all: number; due: number } | null>(null);
+  const [learning, setLearning] = useState(false);
+  const [unread, setUnread] = useState<Page[]>([]);
+  const [searchRound, setSearchRound] = useState(0);
+  const reading = useRef<AbortController | null>(null);
+  useEffect(() => () => reading.current?.abort(), []);
+  const countCards = () => listCards().then((c) => setCards({ all: c.length, due: c.filter((x) => x.due <= Date.now()).length }));
   const saveError = useSaveError();
   const [snoozed, setSnoozed] = useState(() => {
     try {
@@ -90,6 +101,7 @@ export function Library({ onOpen, onOpenSettings }: { onOpen: (id: string, page?
   };
 
   const reload = async () => {
+    void countCards();
     const [list, fl] = await Promise.all([listNotebooks(), listFolders()]);
     setNotebooks(list);
     setFolders(fl);
@@ -180,12 +192,29 @@ export function Library({ onOpen, onOpenSettings }: { onOpen: (id: string, page?
       const active = (notebooks ?? []).filter((n) => !n.trashedAt);
       await searchPages(active, q, (list) => !stop && setHits({ q, list, done: false }), () => stop).catch(() => {});
       if (!stop) setHits((h) => h && { ...h, done: true });
+      const todo = hasKey(getSettings()) ? await unreadPages(active).catch(() => []) : [];
+      if (!stop) setUnread(todo);
     }, 350);
     return () => {
       stop = true;
       clearTimeout(t);
     };
-  }, [q, notebooks, trash]);
+  }, [q, notebooks, trash, searchRound]);
+
+  const readHandwriting = async () => {
+    const ctl = new AbortController();
+    reading.current = ctl;
+    const n = unread.length;
+    setBusy(`Handschrift wird gelesen: 0 von ${n}`);
+    try {
+      await readPages(unread, (k) => setBusy(`Handschrift wird gelesen: ${k} von ${n}`), ctl.signal);
+    } catch (e) {
+      ctl.abort();
+      setNotice(errorText(e, getSettings()));
+    }
+    setBusy(null);
+    setSearchRound((r) => r + 1);
+  };
 
   const oldest = Math.min(Infinity, ...all.map((n) => n.createdAt));
   const askBackup =
@@ -535,6 +564,11 @@ export function Library({ onOpen, onOpenSettings }: { onOpen: (id: string, page?
           >
             <Icon.sort /> {sort === "auto" ? "Sortieren" : SORTS[sort]}
           </button>
+          {!!cards?.all && (
+            <button className="btn" onClick={() => setLearning(true)}>
+              <Icon.cards /> Karteikarten{cards.due ? ` (${cards.due} fällig)` : ""}
+            </button>
+          )}
           {!folderId && trashed.length > 0 && (
             <button className="btn" onClick={() => setTrash(true)}>
               <Icon.trash /> Papierkorb ({trashed.length})
@@ -649,7 +683,20 @@ export function Library({ onOpen, onOpenSettings }: { onOpen: (id: string, page?
             )}
             {hits && !hits.done && <p className="hint">Seiten werden durchsucht …</p>}
             {q && items.length === 0 && shownFolders.length === 0 && (!hits || (hits.done && !hits.list.length)) && (
-              <p className="hint">Nichts gefunden. Durchsucht werden Titel, PDF-Text und getippter Text, keine Handschrift.</p>
+              <p className="hint">
+                Nichts gefunden. Durchsucht werden Titel, PDF-Text, getippter Text und Handschrift, die die KI schon gelesen hat.
+              </p>
+            )}
+            {q && hits?.done && unread.length > 0 && !busy && (
+              <div className="backup-hint read-hint">
+                <span>
+                  <b>Auch in der Handschrift suchen?</b> Die KI liest dafür einmal {unread.length} {unread.length === 1 ? "Seite" : "Seiten"}. Die Bilder
+                  dieser Seiten werden an {getSettings().provider === "openrouter" ? "OpenRouter" : "Claude"} geschickt.
+                </span>
+                <button className="btn primary" onClick={() => void readHandwriting()}>
+                  Handschrift lesen
+                </button>
+              </div>
             )}
             {!q && folder && items.length === 0 && shownFolders.length === 0 && (
               <p className="hint">Dieser Ordner ist noch leer. Leg oben ein Notizbuch an oder importiere ein PDF (z. B. Vorlesungsfolien).</p>
@@ -670,6 +717,15 @@ export function Library({ onOpen, onOpenSettings }: { onOpen: (id: string, page?
         }}
       />
       {menu && <Menu anchor={menu.rect} items={menu.items} onClose={() => setMenu(null)} />}
+      {learning && (
+        <CardsDialog
+          title="Karteikarten"
+          onClose={() => {
+            setLearning(false);
+            void countCards();
+          }}
+        />
+      )}
       {creating && (
         <NewNotebookDialog
           initialCover={folder?.color}

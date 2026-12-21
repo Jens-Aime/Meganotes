@@ -34,6 +34,7 @@ export function renderInk(
   scale: number,
   exclude?: Set<string>,
   onImage?: () => void,
+  faint?: Set<string>,
 ) {
   const ctx = target.getContext("2d")!;
   ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -44,12 +45,19 @@ export function renderInk(
     drawTemplate(ctx, page);
   }
   ctx.setTransform(scale, 0, 0, scale, 0, 0);
-  drawPageContent(ctx, page, exclude, onImage);
+  drawPageContent(ctx, page, exclude, onImage, faint);
 }
 
-export function drawPageContent(ctx: CanvasRenderingContext2D, page: Page, exclude?: Set<string>, onImage?: () => void) {
+/** Strokes in `faint` are only hinted at (what comes later in a recording). */
+export function drawPageContent(ctx: CanvasRenderingContext2D, page: Page, exclude?: Set<string>, onImage?: () => void, faint?: Set<string>) {
   drawItems(ctx, page.items, { exclude, onImage });
-  const strokes = exclude?.size ? page.strokes.filter((s) => !exclude.has(s.id)) : page.strokes;
+  const strokes = exclude?.size || faint ? page.strokes.filter((s) => !exclude?.has(s.id) && !faint?.has(s.id)) : page.strokes;
+  if (faint) {
+    ctx.save();
+    ctx.globalAlpha = 0.14;
+    drawStrokes(ctx, page.strokes.filter((s) => faint.has(s.id) && s.kind === "pen"), isDark(page.paper));
+    ctx.restore();
+  }
   drawStrokes(ctx, strokes, isDark(page.paper));
   drawTapes(ctx, page.items, exclude);
 }

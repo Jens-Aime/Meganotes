@@ -2,7 +2,7 @@
 //   node --test server/server.test.mjs
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer, request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -19,7 +19,7 @@ writeFileSync(join(tmpdir(), "mega-secret.txt"), "geheim");
 
 const start = (env = {}) =>
   new Promise((resolve, reject) => {
-    const c = spawn(process.execPath, [new URL("./server.mjs", import.meta.url).pathname], {
+    const c = spawn(process.execPath, ["--max-old-space-size=96", new URL("./server.mjs", import.meta.url).pathname], {
       env: { PATH: process.env.PATH, PORT: "0", STATIC_DIR: dir, ANTHROPIC_BASE_URL: upUrl, INSECURE_COOKIE: "1", ANTHROPIC_API_KEY: KEY, APP_CODE: CODE, ...env },
     });
     children.push(c);
@@ -179,4 +179,22 @@ test("ohne Einrichtung oder mit zu kurzem Code bleibt die KI aus", async () => {
     assert.equal((await post(s, "/api/login", { code: env.APP_CODE ?? "" })).status, 503);
     assert.equal((await post(s, "/api/ai/v1/messages", ask)).status, 401);
   }
+});
+
+test("vier große Seitenbilder gleichzeitig passen in den kleinen Server", async () => {
+  const s = await start();
+  const cookie = await login(s);
+  const keep = reply;
+  reply = (res) => setTimeout(() => keep(res), 400);
+  const image = { type: "image", source: { type: "base64", media_type: "image/png", data: "A".repeat(8e6) } };
+  const big = { ...ask, messages: [{ role: "user", content: [image, { type: "text", text: "hi" }] }] };
+  for (let round = 0; round < 3; round++) {
+    const all = await Promise.all(Array.from({ length: 4 }, () => post(s, "/api/ai/v1/messages", big, { cookie })));
+    assert.deepEqual(all.map((r) => r.status), [200, 200, 200, 200]);
+    await Promise.all(all.map((r) => r.text()));
+  }
+  reply = keep;
+  const peak = +/VmHWM:\s+(\d+)/.exec(readFileSync(`/proc/${s.c.pid}/status`, "utf8"))[1] / 1024;
+  console.log(`# Spitze ${Math.round(peak)} MB`);
+  assert.ok(peak < 200, `zu viel Speicher: ${Math.round(peak)} MB`); // the machine has 256
 });

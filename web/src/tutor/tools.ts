@@ -14,6 +14,8 @@ export interface TutorHost {
   writeOnPage(n: number, text: string, where: Where): Promise<number>; // returns page written to
   addPage(title?: string): Promise<number>;
   goToPage(n: number): void;
+  /** returns how many cards were added */
+  addCards(cards: { front: string; back: string }[]): Promise<number>;
   markRegion(n: number, r: { x: number; y: number; w: number; h: number }, kind: "error" | "hint" | "good", text: string): void;
 }
 
@@ -23,6 +25,7 @@ Du arbeitest direkt im Notizbuch und hast Werkzeuge:
 - write_on_page: getippten Text auf eine Seite schreiben (z. B. Übungsaufgaben, eine kurze Zusammenfassung, eine Formel zum Merken). Schreibe nur, wenn die Person darum bittet oder es eindeutig hilft. Schreib keine Lösungen auf die Seite, wenn die Hilfestufe das nicht erlaubt.
 - add_page: eine neue leere Seite anlegen (z. B. für Übungen).
 - go_to_page: zu einer Seite springen, wenn du über sie sprichst.
+- create_flashcards: Karteikarten zum Lernen anlegen. Eine Karte fragt genau eine Sache ab, die Antwort ist kurz. Nimm nur Inhalte, die auf der Seite stehen oder um die die Person bittet.
 - mark_region: eine Stelle auf einer Seite markieren und kommentieren.
 Sag in deiner Antwort kurz, was du im Notizbuch getan hast.`;
 
@@ -63,6 +66,24 @@ export const TOOLS: Anthropic.Beta.BetaTool[] = [
     name: "go_to_page",
     description: "Springt zu einer Seite (ab 1).",
     input_schema: { type: "object", properties: { page: { type: "integer" } }, required: ["page"] },
+  },
+  {
+    name: "create_flashcards",
+    description: "Legt Karteikarten in diesem Heft an, die die Person später abgefragt bekommt. Formeln einfach lesbar (x², √, a/b), kein LaTeX.",
+    input_schema: {
+      type: "object",
+      properties: {
+        cards: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: { front: { type: "string", description: "Frage oder Begriff" }, back: { type: "string", description: "kurze Antwort" } },
+            required: ["front", "back"],
+          },
+        },
+      },
+      required: ["cards"],
+    },
   },
   {
     name: "mark_region",
@@ -128,6 +149,15 @@ export async function runTool(
         const n = pageArg(input.page);
         host.goToPage(n);
         return { label: `Zu Seite ${n} gesprungen`, content: `Seite ${n} wird angezeigt.` };
+      }
+      case "create_flashcards": {
+        const cards = (Array.isArray(input.cards) ? input.cards : [])
+          .map((c) => ({ front: String(c?.front ?? "").trim().slice(0, 2000), back: String(c?.back ?? "").trim().slice(0, 2000) }))
+          .filter((c) => c.front && c.back)
+          .slice(0, 40);
+        if (!cards.length) throw new Error("Keine vollständigen Karten angegeben.");
+        const k = await host.addCards(cards);
+        return { label: `${k} ${k === 1 ? "Karteikarte" : "Karteikarten"} angelegt`, content: `${k} Karten angelegt. Die Person findet sie im Menü „…“ unter „Karteikarten“.` };
       }
       case "mark_region": {
         const n = pageArg(input.page);

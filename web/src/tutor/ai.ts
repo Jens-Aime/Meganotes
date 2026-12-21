@@ -2,8 +2,8 @@
 import Anthropic from "@anthropic-ai/sdk";
 import type { Settings } from "../model/settings";
 import { getAccount, setAccount } from "./account";
-import { chat as claudeChat, checkPage as claudeCheck, friendlyError, type ChatTurn, type PageContext } from "./claude";
-import { orChat, orCheckPage, openRouterError } from "./openrouter";
+import { chat as claudeChat, checkPage as claudeCheck, friendlyError, readHandwriting as claudeRead, type ChatTurn, type PageContext } from "./claude";
+import { orChat, orCheckPage, orRead, openRouterError } from "./openrouter";
 import type { TutorHost } from "./tools";
 
 export function hasKey(s: Settings) {
@@ -31,6 +31,12 @@ export function liveCheck(s: Settings, page: PageContext, signal?: AbortSignal) 
     return orCheckPage({ apiKey: s.openrouterKey, model: s.openrouterModel, level: s.hintLevel, page, signal, live: true });
   }
   return claudeCheck({ apiKey: claudeKey(s), model: s.liveModel, level: s.hintLevel, page, signal, live: true });
+}
+
+/** Handwriting to text; `quick` uses the small model, for indexing many pages. */
+export function readHandwriting(s: Settings, page: PageContext, o: { quick?: boolean; signal?: AbortSignal } = {}) {
+  if (s.provider === "openrouter") return orRead({ apiKey: s.openrouterKey, model: s.openrouterModel, page, signal: o.signal });
+  return claudeRead({ apiKey: claudeKey(s), model: o.quick ? s.liveModel : s.model, page, signal: o.signal });
 }
 
 export function chat(

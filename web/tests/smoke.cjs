@@ -729,6 +729,169 @@ const tests = {
     ok((await p.evaluate(() => window.__engine.currentIndex())) === 3, "Gliederung springt falsch");
   },
 
+  async "Tonaufnahme: Schrift läuft beim Abspielen mit, Absturz verliert nichts"(p) {
+    await newNotebook(p, "Vorlesung");
+    const start = async () => {
+      await p.click("[aria-label=Mehr]");
+      await p.click(".menu >> text=Aufnahmen");
+      await p.click("text=Aufnahme starten");
+      await p.waitForSelector(".rec-pill");
+    };
+    await start();
+    await p.waitForTimeout(500);
+    await drag(p, line(300, 200, 500, 200));
+    await p.waitForTimeout(1800);
+    await drag(p, line(300, 300, 500, 300));
+    await p.waitForTimeout(600);
+    await p.click(".rec-pill >> text=Stoppen");
+    await p.waitForSelector(".rec-pill", { state: "detached" });
+    await p.click("[aria-label=Mehr]");
+    await p.click(".menu >> text=Aufnahmen");
+    await p.locator(".card-list li button").first().click();
+    // how dark is each of the two lines while the recording plays?
+    const dark = () =>
+      p.evaluate(() => {
+        const c = document.querySelector(".canvas-host canvas");
+        const k = c.width / c.getBoundingClientRect().width;
+        return [200, 300].map((y) => c.getContext("2d").getImageData(400 * k, y * k, 1, 1).data[0]);
+      });
+    await p.waitForFunction(() => document.querySelector(".player audio")?.currentTime > 1.2 && document.querySelector(".player audio").currentTime < 1.8);
+    await p.waitForTimeout(150);
+    const mid = await dark();
+    ok(mid[0] < 90 && mid[1] > 190, "Schrift läuft nicht mit: " + mid);
+    await p.waitForFunction(() => document.querySelector(".player audio").ended);
+    await p.waitForTimeout(200);
+    ok((await dark()).every((v) => v < 90), "am Ende fehlt Schrift");
+    // tap on the second line jumps to when it was written
+    await input(p, "touch", [["down", 1, 400, 300], ["up", 1, 400, 300]]);
+    await p.waitForTimeout(150);
+    const at = await p.evaluate(() => document.querySelector(".player audio").currentTime);
+    ok(at > 0.7 && at < 3, "Tippen springt falsch: " + at);
+    await p.click("[aria-label='Aufnahme schließen']");
+    // the app dies in the middle of a recording
+    await start();
+    await p.waitForTimeout(4800);
+    await p.reload();
+    await inEditor(p);
+    await p.click("[aria-label=Mehr]");
+    await p.click(".menu >> text=Aufnahmen");
+    await p.waitForSelector(".card-list li:nth-child(2)");
+  },
+
+  async "Karteikarten aus der Auswahl lernen und wiederfinden"(p) {
+    p.on("dialog", (d) => d.accept());
+    await newNotebook(p, "Vokabeln");
+    await drag(p, line(300, 200, 500, 200));
+    await p.evaluate(() => {
+      const e = window.__engine;
+      e.tools = { ...e.tools, tool: "lasso" };
+      e.selectIds(e.pages[0].id, new Set([e.pages[0].strokes[0].id]));
+    });
+    await p.click("[aria-label='Mehr für die Auswahl']");
+    await p.click(".menu >> text=Karteikarte daraus machen");
+    ok(await p.locator("text=Sichern").isDisabled(), "leere Rückseite erlaubt");
+    await p.fill("textarea >> nth=1", "eine Linie");
+    await p.click("text=Sichern");
+    await library(p);
+    await p.click("text=Karteikarten (1 fällig)");
+    await p.click("text=1 lernen");
+    await p.waitForSelector(".card-face img");
+    ok(!(await p.locator("text=eine Linie").count()), "Antwort schon sichtbar");
+    await p.click("text=Antwort zeigen");
+    await p.click(".grade.again");
+    await p.click("text=Antwort zeigen");
+    await p.click(".grade.good");
+    await p.waitForSelector("text=Alle fälligen Karten sind gelernt");
+    const c = await p.evaluate(() => new Promise((r) => (indexedDB.open("meganotes").onsuccess = (e) => (e.target.result.transaction("cards").objectStore("cards").getAll().onsuccess = (x) => r(x.target.result[0])))));
+    const h = (c.due - Date.now()) / 3600000;
+    ok(c.interval === 1 && h > 3 && h < 29, "falscher Abstand: " + c.interval + " / " + h);
+  },
+
+  async "KI liest Handschrift: als Text einsetzen und in der Suche finden"(p) {
+    let calls = 0;
+    await p.route("**/api/status", (r) => r.fulfill({ contentType: "application/json", body: '{"ai":true,"signedIn":true}' }));
+    await p.route("**/api/ai/v1/messages*", (r) => {
+      const b = r.request().postDataJSON();
+      calls++;
+      ok(b.messages[0].content[0].type === "image", "kein Bild geschickt");
+      return r.fulfill({ contentType: "application/json", body: JSON.stringify({ id: "m", type: "message", role: "assistant", model: b.model, content: [{ type: "text", text: "Kettenregel <b>f(g(x))</b>" }], stop_reason: "end_turn", usage: { input_tokens: 1, output_tokens: 1 } }) });
+    });
+    await p.reload();
+    await newNotebook(p, "Handschrift");
+    for (let i = 0; i < 5; i++) await drag(p, line(300, 200 + i * 30, 500, 210 + i * 30, 10));
+    await p.waitForTimeout(1000);
+    await library(p);
+    await p.fill("input[placeholder=Suchen]", "kettenregel");
+    await p.click("text=Handschrift lesen");
+    await p.click(".hit");
+    await inEditor(p);
+    ok(calls === 1, "unerwartet viele Anfragen: " + calls);
+    await p.evaluate(() => {
+      const e = window.__engine;
+      e.tools = { ...e.tools, tool: "lasso" };
+      e.selectIds(e.pages[0].id, new Set(e.pages[0].strokes.slice(0, 2).map((s) => s.id)));
+    });
+    await p.click("[aria-label='Mehr für die Auswahl']");
+    await p.click(".menu >> text=In Text umwandeln");
+    await p.click("text=Handschrift ersetzen");
+    const c = await page0(p);
+    ok(c.s.length === 3 && c.i[0].text === "Kettenregel <b>f(g(x))</b>", "Text nicht eingesetzt");
+  },
+
+  async "Manipulierte Sicherung macht die App nicht kaputt"(p, b) {
+    p.on("dialog", (d) => d.accept());
+    const make = (name, h, tail = "") => {
+      const j = Buffer.from(JSON.stringify(h));
+      const l = Buffer.alloc(4);
+      l.writeUInt32LE(j.length);
+      fs.writeFileSync(file(name), Buffer.concat([Buffer.from("MEGANOT2"), l, j, Buffer.from(tail)]));
+    };
+    const page = (x) => ({ id: "p", notebookId: "n", width: 595, height: 842, template: "gibtsnicht", paper: "url(https://boese.example/x)", strokes: [], updatedAt: 1, ...x });
+    make("boese.meganotes", {
+      notebooks: [
+        { id: "n", title: { x: 1 }, cover: "url(https://boese.example/y)", pageIds: ["p", "p", 7, "fehlt"], createdAt: "x", updatedAt: null, folderId: "a" },
+        { id: "leer", title: "Leer", pageIds: "kein Array" },
+        null,
+      ],
+      pages: [
+        page({
+          strokes: [{ id: "s", kind: "pen", color: "red;}", size: 1e9, points: [[1, 2, 3], "x", [null, 1], [1e300, 5, 0.5], [90, 90, 0.5]] }, { id: "t", points: 5 }, 3],
+          items: [{ id: "i", type: "text", x: 10, y: 10, w: 200, text: "<img src=x onerror=window.boese=1>", size: "groß", color: 1 }, { id: "j", type: "image", x: 0, y: 0, w: 10, h: 10, fileId: "f" }, { type: "script" }],
+          marks: "nein",
+        }),
+      ],
+      folders: [{ id: "a", name: "A", parentId: "b" }, { id: "b", name: "B", parentId: "a" }],
+      elements: [{ id: "e", strokes: null }],
+      cards: [{ id: "c", notebookId: "n", front: "<script>window.boese=1</script>", back: 5, ease: "x", due: 0 }],
+      audio: [{ id: "r", notebookId: "n" }],
+      files: [{ id: "f", name: "x", type: "text/html", size: 5 }],
+    }, "<b>x>");
+    const outside = [];
+    p.on("request", (r) => /boese/.test(r.url()) && outside.push(r.url()));
+    await p.click("[aria-label=Einstellungen]");
+    for (const [n, h] of [["a", null], ["b", { notebooks: [], files: [{ size: -5, id: "x" }] }], ["c", []]]) {
+      make(n + ".meganotes", h);
+      await pick(p, () => p.click("text=Sicherung einspielen"), n + ".meganotes");
+      await p.waitForTimeout(150);
+    }
+    await pick(p, () => p.click("text=Sicherung einspielen"), "boese.meganotes");
+    await p.waitForTimeout(600);
+    await p.reload();
+    await p.waitForSelector(".library");
+    await p.locator("[aria-label='A öffnen'], [aria-label='B öffnen']").first().click(); // the circle is broken up
+    if (!(await p.locator("[aria-label='Ohne Titel öffnen']").count())) await p.locator(".folder-btn").first().click();
+    await p.locator("[aria-label='Ohne Titel öffnen']").first().click();
+    await inEditor(p);
+    await p.waitForFunction(() => window.__engine.cache.size > 0);
+    const c = await page0(p);
+    ok(c.s.length === 1 && c.s[0].points.length === 3 && c.i.length === 2, "falsch bereinigt: " + JSON.stringify(c).slice(0, 300));
+    await p.click("[aria-label=Mehr]");
+    await p.click(".menu >> text=Karteikarten");
+    await p.waitForSelector(".card-list li");
+    ok(!(await p.evaluate(() => window.boese)), "fremder Code lief");
+    ok(!outside.length, "Anfrage nach außen: " + outside);
+  },
+
   async "Voller Speicher wird gemeldet und nichts geht verloren"(p) {
     await newNotebook(p);
     await p.evaluate(() => {
@@ -816,6 +979,23 @@ const tests = {
       e.change(e.pages[1].id, { strokes: [{ id: "s", kind: "pen", pen: "fountain", color: "#000000", size: 2, points: [[10, 10, 0.5], [90, 90, 0.5]] }] });
     });
     await library(p);
+    // things that are not pages must travel along, too
+    await p.evaluate(
+      () =>
+        new Promise((res, rej) => {
+          indexedDB.open("meganotes").onsuccess = (e) => {
+            const tx = e.target.result.transaction(["notebooks", "elements", "audio", "cards"], "readwrite");
+            tx.objectStore("notebooks").getAll().onsuccess = (x) => {
+              const notebookId = x.target.result[0].id;
+              tx.objectStore("elements").put({ id: "e", name: "E", createdAt: 1, strokes: [{ id: "q", kind: "pen", color: "#000000", size: 2, points: [[1, 1, 0.5], [9, 9, 0.5]] }], items: [], bbox: { x: 0, y: 0, w: 10, h: 10 } });
+              tx.objectStore("audio").put({ id: "a", notebookId, name: "A", startedAt: 5, duration: 9, type: "audio/webm", data: new Blob(["ton"], { type: "audio/webm" }) });
+              tx.objectStore("cards").put({ id: "c", notebookId, front: "F", back: "B", image: new Blob(["bild"], { type: "image/png" }), imageSide: "back", createdAt: 1, due: 1, interval: 2, ease: 2, reps: 3 });
+            };
+            tx.oncomplete = () => res();
+            tx.onerror = () => rej(tx.error);
+          };
+        }),
+    );
     await p.click("[aria-label=Einstellungen]");
     await p.click("text=Sicherung erstellen");
     const [dl] = await Promise.all([p.waitForEvent("download"), p.click("text=Sicherung speichern")]);
@@ -835,6 +1015,13 @@ const tests = {
     await inEditor(q);
     ok((await q.evaluate(() => window.__engine.pages[1].strokes.length)) === 1, "Striche fehlen");
     await q.waitForFunction(() => window.__engine.cache.size > 0);
+    const more = await q.evaluate(async () => {
+      const d = await new Promise((r) => (indexedDB.open("meganotes").onsuccess = (e) => r(e.target.result)));
+      const all = (s) => new Promise((r) => (d.transaction(s).objectStore(s).getAll().onsuccess = (e) => r(e.target.result)));
+      const [e, a, c] = [await all("elements"), await all("audio"), await all("cards")];
+      return [e[0]?.strokes.length, await a[0]?.data.text(), a[0]?.data.type, await c[0]?.image.text(), c[0]?.imageSide, c[0]?.interval].join();
+    });
+    ok(more === "1,ton,audio/webm,bild,back,2", "Elemente, Ton oder Karten fehlen: " + more);
     await ctx.close();
   },
 
@@ -858,7 +1045,7 @@ const tests = {
 
 (async () => {
   await fixtures();
-  const browser = await chromium.launch();
+  const browser = await chromium.launch({ args: ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream", "--autoplay-policy=no-user-gesture-required"] });
   let failed = 0;
   const queue = Object.entries(tests).filter(([n]) => n.includes(process.argv[3] || ""));
   const worker = async () => {
@@ -873,6 +1060,7 @@ const tests = {
         await p.goto(BASE);
         await p.waitForSelector(".library");
         await fn(p, browser);
+        ok(!(await p.locator(".crash").count()), "App abgestürzt");
         ok(!errors.length, "Fehler in der Seite: " + errors.join("; "));
         console.log("✓", name);
       } catch (e) {

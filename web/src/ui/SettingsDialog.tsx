@@ -320,7 +320,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
           }}
         />
       </section>
-      <p className="version">Meganotes Web · Version 0.4</p>
+      <p className="version">Meganotes Web · Version 0.5</p>
     </Dialog>
   );
 }

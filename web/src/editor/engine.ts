@@ -211,6 +211,11 @@ export class NoteEngine {
   } = null;
   private tap: null | { pointerId: number; x: number; y: number; t: number } = null;
   selection: Selection | null = null;
+  private playback: { from: number; to: number; now: number } | null = null;
+  /** how many strokes of a page are still to come in the playback */
+  private dimmed = new Map<string, number>();
+  /** jumps to a time in the recording being played; set by the player */
+  seekTo: ((t: number) => boolean) | null = null;
   /** reading mode: every pointer scrolls, nothing is written */
   private reading = false;
   private cursor: null | { x: number; y: number; r: number } = null;
@@ -301,6 +306,27 @@ export class NoteEngine {
 
   private bump(id: string) {
     this.versions.set(id, (this.versions.get(id) ?? 0) + 1);
+  }
+
+  /** Playing a recording: ink written later than `now` is only hinted at. */
+  setPlayback(p: { from: number; to: number; now: number } | null) {
+    const before = this.playback;
+    this.playback = p;
+    for (const page of this.pages) {
+      const n = this.later(page)?.size ?? 0;
+      const last = before ? (this.dimmed.get(page.id) ?? 0) : 0;
+      this.dimmed.set(page.id, n);
+      if (n === last) continue;
+      this.bump(page.id);
+      this.requestRender();
+    }
+  }
+
+  private later(page: Page): Set<string> | undefined {
+    const pb = this.playback;
+    if (!pb) return undefined;
+    const ids = page.strokes.filter((s) => s.t && s.t > pb.now && s.t >= pb.from && s.t <= pb.to).map((s) => s.id);
+    return ids.length ? new Set(ids) : undefined;
   }
 
   setReading(on: boolean) {
@@ -508,10 +534,11 @@ export class NoteEngine {
       ink.width = Math.max(1, Math.round(page.width * scale));
       ink.height = Math.max(1, Math.round(page.height * scale));
       const cur = this.page(key) ?? page;
-      renderInk(ink, base, cur, scale, this.excluded(key), () => {
+      const repaint = () => {
         this.bump(key);
         this.requestRender();
-      });
+      };
+      renderInk(ink, base, cur, scale, this.excluded(key), repaint, this.later(cur));
       // the page might have changed while the PDF rendered; then just retry
       if ((this.versions.get(key) ?? 0) === version) {
         this.cache.set(key, { scale, version, base, ink, lastUsed: performance.now() });
@@ -584,7 +611,7 @@ export class NoteEngine {
         ctx.setTransform(dpr * this.zoom, 0, 0, dpr * this.zoom, sx * dpr, sy * dpr);
         drawTemplate(ctx, page);
         if (detail) ctx.drawImage(detail.canvas, detail.region.x, detail.region.y, detail.region.w, detail.region.h);
-        drawPageContent(ctx, page, this.excluded(page.id));
+        drawPageContent(ctx, page, this.excluded(page.id), undefined, this.later(page));
         ctx.restore();
       } else if (entry) {
         entry.lastUsed = now;
@@ -1671,6 +1698,9 @@ export class NoteEngine {
         else if (this.selection) this.clearSelection();
         else {
           const hit = this.hitPage(p.x, p.y);
+          // while a recording plays, a tap on the ink jumps to when it was written
+          const said = this.seekTo && hit?.page.strokes.find((s) => s.t && hitStroke(s, hit.x, hit.y, 6 / this.zoom));
+          if (said && this.seekTo!(said.t!)) return void (this.gesture = null);
           if (hit) this.cb.onTap?.(hit.page, hit.x, hit.y);
         }
       }

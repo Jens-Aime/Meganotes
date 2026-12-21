@@ -260,6 +260,11 @@ export function TutorPanel({
             <button className="btn" disabled={busy} onClick={() => void ask("Erklär mir das Thema dieser Seite verständlich.")}>
               Erklären
             </button>
+            {s.provider !== "openrouter" && (
+              <button className="btn" disabled={busy} onClick={() => void ask("Mach mir Karteikarten zu dem Wichtigsten auf dieser Seite.")}>
+                Karten
+              </button>
+            )}
           </div>
 
           {children}

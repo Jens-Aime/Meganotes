@@ -4,6 +4,7 @@
 import type { HintLevel } from "../model/settings";
 import {
   CHECK_SCHEMA,
+  READ_SYSTEM,
   checkInstruction,
   contextText,
   liveInstruction,
@@ -155,4 +156,20 @@ export async function orChat(opts: {
     }
   }
   return full;
+}
+
+export async function orRead(opts: { apiKey: string; model: string; page: PageContext; signal?: AbortSignal }): Promise<string> {
+  const messages: Msg[] = [
+    { role: "system", content: READ_SYSTEM },
+    { role: "user", content: [pageParts(opts.page)[0], { type: "text", text: "Schreib die Handschrift in diesem Bild ab." }] },
+  ];
+  const res = await fetch(URL, {
+    method: "POST",
+    headers: headers(opts.apiKey),
+    body: JSON.stringify({ model: opts.model, messages, max_tokens: 4000 }),
+    signal: opts.signal,
+  });
+  if (!res.ok) await fail(res);
+  const j = await res.json();
+  return String(j?.choices?.[0]?.message?.content ?? "").trim();
 }

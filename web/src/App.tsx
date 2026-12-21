@@ -3,6 +3,8 @@ import { SHARE_EVENT, shareFiles } from "./pdf/export";
 import { Library } from "./library/Library";
 import { Editor } from "./editor/Editor";
 import { getNotebook, saveNotebook } from "./model/db";
+import { refreshAccount } from "./tutor/account";
+import { RecordingPill } from "./editor/Audio";
 import { SettingsDialog } from "./ui/SettingsDialog";
 
 function readHash(): string | null {
@@ -32,6 +34,8 @@ export function App() {
     history.replaceState(null, "", `#/nb/${encodeURIComponent(id)}`);
     setOpenId(id);
   };
+  // is the AI unlocked on this device? (search and live tutor need to know, too)
+  useEffect(() => void refreshAccount(), []);
   const [ready, setReady] = useState<File[] | null>(null);
   useEffect(() => {
     const on = (e: Event) => setReady((e as CustomEvent<File[]>).detail);
@@ -51,6 +55,7 @@ export function App() {
       ) : (
         <Library onOpen={open} onOpenSettings={() => setSettingsOpen(true)} />
       )}
+      <RecordingPill />
       {ready && (
         <div className="toast action">
           {ready.length === 1 ? "Die Datei ist fertig" : `${ready.length} Dateien sind fertig`}

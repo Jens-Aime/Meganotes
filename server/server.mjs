@@ -31,7 +31,7 @@ if (KEY && !AI) console.warn("AI is off: APP_CODE is missing or shorter than 12 
 const MINUTE = 60_000;
 const DAY = 24 * 60 * MINUTE;
 const SESSION_DAYS = 180;
-const MAX_BODY = 12 * 1024 * 1024;
+const MAX_BODY = 8 * 1024 * 1024;
 const MAX_TOKENS = 16_000;
 /** USD per million tokens: input, output */
 const PRICES = {
@@ -206,6 +206,45 @@ function budgetLeft() {
   return spent.usd < DAILY_USD;
 }
 
+// Page images are big and the machine is small: large requests take turns until
+// they have been handed on to Claude. Small ones pass at once.
+let inFlight = 0;
+const queue = [];
+function admit() {
+  while (queue.length && (inFlight === 0 || inFlight + queue[0].bytes <= MAX_BODY)) {
+    const next = queue.shift();
+    inFlight += next.bytes;
+    next.go();
+  }
+}
+
+/** Waits for a turn; returns a function that ends it (safe to call twice). */
+async function takeTurn(req, res) {
+  const length = Number(req.headers["content-length"]);
+  if (length > MAX_BODY) throw Object.assign(new Error("too large"), { status: 413 });
+  const entry = { bytes: Number.isFinite(length) ? length : MAX_BODY };
+  await new Promise((go, reject) => {
+    entry.go = go;
+    const leave = () => {
+      const i = queue.indexOf(entry);
+      if (i >= 0) queue.splice(i, 1);
+      reject(Object.assign(new Error("gone"), { status: 400 }));
+    };
+    res.once("close", leave);
+    queue.push(entry);
+    admit();
+  });
+  let done = false;
+  const end = () => {
+    if (done) return;
+    done = true;
+    inFlight -= entry.bytes;
+    admit();
+  };
+  res.once("close", end);
+  return end;
+}
+
 /** Only what the app needs: no other models, no paid server tools, no surprises. */
 function cleanRequest(b) {
   if (!b || typeof b !== "object" || Array.isArray(b)) return null;
@@ -224,8 +263,20 @@ async function ai(req, res) {
   if (!id) return fail(res, 401, "authentication_error", "Bitte melde dich mit deinem Zugangscode an.");
   if (!budgetLeft()) return fail(res, 429, "rate_limit_error", "Das Tagesbudget für die KI ist aufgebraucht. Morgen geht es weiter.");
   if ((running.get(id) ?? 0) >= 4 || !perMinute(id)) return fail(res, 429, "rate_limit_error", "Zu viele Anfragen auf einmal. Bitte kurz warten.");
-  const body = cleanRequest(await readBody(req, MAX_BODY));
+  running.set(id, (running.get(id) ?? 0) + 1);
+  try {
+    await forward(req, res);
+  } finally {
+    running.set(id, running.get(id) - 1);
+    if (!running.get(id)) running.delete(id);
+  }
+}
+
+async function forward(req, res) {
+  const endTurn = await takeTurn(req, res);
+  let body = cleanRequest(await readBody(req, MAX_BODY));
   if (!body) return fail(res, 400, "invalid_request_error", "Diese Anfrage ist nicht erlaubt.");
+  const { model } = body;
 
   const headers = { "content-type": "application/json", "x-api-key": KEY, "anthropic-version": "2023-06-01" };
   // the app's SDK decides which API version it understands
@@ -237,15 +288,19 @@ async function ai(req, res) {
 
   const abort = new AbortController();
   res.on("close", () => abort.abort());
-  running.set(id, (running.get(id) ?? 0) + 1);
   const used = {};
   try {
-    const up = await fetch(`${UPSTREAM}/v1/messages${headers["anthropic-beta"] ? "?beta=true" : ""}`, {
+    let payload = Buffer.from(JSON.stringify(body));
+    body = null; // free the memory as early as possible
+    const sending = fetch(`${UPSTREAM}/v1/messages${headers["anthropic-beta"] ? "?beta=true" : ""}`, {
       method: "POST",
       headers,
-      body: JSON.stringify(body),
+      body: payload,
       signal: abort.signal,
     });
+    payload = null;
+    const up = await sending;
+    endTurn();
     if (up.status === 401 || up.status === 403) {
       console.error("Upstream rejected the server key:", up.status);
       return fail(res, 502, "api_error", "Der KI-Zugang des Servers funktioniert gerade nicht.");
@@ -274,11 +329,9 @@ async function ai(req, res) {
   } finally {
     // also counts answers that were cancelled half way; cached input is rounded up to full price
     const input = (used.input ?? 0) + (used.cache_creation_input ?? 0) * 1.25 + (used.cache_read_input ?? 0);
-    const [i, o] = PRICES[body.model];
-    const long = body.model === "claude-haiku-5-5" && input > 100_000 ? 5 : 1;
+    const [i, o] = PRICES[model];
+    const long = model === "claude-haiku-5-5" && input > 100_000 ? 5 : 1;
     spent.usd += ((input * i + (used.output ?? 0) * o) * long) / 1e6;
-    running.set(id, running.get(id) - 1);
-    if (!running.get(id)) running.delete(id);
   }
 }
 

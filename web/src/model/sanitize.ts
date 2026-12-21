@@ -1,0 +1,179 @@
+// A backup may come from anywhere. Only well-formed data with known fields gets into
+// the database, so a broken or manipulated file can never make the app unusable.
+import type { Card, Folder, Notebook, Page, PageItem, Point, Recording, SavedElement, Stroke, TutorMark } from "./types";
+
+type Raw = Record<string, unknown>;
+
+const obj = (v: unknown): Raw => (v && typeof v === "object" ? (v as Raw) : {});
+const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
+const text = (v: unknown, max = 500, or = "") => (typeof v === "string" ? v.slice(0, max) : or);
+const id = (v: unknown) => (typeof v === "string" && v.length > 0 && v.length <= 100 ? v : null);
+const num = (v: unknown, min: number, max: number, or: number) => (typeof v === "number" && Number.isFinite(v) ? Math.max(min, Math.min(max, v)) : or);
+const time = (v: unknown) => num(v, 0, 8e15, 0);
+const color = (v: unknown, or = "#1d1d1f") => (typeof v === "string" && /^(#[0-9a-f]{3,8}|rgba?\([\d\s.,%/]{3,40}\))$/i.test(v) ? v : or);
+const pick = <T extends string>(v: unknown, all: readonly T[], or: T) => (all.includes(v as T) ? (v as T) : or);
+const FAR = 1e5;
+
+function compact<T>(items: (T | null)[]): T[] {
+  return items.filter((x): x is T => x !== null);
+}
+
+export function cleanStroke(v: unknown): Stroke | null {
+  const s = obj(v);
+  const points = list(s.points).flatMap((p): Point[] =>
+    Array.isArray(p) && Number.isFinite(p[0]) && Number.isFinite(p[1]) ? [[num(p[0], -FAR, FAR, 0), num(p[1], -FAR, FAR, 0), num(p[2], 0, 1, 0.5)]] : [],
+  );
+  const key = id(s.id);
+  if (!key || !points.length) return null;
+  return {
+    id: key,
+    kind: pick(s.kind, ["pen", "highlighter"], "pen"),
+    color: color(s.color),
+    size: num(s.size, 0.05, 500, 1.5),
+    points,
+    ...(s.pen !== undefined ? { pen: pick(s.pen, ["fountain", "ballpoint", "brush"], "fountain") } : {}),
+    ...(s.sim ? { sim: true } : {}),
+    ...(s.res !== undefined ? { res: num(s.res, 0.01, 50, 0.6) } : {}),
+    ...(s.shape ? { shape: true } : {}),
+    ...(s.dash === "dash" || s.dash === "dot" ? { dash: s.dash } : {}),
+    ...(s.t !== undefined ? { t: time(s.t) } : {}),
+  };
+}
+
+export function cleanItem(v: unknown): PageItem | null {
+  const i = obj(v);
+  const key = id(i.id);
+  if (!key) return null;
+  const at = { id: key, x: num(i.x, -FAR, FAR, 0), y: num(i.y, -FAR, FAR, 0), w: num(i.w, 1, FAR, 100), ...(i.rot ? { rot: num(i.rot, -10, 10, 0) } : {}) };
+  const h = num(i.h, 1, FAR, 100);
+  if (i.type === "text") return { ...at, type: "text", text: text(i.text, 50000), size: num(i.size, 1, 500, 16), color: color(i.color) };
+  if (i.type === "tape") return { ...at, type: "tape", h, color: color(i.color, "#f2a65a"), ...(i.open ? { open: true } : {}) };
+  const fileId = id(i.fileId);
+  return i.type === "image" && fileId ? { ...at, type: "image", h, fileId } : null;
+}
+
+function cleanMark(v: unknown): TutorMark | null {
+  const m = obj(v);
+  const key = id(m.id);
+  if (!key) return null;
+  const n = (x: unknown) => num(x, 0, 1, 0);
+  return { id: key, kind: pick(m.kind, ["error", "hint", "good"], "hint"), text: text(m.text, 5000), x: n(m.x), y: n(m.y), w: n(m.w), h: n(m.h) };
+}
+
+export function cleanPage(v: unknown): Page | null {
+  const p = obj(v);
+  const key = id(p.id),
+    notebookId = id(p.notebookId);
+  if (!key || !notebookId) return null;
+  const pdf = obj(p.pdf),
+    fileId = id(pdf.fileId);
+  return {
+    id: key,
+    notebookId,
+    width: num(p.width, 20, 20000, 595.28),
+    height: num(p.height, 20, 20000, 841.89),
+    template: text(p.template, 60, "blank"),
+    paper: color(p.paper, "#ffffff"),
+    ...(fileId ? { pdf: { fileId, pageIndex: Math.round(num(pdf.pageIndex, 0, 1e5, 0)) } } : {}),
+    strokes: compact(list(p.strokes).map(cleanStroke)),
+    items: compact(list(p.items).map(cleanItem)),
+    marks: compact(list(p.marks).map(cleanMark)),
+    ...(typeof p.bookmark === "string" ? { bookmark: text(p.bookmark, 200) } : {}),
+    updatedAt: time(p.updatedAt),
+  };
+}
+
+export function cleanNotebook(v: unknown, pages: Set<string>): Notebook | null {
+  const n = obj(v);
+  const key = id(n.id);
+  const pageIds = [...new Set(list(n.pageIds))].filter((x): x is string => typeof x === "string" && pages.has(x));
+  if (!key || !pageIds.length) return null;
+  return {
+    id: key,
+    title: text(n.title, 300, "Ohne Titel"),
+    cover: color(n.cover, "#2f4b7c"),
+    pageIds,
+    createdAt: time(n.createdAt),
+    updatedAt: time(n.updatedAt),
+    folderId: id(n.folderId),
+    ...(n.favorite ? { favorite: true } : {}),
+    ...(n.trashedAt ? { trashedAt: time(n.trashedAt) } : {}),
+    ...(n.lastPage !== undefined ? { lastPage: Math.round(num(n.lastPage, 0, 1e5, 0)) } : {}),
+    ...(n.openedAt ? { openedAt: time(n.openedAt) } : {}),
+  };
+}
+
+export function cleanFolders(v: unknown): Folder[] {
+  const all = compact(
+    list(v).map((x): Folder | null => {
+      const f = obj(x);
+      const key = id(f.id);
+      if (!key) return null;
+      return {
+        id: key,
+        name: text(f.name, 200, "Ordner"),
+        createdAt: time(f.createdAt),
+        parentId: id(f.parentId),
+        ...(f.color !== undefined ? { color: color(f.color, "#7f95d6") } : {}),
+        kind: pick(f.kind, ["folder", "module"], "folder"),
+      };
+    }),
+  );
+  // folders inside each other in a circle would never be reachable
+  const by = new Map(all.map((f) => [f.id, f]));
+  for (const f of all) {
+    const seen = new Set([f.id]);
+    for (let p = f.parentId; p; p = by.get(p)?.parentId) {
+      if (seen.has(p)) {
+        f.parentId = null;
+        break;
+      }
+      seen.add(p);
+    }
+  }
+  return all;
+}
+
+export function cleanElement(v: unknown): SavedElement | null {
+  const e = obj(v);
+  const key = id(e.id);
+  const b = obj(e.bbox);
+  const strokes = compact(list(e.strokes).map(cleanStroke)),
+    items = compact(list(e.items).map(cleanItem));
+  if (!key || !(strokes.length || items.length)) return null;
+  const n = (x: unknown, or: number) => num(x, -FAR, FAR, or);
+  return { id: key, name: text(e.name, 200, "Element"), createdAt: time(e.createdAt), strokes, items, bbox: { x: n(b.x, 0), y: n(b.y, 0), w: Math.max(1, n(b.w, 100)), h: Math.max(1, n(b.h, 100)) } };
+}
+
+export function cleanCard(v: unknown): Card | null {
+  const c = obj(v);
+  const key = id(c.id),
+    notebookId = id(c.notebookId);
+  if (!key || !notebookId) return null;
+  return {
+    id: key,
+    notebookId,
+    front: text(c.front, 5000),
+    back: text(c.back, 5000),
+    ...(c.imageSide === "back" ? { imageSide: "back" as const } : {}),
+    createdAt: time(c.createdAt),
+    due: time(c.due),
+    interval: num(c.interval, 0, 3650, 0),
+    ease: num(c.ease, 1.3, 3, 2.5),
+    reps: num(c.reps, 0, 1e5, 0),
+  };
+}
+
+export function cleanRecording(v: unknown): Recording | null {
+  const r = obj(v);
+  const key = id(r.id),
+    notebookId = id(r.notebookId);
+  if (!key || !notebookId) return null;
+  return { id: key, notebookId, name: text(r.name, 300, "Aufnahme"), startedAt: time(r.startedAt), duration: num(r.duration, 0, 1e9, 0), type: cleanType(r.type) };
+}
+
+/** Only the kinds of files the app itself creates. */
+export function cleanType(v: unknown) {
+  const t = typeof v === "string" ? v.split(";")[0].trim().toLowerCase() : "";
+  return /^(application\/pdf|image\/(png|jpeg|webp|gif)|audio\/(mp4|webm|ogg|mpeg|aac|x-m4a))$/.test(t) ? t : "application/octet-stream";
+}

@@ -242,6 +242,16 @@ export const Icon = {
       <path d="M7.5 5h11a2 2 0 0 1 2 2v8.5" />
     </I>
   ),
+  play: () => (
+    <I>
+      <path d="M8 5.5v13l10.5-6.5z" />
+    </I>
+  ),
+  pause: () => (
+    <I>
+      <path d="M8.5 6v12M15.5 6v12" />
+    </I>
+  ),
   camera: () => (
     <I>
       <path d="M4 8h3.5L9 5.5h6L16.5 8H20a1 1 0 011 1v9a1 1 0 01-1 1H4a1 1 0 01-1-1V9a1 1 0 011-1z" />

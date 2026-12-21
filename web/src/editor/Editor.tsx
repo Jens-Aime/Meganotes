@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { Notebook, Page, TextItem, TutorMark } from "../model/types";
+import type { Notebook, Page, Recording, TextItem, TutorMark } from "../model/types";
 import { addPages, deletePage, getNotebook, getPages, newPage, saveNotebook, savePage } from "../model/db";
 import { discardPage, flushAll, guard, pencil, queuePage, useSaveError } from "../model/saver";
 import { uid } from "../model/ids";
@@ -19,13 +19,16 @@ import { PageSidebar } from "./PageSidebar";
 import { PageGrid } from "./PageGrid";
 import { closeTab, openTab, useTabs } from "../model/tabs";
 import { TutorPanel, pushTutorMessage, type TutorRequest } from "../tutor/TutorPanel";
-import { errorText, hasKey, liveCheck } from "../tutor/ai";
+import { errorText, hasKey, liveCheck, readHandwriting } from "../tutor/ai";
+import { addCards } from "../model/cards";
+import { CardEditor, CardsDialog } from "../ui/Cards";
+import { AudioPlayer, RecordingsDialog } from "./Audio";
 import { canvasToBase64 } from "../tutor/claude";
 import { renderPageImage } from "../ink/pageRender";
 import { importPdf, pdfLinkAt, pdfPageText, pdfTexts } from "../pdf/pdf";
 import { exportPdf, exportImages, downloadBytes, shareFiles } from "../pdf/export";
 import { Icon } from "../ui/icons";
-import { Menu, Popover, type MenuItem } from "../ui/Menu";
+import { Dialog, Menu, Popover, type MenuItem } from "../ui/Menu";
 import { SizePicker, TemplatePicker, lastPaper, rememberPaper, type Paper } from "../ui/TemplatePicker";
 import { templateLeft } from "../ink/templates";
 import { PAPER_COLORS } from "../model/types";
@@ -137,6 +140,11 @@ export function Editor({
   const [grid, setGrid] = useState<null | "view" | "select">(null);
   const [linkMenu, setLinkMenu] = useState<{ rect: DOMRect; url: string } | null>(null);
   const [dragging, setDragging] = useState(false);
+  const [dialog, setDialog] = useState<null | "cards" | "audio">(null);
+  const [newCard, setNewCard] = useState<Blob | null>(null);
+  const [playing, setPlaying] = useState<Recording | null>(null);
+  /** handwriting turned into text, before it is used */
+  const [readText, setReadText] = useState<{ text: string; pageId: string; ids: Set<string>; box: BBox } | null>(null);
   const tabs = useTabs();
   const pdfRef = useRef<HTMLInputElement>(null);
   const thumbTimer = useRef(0);
@@ -265,6 +273,7 @@ export function Editor({
       clearTimeout(thumbTimer.current);
       engine.destroy();
       engineRef.current = null;
+      delete (window as unknown as { __engine?: NoteEngine }).__engine;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [notebookId]);
@@ -631,6 +640,48 @@ export function Editor({
     return { ctx, page, preview: canvas.toDataURL("image/jpeg", 0.7) };
   };
 
+  const cardFromSelection = async () => {
+    const c = await getContext("selection");
+    if (!c) return;
+    const bytes = Uint8Array.from(atob(c.ctx.imageBase64), (x) => x.charCodeAt(0));
+    engineRef.current?.clearSelection();
+    setNewCard(new Blob([bytes], { type: c.ctx.mediaType }));
+  };
+
+  const selectionToText = async () => {
+    const e = engineRef.current;
+    if (!e?.selection) return;
+    if (!hasKey(getSettings())) {
+      setShowTutor(true);
+      return flash("Schalte zuerst den Tutor frei, er liest die Handschrift.");
+    }
+    const at = { pageId: e.selectionPage()!.id, ids: new Set(e.selection.ids), box: { ...e.selection.bbox } };
+    const c = await getContext("selection");
+    if (!c) return;
+    flash("Handschrift wird gelesen …");
+    try {
+      const text = await readHandwriting(getSettings(), c.ctx);
+      if (text) setReadText({ text, ...at });
+      else flash("Hier war nichts zu lesen.");
+    } catch (err) {
+      flash(errorText(err, getSettings()));
+    }
+  };
+
+  /** Puts the read text onto the page, in place of the handwriting or below it. */
+  const placeReadText = (replace: boolean) => {
+    const e = engineRef.current!;
+    const { text, pageId, ids, box } = readText!;
+    setReadText(null);
+    const page = e.page(pageId);
+    if (!page) return;
+    const size = 14;
+    const x = Math.max(0, box.x);
+    const item: TextItem = { id: uid(), type: "text", x, y: replace ? Math.max(0, box.y) : box.y + box.h + 6, w: Math.max(120, Math.min(page.width - x - 8, Math.max(box.w, 260))), text, size, color: tools.penColor };
+    e.change(pageId, { ...(replace ? { strokes: page.strokes.filter((s) => !ids.has(s.id)) } : {}), items: [...(page.items ?? []), item] });
+    e.clearSelection();
+  };
+
   /** Lowest point of the content on a page (strokes, text, images). */
   const contentBottom = (page: Page) => {
     let bottom = 0;
@@ -710,6 +761,10 @@ export function Editor({
     goToPage: (n) => {
       focusIdx.current = n - 1;
       engineRef.current?.scrollToPage(n - 1);
+    },
+    addCards: async (cards) => {
+      await addCards(nbRef.current!.id, cards);
+      return cards.length;
     },
     markRegion: (n, r, kind, text) => {
       const e = engineRef.current!;
@@ -856,6 +911,8 @@ export function Editor({
   const moreItems: MenuItem[] = [
     { label: "Seite danach einfügen", icon: <Icon.plus />, onClick: () => void addPage() },
     { label: "PDF-Seiten einfügen", icon: <Icon.file />, onClick: () => pdfRef.current?.click() },
+    { label: "Aufnahmen", icon: <Icon.mic />, onClick: () => setDialog("audio") },
+    { label: "Karteikarten", icon: <Icon.cards />, onClick: () => setDialog("cards") },
     { label: "Seite duplizieren", icon: <Icon.copy />, onClick: () => void duplicatePage(current) },
     curPageMarked === undefined
       ? { label: "Lesezeichen setzen", icon: <Icon.bookmark />, onClick: () => askBookmark(current) }
@@ -864,8 +921,6 @@ export function Editor({
       label: "Papier & Vorlage",
       onClick: () => setTplPopover(new DOMRect(window.innerWidth - 300, 60, 280, 0)),
     },
-    { label: "Notizbuch als PDF teilen", icon: <Icon.share />, onClick: () => void doExport() },
-    { label: "Nur diese Seite als PDF", icon: <Icon.file />, onClick: () => void doExport([engineRef.current!.currentIndex()]) },
     { label: "An Breite anpassen", icon: <Icon.zoomFit />, onClick: () => engineRef.current?.fitWidth() },
     { label: "Einstellungen", icon: <Icon.settings />, onClick: onOpenSettings },
     { label: "Seite löschen", icon: <Icon.trash />, danger: true, onClick: () => void removePage(current) },
@@ -1115,6 +1170,7 @@ export function Editor({
               }}
             />
           )}
+          {playing && engineRef.current && <AudioPlayer key={playing.id} rec={playing} engine={engineRef.current} onClose={() => setPlaying(null)} />}
           {teaching && (
             <TeacherBar
               tool={tools.tool}
@@ -1166,6 +1222,7 @@ export function Editor({
             { label: "Foto aufnehmen", icon: <Icon.camera />, onClick: () => cameraRef.current?.click() },
             { label: "PDF-Seiten", icon: <Icon.file />, onClick: () => pdfRef.current?.click() },
             { label: "Elemente", icon: <Icon.shapes />, onClick: () => setElements(insertMenu) },
+            { label: "Tonaufnahme", icon: <Icon.mic />, onClick: () => setDialog("audio") },
             { label: "Abdeckband zum Abfragen", icon: <Icon.tape />, onClick: () => setTools((t) => ({ ...t, tool: "tape" })) },
           ]}
         />
@@ -1174,8 +1231,42 @@ export function Editor({
         <Menu
           anchor={selMore}
           onClose={() => setSelMore(null)}
-          items={[{ label: "Als Element speichern", icon: <Icon.shapes />, onClick: () => void keepAsElement() }]}
+          items={[
+            { label: "In Text umwandeln", icon: <Icon.text />, onClick: () => void selectionToText() },
+            { label: "Karteikarte daraus machen", icon: <Icon.cards />, onClick: () => void cardFromSelection() },
+            { label: "Als Element speichern", icon: <Icon.shapes />, onClick: () => void keepAsElement() },
+          ]}
         />
+      )}
+      {dialog === "cards" && nb && <CardsDialog notebookId={nb.id} title="Karteikarten" onClose={() => setDialog(null)} />}
+      {dialog === "audio" && nb && <RecordingsDialog notebookId={nb.id} title={nb.title} onPlay={setPlaying} onClose={() => setDialog(null)} />}
+      {newCard && nb && (
+        <CardEditor
+          initial={{ front: "", back: "", image: newCard }}
+          onClose={() => setNewCard(null)}
+          onSave={async (c) => {
+            await addCards(nb.id, [c]);
+            setNewCard(null);
+            flash("Karte gesichert. Du findest sie unter „…“ → „Karteikarten“.");
+          }}
+        />
+      )}
+      {readText && (
+        <Dialog title="Gelesener Text" onClose={() => setReadText(null)}>
+          <textarea className="read-text" rows={8} value={readText.text} onChange={(e) => setReadText({ ...readText, text: e.target.value })} aria-label="Gelesener Text" />
+          <p className="hint">Lies kurz drüber, die KI kann sich verlesen.</p>
+          <div className="row read-actions">
+            <button className="btn primary" onClick={() => placeReadText(true)}>
+              Handschrift ersetzen
+            </button>
+            <button className="btn" onClick={() => placeReadText(false)}>
+              Darunter einsetzen
+            </button>
+            <button className="btn" onClick={() => void navigator.clipboard?.writeText(readText.text).then(() => (setReadText(null), flash("Text kopiert.")))}>
+              Kopieren
+            </button>
+          </div>
+        </Dialog>
       )}
       {elements && (
         <Popover anchor={elements} onClose={() => setElements(null)} width={Math.min(460, window.innerWidth - 24)}>

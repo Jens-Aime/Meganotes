@@ -2,11 +2,17 @@
 
 Die Web-Version von Meganotes: Notizbücher mit Apple-Pencil-Schrift, PDF-Import/-Export und KI-Tutor (Claude).
 
-## Funktionen (Version 0.4)
+## Funktionen (Version 0.5)
 
 - Bibliothek mit Ordnern, Favoriten, Suche, Deckblättern, PDF-Import
 - Stifte (Füller, Kuli, Pinsel), Textmarker, Radierer (ganz/teilweise),
-  Lasso (verschieben, skalieren, färben, duplizieren), Textfelder, Bilder
+  Lasso (verschieben, skalieren, drehen, färben, duplizieren), Textfelder, Bilder
+- Gestrichelte und gepunktete Linien, Durchkritzeln und Halten löscht
+- Elemente: Achsenkreuz, Körper, Tabellen, Haftnotizen und eigene
+- Tabs für offene Hefte, Lesemodus, Seitenübersicht mit Mehrfachauswahl
+- PDF-Gliederung und Links in PDFs
+- Tonaufnahme, bei der die Schrift beim Abspielen mitläuft
+- Karteikarten mit wachsenden Abständen, auch vom Tutor erstellt
 - 32 Vorlagen (kariert mit Rand, Millimeterpapier, Stundenplan …), Formate
   von A5 bis A3, hoch und quer
 - Eigene Farben und Strichstärken, gerader Marker, Abdeckband zum Abfragen
@@ -15,8 +21,9 @@ Die Web-Version von Meganotes: Notizbücher mit Apple-Pencil-Schrift, PDF-Import
 - Zeichnen und halten → gerade Linie, Kreis, Rechteck, Dreieck …
 - Seiten: Vorlagen, einfügen, duplizieren, verschieben, löschen
 - Mehrere PDFs auf einmal importieren, PDF-Seiten in ein Heft einfügen
-- Suche in Titeln, PDF-Text und getipptem Text (keine Handschrift)
-- Papierkorb (30 Tage), PDF-Export, Sicherung aller Daten in einer Datei
+- Suche in Titeln, PDF-Text, getipptem Text und Handschrift (von der KI gelesen)
+- Handschrift in Text umwandeln (KI)
+- Papierkorb (30 Tage), Export als PDF oder Bild, Sicherung aller Daten in einer Datei
 - KI-Tutor (Claude oder offene Modelle über OpenRouter):
   Seite prüfen mit Markierungen, Chat, Lasso-Auswahl erklären,
   Werkzeuge im Notizbuch (Seiten ansehen, schreiben, anlegen, markieren),
