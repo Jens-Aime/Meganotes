@@ -1,4 +1,6 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
+import { createBackup, restoreBackup } from "../model/backup";
+import { downloadBytes } from "../pdf/export";
 import { HINT_LEVELS, MODELS, OPEN_MODELS, updateSettings, useSettings } from "../model/settings";
 import { Dialog } from "./Menu";
 
@@ -7,6 +9,8 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
   const [key, setKey] = useState(s.apiKey);
   const [orKey, setOrKey] = useState(s.openrouterKey);
   const [show, setShow] = useState(false);
+  const [busy, setBusy] = useState<string | null>(null);
+  const restoreRef = useRef<HTMLInputElement>(null);
 
   const save = () => {
     updateSettings({ apiKey: key.trim(), openrouterKey: orKey.trim() });
@@ -198,12 +202,59 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
       <section className="settings-section">
         <h3>Daten</h3>
         <p className="hint">
-          Alle Notizbücher liegen nur auf diesem Gerät (im Browser-Speicher). Es gibt noch keinen Sync. Exportiere wichtige
-          Notizbücher als PDF. Tipp: Füge Meganotes über „Teilen → Zum Home-Bildschirm“ hinzu, dann bleiben die Daten
-          zuverlässiger erhalten.
+          Alle Notizbücher liegen nur auf diesem Gerät (im Browser-Speicher). Es gibt noch keinen Sync. Lade ab und zu eine
+          Sicherung herunter (z. B. in „Dateien“ oder iCloud Drive). Tipp: Füge Meganotes über „Teilen → Zum
+          Home-Bildschirm“ hinzu, dann bleiben die Daten zuverlässiger erhalten.
         </p>
+        <div className="row" style={{ marginTop: 10 }}>
+          <button
+            className="btn"
+            disabled={!!busy}
+            onClick={async () => {
+              setBusy("Sicherung wird erstellt …");
+              try {
+                const blob = await createBackup();
+                const date = new Date().toISOString().slice(0, 10);
+                downloadBytes(new Uint8Array(await blob.arrayBuffer()), `Meganotes-Sicherung-${date}.json`, "application/json");
+              } catch (e) {
+                alert("Sicherung fehlgeschlagen: " + (e instanceof Error ? e.message : e));
+              } finally {
+                setBusy(null);
+              }
+            }}
+          >
+            Sicherung herunterladen
+          </button>
+          <button className="btn" disabled={!!busy} onClick={() => restoreRef.current?.click()}>
+            Sicherung einspielen
+          </button>
+          {busy && <span className="hint">{busy}</span>}
+        </div>
+        <input
+          ref={restoreRef}
+          type="file"
+          accept="application/json,.json"
+          hidden
+          onChange={async (e) => {
+            const f = e.target.files?.[0];
+            e.target.value = "";
+            if (!f) return;
+            if (!confirm("Sicherung einspielen? Notizbücher aus der Sicherung ersetzen gleichnamige Versionen auf diesem Gerät.")) return;
+            setBusy("Sicherung wird eingespielt …");
+            try {
+              const r = await restoreBackup(f);
+              alert(`${r.notebooks} Notizbücher wiederhergestellt.`);
+              location.hash = "";
+              location.reload();
+            } catch (err) {
+              alert("Einspielen fehlgeschlagen: " + (err instanceof Error ? err.message : err));
+            } finally {
+              setBusy(null);
+            }
+          }}
+        />
       </section>
-      <p className="version">Meganotes Web · Version 0.1</p>
+      <p className="version">Meganotes Web · Version 0.2</p>
     </Dialog>
   );
 }
