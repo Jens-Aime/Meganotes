@@ -86,6 +86,7 @@ export function Editor({
   const [selection, setSelection] = useState<Selection | null>(null);
   const [selRect, setSelRect] = useState<{ x: number; y: number; w: number; h: number } | null>(null);
   const [moreMenu, setMoreMenu] = useState<DOMRect | null>(null);
+  const [shareMenu, setShareMenu] = useState<DOMRect | null>(null);
   const [tplPopover, setTplPopover] = useState<DOMRect | null>(null);
   const [focusMark, setFocusMark] = useState<string | null>(null);
   const [tutorReq, setTutorReq] = useState<TutorRequest | null>(null);
@@ -365,14 +366,17 @@ export function Editor({
     setPages([...e.pages]);
   };
 
-  const doExport = async () => {
+  const doExport = async (onlyCurrent = false) => {
     const n = nbRef.current;
     const e = engineRef.current;
     if (!n || !e) return;
     flash("PDF wird erstellt …");
     try {
-      const bytes = await exportPdf(n, e.pages);
-      downloadBytes(bytes, `${n.title || "Notizbuch"}.pdf`);
+      const idx = e.currentIndex();
+      const pages = onlyCurrent ? [e.pages[idx]] : e.pages;
+      const bytes = await exportPdf(n, pages);
+      const base = n.title || "Notizbuch";
+      downloadBytes(bytes, onlyCurrent ? `${base} - Seite ${idx + 1}.pdf` : `${base}.pdf`);
     } catch (err) {
       alert("Export fehlgeschlagen: " + (err instanceof Error ? err.message : err));
     }
@@ -655,7 +659,8 @@ export function Editor({
       label: "Vorlage dieser Seite ändern",
       onClick: () => setTplPopover(new DOMRect(window.innerWidth - 300, 60, 280, 0)),
     },
-    { label: "Als PDF exportieren", icon: <Icon.share />, onClick: () => void doExport() },
+    { label: "Notizbuch als PDF teilen", icon: <Icon.share />, onClick: () => void doExport() },
+    { label: "Nur diese Seite als PDF", icon: <Icon.file />, onClick: () => void doExport(true) },
     { label: "An Breite anpassen", icon: <Icon.zoomFit />, onClick: () => engineRef.current?.fitWidth() },
     { label: "Einstellungen", icon: <Icon.settings />, onClick: onOpenSettings },
     { label: "Seite löschen", icon: <Icon.trash />, danger: true, onClick: () => void removePage(current) },
@@ -737,7 +742,11 @@ export function Editor({
             <Icon.tutor />
             <span>Tutor</span>
           </button>
-          <button className="icon-btn" onClick={() => void doExport()} aria-label="Exportieren">
+          <button
+            className="icon-btn"
+            onClick={(ev) => setShareMenu(ev.currentTarget.getBoundingClientRect())}
+            aria-label="Exportieren"
+          >
             <Icon.share />
           </button>
           <button className="icon-btn" onClick={(e) => setMoreMenu(e.currentTarget.getBoundingClientRect())} aria-label="Mehr">
@@ -863,6 +872,16 @@ export function Editor({
       </div>
 
       {moreMenu && <Menu anchor={moreMenu} items={moreItems} onClose={() => setMoreMenu(null)} />}
+      {shareMenu && (
+        <Menu
+          anchor={shareMenu}
+          onClose={() => setShareMenu(null)}
+          items={[
+            { label: "Ganzes Notizbuch als PDF", icon: <Icon.share />, onClick: () => void doExport() },
+            { label: `Nur Seite ${current + 1} als PDF`, icon: <Icon.file />, onClick: () => void doExport(true) },
+          ]}
+        />
+      )}
       {tplPopover && curPage && (
         <Popover anchor={tplPopover} onClose={() => setTplPopover(null)} width={460}>
           <div className="tpl-pop">
