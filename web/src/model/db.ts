@@ -1,5 +1,5 @@
 import { openDB, type DBSchema, type IDBPDatabase } from "idb";
-import type { Notebook, Page, StoredFile, Template } from "./types";
+import type { Folder, Notebook, Page, StoredFile, Template } from "./types";
 import { A4 } from "./types";
 import { uid } from "./ids";
 
@@ -7,18 +7,22 @@ interface MegaDB extends DBSchema {
   notebooks: { key: string; value: Notebook };
   pages: { key: string; value: Page; indexes: { byNotebook: string } };
   files: { key: string; value: StoredFile };
+  folders: { key: string; value: Folder };
 }
 
 let dbp: Promise<IDBPDatabase<MegaDB>> | null = null;
 
 function db() {
   if (!dbp) {
-    dbp = openDB<MegaDB>("meganotes", 1, {
-      upgrade(d) {
-        d.createObjectStore("notebooks", { keyPath: "id" });
-        const pages = d.createObjectStore("pages", { keyPath: "id" });
-        pages.createIndex("byNotebook", "notebookId");
-        d.createObjectStore("files", { keyPath: "id" });
+    dbp = openDB<MegaDB>("meganotes", 2, {
+      upgrade(d, oldVersion) {
+        if (oldVersion < 1) {
+          d.createObjectStore("notebooks", { keyPath: "id" });
+          const pages = d.createObjectStore("pages", { keyPath: "id" });
+          pages.createIndex("byNotebook", "notebookId");
+          d.createObjectStore("files", { keyPath: "id" });
+        }
+        if (oldVersion < 2) d.createObjectStore("folders", { keyPath: "id" });
       },
     });
   }
@@ -74,10 +78,31 @@ export async function deleteNotebook(nb: Notebook) {
   for (const pid of nb.pageIds) {
     const p = await tx.objectStore("pages").get(pid);
     if (p?.pdf) fileIds.add(p.pdf.fileId);
+    for (const it of p?.items ?? []) if (it.type === "image") fileIds.add(it.fileId);
     await tx.objectStore("pages").delete(pid);
   }
   for (const f of fileIds) await tx.objectStore("files").delete(f);
   await tx.objectStore("notebooks").delete(nb.id);
+  await tx.done;
+}
+
+export async function listFolders(): Promise<Folder[]> {
+  const all = await (await db()).getAll("folders");
+  return all.sort((a, b) => a.name.localeCompare(b.name, "de"));
+}
+
+export async function saveFolder(f: Folder) {
+  await (await db()).put("folders", f);
+}
+
+/** Deletes a folder; its notebooks move to the top level. */
+export async function deleteFolder(id: string) {
+  const d = await db();
+  const tx = d.transaction(["folders", "notebooks"], "readwrite");
+  for (const nb of await tx.objectStore("notebooks").getAll()) {
+    if (nb.folderId === id) await tx.objectStore("notebooks").put({ ...nb, folderId: null });
+  }
+  await tx.objectStore("folders").delete(id);
   await tx.done;
 }
 
@@ -113,6 +138,7 @@ export async function createNotebook(opts: {
   template: Template;
   paper: string;
   pages?: Page[];
+  folderId?: string | null;
 }): Promise<Notebook> {
   const id = uid();
   const pages = opts.pages ?? [newPage(id, opts.template, opts.paper)];
@@ -124,6 +150,7 @@ export async function createNotebook(opts: {
     pageIds: pages.map((p) => p.id),
     createdAt: Date.now(),
     updatedAt: Date.now(),
+    folderId: opts.folderId ?? null,
   };
   const d = await db();
   const tx = d.transaction(["notebooks", "pages"], "readwrite");

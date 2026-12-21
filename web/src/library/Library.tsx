@@ -1,25 +1,55 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import type { Notebook, Page } from "../model/types";
-import { createNotebook, deleteNotebook, getPage, listNotebooks, saveNotebook } from "../model/db";
+import type { Folder, Notebook, Page } from "../model/types";
+import {
+  createNotebook,
+  deleteFolder,
+  deleteNotebook,
+  getPage,
+  listFolders,
+  listNotebooks,
+  saveFolder,
+  saveNotebook,
+} from "../model/db";
+import { uid } from "../model/ids";
 import { importPdf } from "../pdf/pdf";
 import { Icon } from "../ui/icons";
 import { Thumb } from "../ui/Thumb";
 import { NewNotebookDialog } from "./NewNotebookDialog";
 import { Menu, type MenuItem } from "../ui/Menu";
 
+const FOLDER_KEY = "meganotes.folder";
+
 export function Library({ onOpen, onOpenSettings }: { onOpen: (id: string) => void; onOpenSettings: () => void }) {
   const [notebooks, setNotebooks] = useState<Notebook[] | null>(null);
+  const [folders, setFolders] = useState<Folder[]>([]);
+  const [folderId, setFolderIdState] = useState<string | null>(() => {
+    try {
+      return sessionStorage.getItem(FOLDER_KEY);
+    } catch {
+      return null;
+    }
+  });
   const [firstPages, setFirstPages] = useState<Record<string, Page | undefined>>({});
   const [creating, setCreating] = useState(false);
-  const [newMenu, setNewMenu] = useState<DOMRect | null>(null);
-  const [cardMenu, setCardMenu] = useState<{ nb: Notebook; rect: DOMRect } | null>(null);
+  const [menu, setMenu] = useState<{ rect: DOMRect; items: MenuItem[] } | null>(null);
   const [query, setQuery] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
 
+  const setFolderId = (id: string | null) => {
+    setFolderIdState(id);
+    try {
+      if (id) sessionStorage.setItem(FOLDER_KEY, id);
+      else sessionStorage.removeItem(FOLDER_KEY);
+    } catch {
+      /* ignore */
+    }
+  };
+
   const reload = async () => {
-    const list = await listNotebooks();
+    const [list, fl] = await Promise.all([listNotebooks(), listFolders()]);
     setNotebooks(list);
+    setFolders(fl);
     const fp: Record<string, Page | undefined> = {};
     await Promise.all(list.map(async (nb) => (fp[nb.id] = nb.pageIds[0] ? await getPage(nb.pageIds[0]) : undefined)));
     setFirstPages(fp);
@@ -28,6 +58,11 @@ export function Library({ onOpen, onOpenSettings }: { onOpen: (id: string) => vo
   useEffect(() => {
     void reload();
   }, []);
+
+  const folder = folders.find((f) => f.id === folderId) ?? null;
+  useEffect(() => {
+    if (folderId && notebooks && !folders.find((f) => f.id === folderId)) setFolderId(null);
+  }, [folders, folderId, notebooks]);
 
   const onPdf = async (file: File | undefined) => {
     if (!file) return;
@@ -40,6 +75,7 @@ export function Library({ onOpen, onOpenSettings }: { onOpen: (id: string) => vo
         template: "blank",
         paper: "#ffffff",
         pages,
+        folderId,
       });
       onOpen(nb.id);
     } catch (e) {
@@ -49,14 +85,36 @@ export function Library({ onOpen, onOpenSettings }: { onOpen: (id: string) => vo
     }
   };
 
-  const items = (notebooks ?? []).filter((n) => !n.trashedAt && n.title.toLowerCase().includes(query.toLowerCase()));
+  const newFolder = async () => {
+    const name = prompt("Name des Ordners", "Neuer Ordner");
+    if (!name?.trim()) return;
+    await saveFolder({ id: uid(), name: name.trim(), createdAt: Date.now() });
+    void reload();
+  };
+
+  const q = query.trim().toLowerCase();
+  const all = (notebooks ?? []).filter((n) => !n.trashedAt);
+  // searching looks through everything, otherwise show the current folder
+  const items = q ? all.filter((n) => n.title.toLowerCase().includes(q)) : all.filter((n) => (n.folderId ?? null) === folderId);
+  const shownFolders = !q && !folderId ? folders : [];
 
   const newItems: MenuItem[] = [
     { label: "Notizbuch", icon: <Icon.plus />, onClick: () => setCreating(true) },
     { label: "PDF importieren", icon: <Icon.file />, onClick: () => fileRef.current?.click() },
+    ...(!folderId ? [{ label: "Ordner", icon: <Icon.folder />, onClick: () => void newFolder() }] : []),
   ];
 
-  const cardItems = (nb: Notebook): MenuItem[] => [
+  const moveItems = (nb: Notebook): MenuItem[] => [
+    ...(nb.folderId ? [{ label: "Dokumente (oberste Ebene)", onClick: () => void move(nb, null) }] : []),
+    ...folders.filter((f) => f.id !== nb.folderId).map((f) => ({ label: f.name, icon: <Icon.folder />, onClick: () => void move(nb, f.id) })),
+  ];
+
+  const move = async (nb: Notebook, to: string | null) => {
+    await saveNotebook({ ...nb, folderId: to });
+    void reload();
+  };
+
+  const cardItems = (nb: Notebook, rect: DOMRect): MenuItem[] => [
     {
       label: "Umbenennen",
       onClick: async () => {
@@ -74,6 +132,15 @@ export function Library({ onOpen, onOpenSettings }: { onOpen: (id: string) => vo
         void reload();
       },
     },
+    ...(folders.length || nb.folderId
+      ? [
+          {
+            label: "In Ordner verschieben …",
+            icon: <Icon.folder />,
+            onClick: () => setTimeout(() => setMenu({ rect, items: moveItems(nb) }), 0),
+          },
+        ]
+      : []),
     {
       label: "Löschen",
       danger: true,
@@ -87,47 +154,111 @@ export function Library({ onOpen, onOpenSettings }: { onOpen: (id: string) => vo
     },
   ];
 
-  const favorites = items.filter((n) => n.favorite);
-  const rest = items.filter((n) => !n.favorite);
+  const folderItems = (f: Folder): MenuItem[] => [
+    {
+      label: "Umbenennen",
+      onClick: async () => {
+        const t = prompt("Neuer Name", f.name);
+        if (t?.trim()) {
+          await saveFolder({ ...f, name: t.trim() });
+          void reload();
+        }
+      },
+    },
+    {
+      label: "Ordner löschen",
+      danger: true,
+      icon: <Icon.trash />,
+      onClick: async () => {
+        if (confirm(`Ordner „${f.name}“ löschen? Die Notizbücher darin bleiben erhalten.`)) {
+          await deleteFolder(f.id);
+          void reload();
+        }
+      },
+    },
+  ];
 
-  const grid = (list: Notebook[], lead?: ReactNode) => (
-    <div className="nb-grid">
-      {lead}
-      {list.map((nb) => (
-        <div key={nb.id} className="nb-card">
-          <button className="nb-cover-btn" onClick={() => onOpen(nb.id)} aria-label={`${nb.title} öffnen`}>
-            {firstPages[nb.id]?.pdf ? (
-              <Thumb page={firstPages[nb.id]!} width={150} className="nb-thumb" />
-            ) : (
-              <div className="nb-cover" style={{ background: nb.cover }}>
-                <div className="nb-spine" />
-                <div className="nb-label">{nb.title}</div>
-              </div>
-            )}
-          </button>
-          <div className="nb-meta">
-            <div className="nb-title">{nb.title}</div>
-            <button
-              className="icon-btn small"
-              aria-label="Optionen"
-              onClick={(e) => setCardMenu({ nb, rect: e.currentTarget.getBoundingClientRect() })}
-            >
-              <Icon.more />
-            </button>
+  const favorites = !q && !folderId ? all.filter((n) => n.favorite) : [];
+  const rest = items;
+
+  const card = (nb: Notebook) => (
+    <div key={nb.id} className="nb-card">
+      <button className="nb-cover-btn" onClick={() => onOpen(nb.id)} aria-label={`${nb.title} öffnen`}>
+        {firstPages[nb.id]?.pdf ? (
+          <Thumb page={firstPages[nb.id]!} width={150} className="nb-thumb" />
+        ) : (
+          <div className="nb-cover" style={{ background: nb.cover }}>
+            <div className="nb-spine" />
+            <div className="nb-label">{nb.title}</div>
           </div>
-          <div className="nb-date">
-            {new Date(nb.updatedAt).toLocaleDateString("de-DE", { day: "numeric", month: "short", year: "numeric" })} ·{" "}
-            {nb.pageIds.length} {nb.pageIds.length === 1 ? "Seite" : "Seiten"}
-          </div>
-        </div>
-      ))}
+        )}
+      </button>
+      <div className="nb-meta">
+        <div className="nb-title">{nb.title}</div>
+        <button
+          className="icon-btn small"
+          aria-label="Optionen"
+          onClick={(e) => {
+            const rect = e.currentTarget.getBoundingClientRect();
+            setMenu({ rect, items: cardItems(nb, rect) });
+          }}
+        >
+          <Icon.more />
+        </button>
+      </div>
+      <div className="nb-date">
+        {new Date(nb.updatedAt).toLocaleDateString("de-DE", { day: "numeric", month: "short", year: "numeric" })} ·{" "}
+        {nb.pageIds.length} {nb.pageIds.length === 1 ? "Seite" : "Seiten"}
+      </div>
     </div>
   );
+
+  const folderCard = (f: Folder) => {
+    const n = all.filter((x) => x.folderId === f.id).length;
+    return (
+      <div key={f.id} className="nb-card">
+        <button className="folder-btn" onClick={() => setFolderId(f.id)} aria-label={`Ordner ${f.name} öffnen`}>
+          <span className="folder-tab" />
+          <span className="folder-body">
+            <Icon.folder />
+          </span>
+        </button>
+        <div className="nb-meta">
+          <div className="nb-title">{f.name}</div>
+          <button
+            className="icon-btn small"
+            aria-label="Ordner-Optionen"
+            onClick={(e) => setMenu({ rect: e.currentTarget.getBoundingClientRect(), items: folderItems(f) })}
+          >
+            <Icon.more />
+          </button>
+        </div>
+        <div className="nb-date">
+          {n} {n === 1 ? "Notizbuch" : "Notizbücher"}
+        </div>
+      </div>
+    );
+  };
+
+  const grid = (children: ReactNode) => <div className="nb-grid">{children}</div>;
+
+  const empty = notebooks !== null && all.length === 0 && folders.length === 0;
 
   return (
     <div className="library">
       <header className="lib-header">
-        <h1>Dokumente</h1>
+        <div className="lib-title">
+          {folder && !q ? (
+            <>
+              <button className="crumb" onClick={() => setFolderId(null)}>
+                <Icon.back /> Dokumente
+              </button>
+              <h1>{folder.name}</h1>
+            </>
+          ) : (
+            <h1>{q ? "Suche" : "Dokumente"}</h1>
+          )}
+        </div>
         <div className="lib-actions">
           <label className="search">
             <Icon.search />
@@ -140,7 +271,7 @@ export function Library({ onOpen, onOpenSettings }: { onOpen: (id: string) => vo
       </header>
 
       <main className="lib-main">
-        {notebooks === null ? null : notebooks.length === 0 ? (
+        {notebooks === null ? null : empty ? (
           <div className="empty">
             <div className="empty-art" />
             <h2>Willkommen bei Meganotes</h2>
@@ -159,21 +290,30 @@ export function Library({ onOpen, onOpenSettings }: { onOpen: (id: string) => vo
             {favorites.length > 0 && (
               <>
                 <h3 className="section">Favoriten</h3>
-                {grid(favorites)}
+                {grid(favorites.map(card))}
                 <h3 className="section">Alle</h3>
               </>
             )}
             {grid(
-              rest,
-              <div className="nb-card">
-                <button className="nb-new" onClick={(e) => setNewMenu(e.currentTarget.getBoundingClientRect())}>
-                  <span className="nb-new-plus">
-                    <Icon.plus />
-                  </span>
-                  <span>Neu</span>
-                </button>
-              </div>,
+              <>
+                {!q && (
+                  <div className="nb-card">
+                    <button
+                      className="nb-new"
+                      onClick={(e) => setMenu({ rect: e.currentTarget.getBoundingClientRect(), items: newItems })}
+                    >
+                      <span className="nb-new-plus">
+                        <Icon.plus />
+                      </span>
+                      <span>Neu</span>
+                    </button>
+                  </div>
+                )}
+                {shownFolders.map(folderCard)}
+                {rest.map(card)}
+              </>,
             )}
+            {q && rest.length === 0 && <p className="hint">Kein Notizbuch gefunden.</p>}
           </>
         )}
       </main>
@@ -188,13 +328,12 @@ export function Library({ onOpen, onOpenSettings }: { onOpen: (id: string) => vo
           e.target.value = "";
         }}
       />
-      {newMenu && <Menu anchor={newMenu} items={newItems} onClose={() => setNewMenu(null)} />}
-      {cardMenu && <Menu anchor={cardMenu.rect} items={cardItems(cardMenu.nb)} onClose={() => setCardMenu(null)} />}
+      {menu && <Menu anchor={menu.rect} items={menu.items} onClose={() => setMenu(null)} />}
       {creating && (
         <NewNotebookDialog
           onClose={() => setCreating(false)}
           onCreate={async (o) => {
-            const nb = await createNotebook(o);
+            const nb = await createNotebook({ ...o, folderId });
             setCreating(false);
             onOpen(nb.id);
           }}

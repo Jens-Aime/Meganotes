@@ -270,32 +270,54 @@ export function Editor({
     setTimeout(() => e.scrollToPage(after + 1), 30);
   };
 
-  const duplicatePage = async () => {
+  const duplicatePage = async (i = current) => {
     const e = engineRef.current!;
     const n = nbRef.current!;
-    const src = e.pages[current];
+    const src = e.pages[i];
     if (!src) return;
-    const p: Page = { ...src, id: uid(), strokes: src.strokes.map((s) => ({ ...s, id: uid() })), marks: [], updatedAt: Date.now() };
+    const p: Page = {
+      ...src,
+      id: uid(),
+      strokes: src.strokes.map((s) => ({ ...s, id: uid() })),
+      items: (src.items ?? []).map((it) => ({ ...it, id: uid() })),
+      marks: [],
+      updatedAt: Date.now(),
+    };
     await savePage(p);
     const ps = [...e.pages];
-    ps.splice(current + 1, 0, p);
+    ps.splice(i + 1, 0, p);
     setAllPages(ps, { ...n, pageIds: ps.map((x) => x.id), updatedAt: Date.now() });
-    setTimeout(() => e.scrollToPage(current + 1), 30);
+    setTimeout(() => e.scrollToPage(i + 1), 30);
   };
 
-  const removePage = async () => {
+  const removePage = async (i = current) => {
     const e = engineRef.current!;
     const n = nbRef.current!;
     if (e.pages.length <= 1) {
       flash("Ein Notizbuch braucht mindestens eine Seite.");
       return;
     }
-    if (!confirm(`Seite ${current + 1} löschen?`)) return;
-    const p = e.pages[current];
+    if (!confirm(`Seite ${i + 1} löschen?`)) return;
+    const p = e.pages[i];
     const ps = e.pages.filter((x) => x.id !== p.id);
+    pendingPages.current.delete(p.id);
     await deletePage(p.id);
     e.resetHistory();
     setAllPages(ps, { ...n, pageIds: ps.map((x) => x.id), updatedAt: Date.now() });
+  };
+
+  const movePage = (i: number, dir: -1 | 1) => {
+    const e = engineRef.current!;
+    const n = nbRef.current!;
+    const j = i + dir;
+    if (j < 0 || j >= e.pages.length) return;
+    const ps = [...e.pages];
+    [ps[i], ps[j]] = [ps[j], ps[i]];
+    setAllPages(ps, { ...n, pageIds: ps.map((x) => x.id), updatedAt: Date.now() });
+    setTimeout(() => {
+      e.scrollToPage(j);
+      setCurrent(j);
+    }, 30);
   };
 
   const changeTemplate = (t: Template) => {
@@ -414,7 +436,7 @@ export function Editor({
 
   const moreItems: MenuItem[] = [
     { label: "Seite danach einfügen", icon: <Icon.plus />, onClick: () => void addPage() },
-    { label: "Seite duplizieren", icon: <Icon.copy />, onClick: () => void duplicatePage() },
+    { label: "Seite duplizieren", icon: <Icon.copy />, onClick: () => void duplicatePage(current) },
     {
       label: "Vorlage dieser Seite ändern",
       onClick: () => setTplPopover(new DOMRect(window.innerWidth - 300, 60, 280, 0)),
@@ -422,7 +444,7 @@ export function Editor({
     { label: "Als PDF exportieren", icon: <Icon.share />, onClick: () => void doExport() },
     { label: "An Breite anpassen", icon: <Icon.zoomFit />, onClick: () => engineRef.current?.fitWidth() },
     { label: "Einstellungen", icon: <Icon.settings />, onClick: onOpenSettings },
-    { label: "Seite löschen", icon: <Icon.trash />, danger: true, onClick: () => void removePage() },
+    { label: "Seite löschen", icon: <Icon.trash />, danger: true, onClick: () => void removePage(current) },
   ];
 
   if (missing) {
@@ -524,7 +546,12 @@ export function Editor({
               engineRef.current?.scrollToPage(i);
               setCurrent(i);
             }}
-            onAdd={() => void addPage(pages.length - 1)}
+            actions={{
+              add: (i) => void addPage(i),
+              duplicate: (i) => void duplicatePage(i),
+              remove: (i) => void removePage(i),
+              move: movePage,
+            }}
           />
         )}
         <div className="canvas-wrap">
