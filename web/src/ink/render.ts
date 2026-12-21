@@ -42,17 +42,16 @@ export function svgPathFromOutline(points: number[][]): string {
     const [x, y] = points[0];
     return `M ${x} ${y} m -0.5 0 a 0.5 0.5 0 1 0 1 0 a 0.5 0.5 0 1 0 -1 0 Z`;
   }
-  const avg = (a: number, b: number) => (a + b) / 2;
-  let a = points[0];
-  let b = points[1];
-  const c = points[2];
-  let d = `M${a[0].toFixed(2)},${a[1].toFixed(2)} Q${b[0].toFixed(2)},${b[1].toFixed(2)} ${avg(b[0], c[0]).toFixed(2)},${avg(b[1], c[1]).toFixed(2)} T`;
-  for (let i = 2, max = len - 1; i < max; i++) {
-    a = points[i];
-    b = points[i + 1];
-    d += `${avg(a[0], b[0]).toFixed(2)},${avg(a[1], b[1]).toFixed(2)} `;
+  // Explicit quadratic curves only. The shorthand "T" would be shorter, but
+  // pdf-lib computes its control points wrongly and shreds the ink on export.
+  const f = (n: number) => n.toFixed(2);
+  let d = `M${f(points[0][0])},${f(points[0][1])}`;
+  for (let i = 1; i < len - 1; i++) {
+    const p = points[i],
+      q = points[i + 1];
+    d += ` Q${f(p[0])},${f(p[1])} ${f((p[0] + q[0]) / 2)},${f((p[1] + q[1]) / 2)}`;
   }
-  return d + "Z";
+  return d + " Z";
 }
 
 export function strokeSvg(s: Stroke): string {

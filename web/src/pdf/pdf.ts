@@ -75,3 +75,9 @@ export async function pdfPageText(fileId: string, pageIndex: number): Promise<st
     return "";
   }
 }
+
+/** PDF user space → page coordinates (top-left origin), incl. rotation, crop box and user unit. */
+export async function pdfPageTransform(fileId: string, pageIndex: number): Promise<number[]> {
+  const doc = await loadDoc(fileId);
+  return (await doc.getPage(pageIndex + 1)).getViewport({ scale: 1 }).transform;
+}

@@ -1,8 +1,19 @@
-import { PDFDocument, rgb, BlendMode, StandardFonts, type PDFFont, type PDFPage } from "pdf-lib";
+import {
+  PDFDocument,
+  rgb,
+  BlendMode,
+  StandardFonts,
+  concatTransformationMatrix,
+  popGraphicsState,
+  pushGraphicsState,
+  type PDFFont,
+  type PDFPage,
+} from "pdf-lib";
 import { getFile } from "../model/db";
 import type { Notebook, Page } from "../model/types";
 import { HIGHLIGHT_ALPHA, isDark, strokeSvg, templateShapes } from "../ink/render";
-import { LINE_HEIGHT, TEXT_PAD, wrapText } from "../ink/items";
+import { LINE_HEIGHT, TEXT_PAD, drawTextItem, itemBBox, wrapText } from "../ink/items";
+import { pdfPageTransform, renderPdfPage } from "./pdf";
 
 function parseColor(c: string): { color: ReturnType<typeof rgb>; alpha: number } {
   let m = /^#([0-9a-f]{6})$/i.exec(c);
@@ -18,23 +29,30 @@ function parseColor(c: string): { color: ReturnType<typeof rgb>; alpha: number }
   return { color: rgb(0, 0, 0), alpha: 1 };
 }
 
-/** Helvetica only knows Latin-1-ish characters; replace the rest. */
-function safe(font: PDFFont, text: string) {
-  let out = "";
-  for (const ch of text) {
-    const c = ch === "−" ? "-" : ch === "–" || ch === "—" ? "-" : ch === "„" || ch === "“" ? '"' : ch === "’" ? "'" : ch;
-    try {
-      font.encodeText(c);
-      out += c;
-    } catch {
-      out += "?";
-    }
+/** Typographic characters Helvetica lacks but that have a plain equivalent. */
+function plain(text: string) {
+  return text.replace(/[−–—]/g, "-").replace(/[„“”]/g, '"').replace(/[‚‘’]/g, "'");
+}
+
+/** Helvetica only knows Latin characters; √, ≤, π, emoji … need another way. */
+function encodable(font: PDFFont, text: string) {
+  try {
+    font.encodeText(text.replace(/\n/g, " "));
+    return true;
+  } catch {
+    return false;
   }
-  return out;
+}
+
+async function canvasBytes(c: HTMLCanvasElement, type: "image/png" | "image/jpeg") {
+  const blob = await new Promise<Blob>((res, rej) =>
+    c.toBlob((b) => (b ? res(b) : rej(new Error("Bild konnte nicht erzeugt werden"))), type, 0.9),
+  );
+  return new Uint8Array(await blob.arrayBuffer());
 }
 
 async function drawItemsPdf(doc: PDFDocument, out: PDFPage, page: Page, font: PDFFont) {
-  const h = out.getHeight();
+  const h = page.height;
   const ordered = [...(page.items ?? [])].sort((a, b) => (a.type === "image" ? 0 : 1) - (b.type === "image" ? 0 : 1));
   for (const it of ordered) {
     if (it.type === "image") {
@@ -44,18 +62,32 @@ async function drawItemsPdf(doc: PDFDocument, out: PDFPage, page: Page, font: PD
       const img = f.type === "image/png" ? await doc.embedPng(bytes) : await doc.embedJpg(bytes);
       out.drawImage(img, { x: it.x, y: h - it.y - it.h, width: it.w, height: it.h });
     } else {
+      const lines = wrapText(it).map(plain);
+      if (!encodable(font, lines.join(""))) {
+        // draw the whole box as a sharp image so formulas don't turn into "?"
+        const b = itemBBox(it);
+        const c = document.createElement("canvas");
+        c.width = Math.ceil(b.w * 4);
+        c.height = Math.ceil(b.h * 4);
+        const ctx = c.getContext("2d")!;
+        ctx.setTransform(4, 0, 0, 4, -b.x * 4, -b.y * 4);
+        drawTextItem(ctx, it);
+        const img = await doc.embedPng(await canvasBytes(c, "image/png"));
+        out.drawImage(img, { x: b.x, y: h - b.y - b.h, width: b.w, height: b.h });
+        continue;
+      }
       const { color, alpha } = parseColor(it.color);
-      wrapText(it).forEach((line, i) => {
+      lines.forEach((line, i) => {
         if (!line) return;
         const baseline = it.y + TEXT_PAD + i * it.size * LINE_HEIGHT + it.size * 0.1 + it.size * 0.82;
-        out.drawText(safe(font, line), { x: it.x + TEXT_PAD, y: h - baseline, size: it.size, font, color, opacity: alpha });
+        out.drawText(line, { x: it.x + TEXT_PAD, y: h - baseline, size: it.size, font, color, opacity: alpha });
       });
     }
   }
 }
 
 function drawInk(out: PDFPage, page: Page) {
-  const h = out.getHeight();
+  const h = page.height;
   const hl = page.strokes.filter((s) => s.kind === "highlighter");
   const pens = page.strokes.filter((s) => s.kind === "pen");
   for (const s of hl) {
@@ -68,25 +100,46 @@ function drawInk(out: PDFPage, page: Page) {
   }
 }
 
+/** Inverse of a PDF matrix [a b c d e f] */
+function invert([a, b, c, d, e, f]: number[]) {
+  const k = a * d - b * c;
+  return [d / k, -b / k, -c / k, a / k, (c * f - d * e) / k, (b * e - a * f) / k];
+}
+
 export async function exportPdf(nb: Notebook, pages: Page[]): Promise<Uint8Array> {
   const out = await PDFDocument.create();
   out.setTitle(nb.title);
   out.setCreator("Meganotes");
-  const sources = new Map<string, PDFDocument>();
+  const sources = new Map<string, PDFDocument | null>();
   const font = await out.embedFont(StandardFonts.Helvetica);
 
-  for (const page of pages) {
+  for (const [index, page] of pages.entries()) {
     let target: PDFPage;
+    let mapped = false;
     if (page.pdf) {
-      let src = sources.get(page.pdf.fileId);
-      if (!src) {
-        const f = await getFile(page.pdf.fileId);
-        if (!f) continue;
-        src = await PDFDocument.load(await f.data.arrayBuffer(), { ignoreEncryption: true });
-        sources.set(page.pdf.fileId, src);
+      const { fileId, pageIndex } = page.pdf;
+      if (!sources.has(fileId)) {
+        const f = await getFile(fileId);
+        if (!f) throw new Error(`Das Original-PDF zu Seite ${index + 1} fehlt.`);
+        // protected or damaged files can't be copied page by page → null = use images
+        const src = await PDFDocument.load(await f.data.arrayBuffer(), { ignoreEncryption: true }).catch(() => null);
+        sources.set(fileId, src && !src.isEncrypted ? src : null);
       }
-      const [copied] = await out.copyPages(src, [page.pdf.pageIndex]);
-      target = out.addPage(copied);
+      const src = sources.get(fileId);
+      const copied = src ? await out.copyPages(src, [pageIndex]).catch(() => null) : null;
+      if (copied) {
+        target = out.addPage(copied[0]);
+        // our drawing space (origin bottom-left, page.height tall) → the page's own
+        // coordinates, which may be rotated, cropped or scaled
+        const [a, b, c, d, e, f] = invert(await pdfPageTransform(fileId, pageIndex));
+        const h = page.height;
+        target.pushOperators(pushGraphicsState(), concatTransformationMatrix(a, b, -c, -d, c * h + e, d * h + f));
+        mapped = true;
+      } else {
+        target = out.addPage([page.width, page.height]);
+        const img = await out.embedJpg(await canvasBytes(await renderPdfPage(fileId, pageIndex, 2.5), "image/jpeg"));
+        target.drawImage(img, { x: 0, y: 0, width: page.width, height: page.height });
+      }
     } else {
       target = out.addPage([page.width, page.height]);
       const paper = parseColor(page.paper);
@@ -109,6 +162,7 @@ export async function exportPdf(nb: Notebook, pages: Page[]): Promise<Uint8Array
     }
     await drawItemsPdf(out, target, page, font);
     drawInk(target, page);
+    if (mapped) target.pushOperators(popGraphicsState());
   }
   return out.save();
 }
@@ -119,7 +173,10 @@ export function downloadBytes(bytes: Uint8Array, name: string, type = "applicati
   // iPad: the share sheet is the most natural way to save/send a file
   const nav = navigator as Navigator & { canShare?: (d: ShareData) => boolean };
   if (nav.canShare?.({ files: [file] })) {
-    nav.share({ files: [file], title: name }).catch(() => fallback());
+    nav.share({ files: [file], title: name }).catch((e) => {
+      // closing the share sheet is not an error
+      if ((e as DOMException)?.name !== "AbortError") fallback();
+    });
     return;
   }
   fallback();
