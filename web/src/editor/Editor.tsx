@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Notebook, Page, Recording, TextItem, TutorMark } from "../model/types";
 import { addPages, deletePage, getNotebook, getPage, getPages, newPage, onRemoteChanges, saveNotebook, savePage } from "../model/db";
-import { merge, type Rec } from "../sync/merge";
+import { merge, same, type Rec } from "../sync/merge";
 import { discardPage, flushAll, guard, pencil, queuePage, useSaveError } from "../model/saver";
 import { uid } from "../model/ids";
 import { getSettings, updateSettings, useSettings } from "../model/settings";
@@ -316,7 +316,7 @@ export function Editor({
           if (!cur) continue;
           const next = merge("pages", c.before ?? null, cur as unknown as Rec, c.after!) as unknown as Page;
           e.pageFromElsewhere(next);
-          if (next !== (c.after as unknown)) queuePage(next);
+          if (!same(next as unknown as Rec, c.after!)) queuePage(next);
           ps = e.pages;
         }
         const c = changes.find((x) => x.store === "notebooks" && x.id === n.id);

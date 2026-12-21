@@ -176,7 +176,7 @@ test("keine Dateien außerhalb der App, Schutz-Header überall", async () => {
 test("ohne Einrichtung oder mit zu kurzem Code bleibt die KI aus", async () => {
   for (const env of [{ APP_CODE: "" }, { APP_CODE: "kurz" }]) {
     const s = await start(env);
-    assert.deepEqual(await (await fetch(s.url + "/api/status")).json(), { ai: false, sync: false, signedIn: false });
+    assert.deepEqual(await (await fetch(s.url + "/api/status")).json(), { ai: false, sync: false, disk: false, signedIn: false });
     assert.equal((await post(s, "/api/login", { code: env.APP_CODE ?? "" })).status, 503);
     assert.equal((await post(s, "/api/ai/v1/messages", ask)).status, 401);
   }
@@ -212,7 +212,7 @@ const syncServer = async (env = {}) => {
 
 test("Abgleich: speichern, Konflikte melden, löschen, Neustart überstehen", async () => {
   const { s, data, go } = await syncServer();
-  assert.deepEqual(await (await fetch(s.url + "/api/status")).json(), { ai: false, sync: true, signedIn: false });
+  assert.deepEqual(await (await fetch(s.url + "/api/status")).json(), { ai: false, sync: true, disk: true, signedIn: false });
   assert.equal((await go("GET", V)).status, 404);
   assert.equal((await go("PUT", `${V}/${R(1)}`, { base: 0, body: "x" })).status, 404);
   assert.equal((await go("POST", V)).status, 200);

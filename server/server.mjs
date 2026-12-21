@@ -51,7 +51,7 @@ if (ROOT_USER && env.RUN_AS) {
 }
 
 let store = null;
-if (LOGIN && env.DATA_DIR) {
+if (env.DATA_DIR) {
   try {
     store = await openStore(env.DATA_DIR, env.KEEP_FREE_MB ? { keepFree: Number(env.KEEP_FREE_MB) * 1024 * 1024 } : {});
   } catch (e) {
@@ -373,7 +373,7 @@ async function forward(req, res) {
 let syncing = 0;
 
 async function sync(req, res, url) {
-  if (!store) return send(res, 503, { error: "Der Abgleich ist auf dem Server nicht eingerichtet." });
+  if (!store || !LOGIN) return send(res, 503, { error: "Der Abgleich ist auf dem Server nicht eingerichtet." });
   if (!session(req)) return send(res, 401, { error: "Bitte melde dich mit deinem Zugangscode an." });
   if (syncing >= 24) return res.setHeader("retry-after", "2"), send(res, 429, { error: "Der Server ist gerade beschäftigt." });
   syncing++;
@@ -408,7 +408,7 @@ const server = createServer(async (req, res) => {
     }
     if (req.method === "GET" && path === "/api/status") {
       const signedIn = !!session(req);
-      return send(res, 200, { ai: AI, sync: !!store, signedIn, ...(store && signedIn ? { vaults: store.count() } : {}) });
+      return send(res, 200, { ai: AI, sync: LOGIN && !!store, disk: !!store, signedIn, ...(store && signedIn ? { vaults: store.count() } : {}) });
     }
     if (path.startsWith("/api/sync/")) {
       if (req.method !== "GET" && !sameOrigin(req)) return send(res, 403, { error: "Nicht erlaubt" });

@@ -16,6 +16,7 @@ const eq = (a, b, msg) => ok(JSON.stringify(a) === JSON.stringify(b), `${msg}: $
 
 const children = [];
 const errors = [];
+const contexts = [];
 function server(data) {
   return new Promise((resolve, reject) => {
     const c = spawn(process.execPath, [path.join(__dirname, "../../server/server.mjs")], {
@@ -37,7 +38,10 @@ function server(data) {
 /** A device: its own browser storage, already signed in. */
 async function device(b, s, sync) {
   s.cookie ??= (await fetch(s.url + "api/login", { method: "POST", headers: { "content-type": "application/json", "sec-fetch-site": "same-origin" }, body: JSON.stringify({ code: CODE }) })).headers.get("set-cookie").split(";")[0].slice(5);
-  const ctx = await b.newContext({ viewport: { width: 1100, height: 760 } });
+  const view = { viewport: { width: 1100, height: 760 } };
+  // WebKit only stores files in a profile on disk, like the installed app
+  const ctx = process.env.BROWSER ? await b.browserType().launchPersistentContext(fs.mkdtempSync(path.join(tmp, "profil-")), view) : await b.newContext(view);
+  contexts.push(ctx);
   await ctx.addCookies([{ name: "mega", value: s.cookie, url: s.url }]);
   const p = await ctx.newPage();
   p.on("pageerror", (e) => errors.push(e.message));
@@ -231,6 +235,7 @@ const tests = {
     await a.click(".sidebar-add");
     await a.waitForFunction(() => window.__engine.pages.length === 2);
     await saved(a);
+    await library(a); // the database is changed directly below, not through the open notebook
     await settle(a, c);
     for (const first of [a, c]) {
       const second = first === a ? c : a;
@@ -430,6 +435,7 @@ const tests = {
       }),
   );
   if (errors.length) failed++, console.log("✗ Fehler in der App:\n    " + [...new Set(errors)].join("\n    "));
+  await Promise.all(contexts.map((c) => c.close()));
   await b.close();
   children.forEach((c) => (c.removeAllListeners("exit"), c.kill()));
   fs.rmSync(tmp, { recursive: true, force: true });
