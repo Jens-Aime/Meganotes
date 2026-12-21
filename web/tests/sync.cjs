@@ -276,22 +276,26 @@ const tests = {
         return f ? f.data.type + [...new Uint8Array(await crypto.subtle.digest("SHA-256", await f.data.arrayBuffer()))].join() : null;
       });
     // the connection breaks after the first piece
-    let sent = 0;
-    let broken = true;
-    await a.route("**/api/sync/**", (r) => {
-      if (r.request().method() !== "PUT") return r.continue();
-      if (broken && sent === 1) return r.abort();
-      sent++;
-      return r.continue();
+    // (inside the page: WebKit does not show Playwright requests of pages with a service worker)
+    await a.evaluate(() => {
+      const real = window.fetch;
+      window.net = { sent: 0, broken: true };
+      window.fetch = (url, init) => {
+        if (init?.method !== "PUT") return real(url, init);
+        if (window.net.broken && window.net.sent === 1) return Promise.reject(new TypeError("Load failed"));
+        window.net.sent++;
+        return real(url, init);
+      };
     });
+    const sent = () => a.evaluate(() => window.net.sent);
     await make(a);
-    eq(await sync(a), "offline", "Abbruch");
+    const result = await sync(a);
+    eq([result, await sent()], ["offline", 1], "Abbruch: Ergebnis und Pakete davor");
     ok((await dump(a)).waiting > 0, "nach dem Abbruch vergessen");
-    eq(sent, 1, "Pakete vor dem Abbruch");
-    broken = false;
+    await a.evaluate(() => (window.net.broken = false));
     await settle(a, c);
     // three pieces, the file itself, the page and the notebook, each only once
-    eq(sent, 6, "Pakete insgesamt");
+    eq(await sent(), 6, "Pakete insgesamt");
     eq(await digest(c), await digest(a), "Datei verändert");
     // c copies the page into another notebook while a deletes the original for good
     await c.evaluate(async () => {
