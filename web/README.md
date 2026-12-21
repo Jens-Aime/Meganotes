@@ -2,6 +2,19 @@
 
 Die Web-Version von Meganotes: Notizbücher mit Apple-Pencil-Schrift, PDF-Import/-Export und KI-Tutor (Claude).
 
+## Funktionen (Version 0.2)
+
+- Bibliothek mit Ordnern, Favoriten, Suche, Deckblättern, PDF-Import
+- Stifte (Füller, Kuli, Pinsel), Textmarker, Radierer (ganz/teilweise),
+  Lasso (verschieben, skalieren, färben, duplizieren), Textfelder, Bilder
+- Zeichnen und halten → gerade Linie, Kreis, Rechteck, Dreieck …
+- Seiten: Vorlagen, einfügen, duplizieren, verschieben, löschen
+- PDF-Export, Sicherung aller Daten als JSON
+- KI-Tutor (Claude oder offene Modelle über OpenRouter):
+  Seite prüfen mit Markierungen, Chat, Lasso-Auswahl erklären,
+  Werkzeuge im Notizbuch (Seiten ansehen, schreiben, anlegen, markieren),
+  Live-Tutor, der beim Schreiben mitliest
+
 ## Entwickeln
 
 ```bash
