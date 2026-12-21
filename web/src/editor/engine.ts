@@ -1,14 +1,17 @@
 // The drawing surface: viewport (pan/zoom), page rendering, pen input,
-// eraser, lasso selection and undo/redo. Framework-free on purpose so the
-// hot path (Apple Pencil input) never waits for React.
+// shapes, eraser, lasso selection, text boxes, images and undo/redo.
+// Framework-free on purpose so the hot path (Apple Pencil input) never
+// waits for React.
 
-import type { Page, PenKind, Point, Stroke, TutorMark } from "../model/types";
+import type { Page, PageItem, PenKind, Point, Stroke, TextItem, TutorMark } from "../model/types";
 import { uid } from "../model/ids";
 import { drawLiveStroke, drawStrokes, drawTemplate, isDark, strokePath } from "../ink/render";
-import { renderBase, renderInk } from "../ink/pageRender";
-import { hitStroke, strokeBBox, strokeInLasso, translateStroke, unionBBox, type BBox } from "../ink/geometry";
+import { drawPageContent, renderBase, renderInk } from "../ink/pageRender";
+import { hitStroke, strokeBBox, strokeInLasso, unionBBox, pointInPolygon, type BBox } from "../ink/geometry";
+import { drawItems, hitItem, itemBBox } from "../ink/items";
+import { recognizeShape } from "../ink/shapes";
 
-export type Tool = "pen" | "highlighter" | "eraser" | "lasso";
+export type Tool = "pen" | "highlighter" | "eraser" | "lasso" | "text";
 
 export interface ToolState {
   tool: Tool;
@@ -18,17 +21,26 @@ export interface ToolState {
   hlColor: string;
   hlSize: number;
   eraserSize: number;
+  eraserMode: "stroke" | "partial";
+  textSize: number;
   fingerDraw: boolean;
+  shapeHold: boolean;
 }
 
-type Op =
-  | { type: "add"; pageId: string; strokes: Stroke[] }
-  | { type: "remove"; pageId: string; strokes: Stroke[]; indices: number[] }
-  | { type: "replace"; pageId: string; before: Stroke[]; after: Stroke[] };
+interface Snap {
+  strokes: Stroke[];
+  items: PageItem[];
+}
+
+interface Op {
+  pageId: string;
+  before: Snap;
+  after: Snap;
+}
 
 export interface Selection {
   pageId: string;
-  ids: Set<string>;
+  ids: Set<string>; // stroke and item ids
   bbox: BBox;
 }
 
@@ -39,6 +51,9 @@ export interface EngineCallbacks {
   onSelection(sel: Selection | null): void;
   onMarkTap(page: Page, mark: TutorMark): void;
   onPenDetected(): void;
+  onEditText(page: Page, item: TextItem, isNew: boolean): void;
+  /** a stroke was finished (used by the live tutor) */
+  onStrokeDone?(page: Page, stroke: Stroke): void;
 }
 
 interface CacheEntry {
@@ -49,17 +64,47 @@ interface CacheEntry {
   lastUsed: number;
 }
 
+interface Transform {
+  dx: number;
+  dy: number;
+  s: number;
+  ax: number;
+  ay: number;
+}
+
 const GAP = 22; // pt between pages
 const PAD = 28; // px around the document
 const MAX_CACHE = 6;
 const DESK = "#e8e6e1";
 const DESK_DARK = "#1c1d20";
+const HANDLE = 16; // px, scale handle radius
+
+function snap(p: Page): Snap {
+  return { strokes: p.strokes, items: p.items ?? [] };
+}
+
+export function transformStroke(s: Stroke, t: Transform): Stroke {
+  return {
+    ...s,
+    size: s.size * t.s,
+    points: s.points.map(([x, y, p]) => [t.ax + (x - t.ax) * t.s + t.dx, t.ay + (y - t.ay) * t.s + t.dy, p] as Point),
+  };
+}
+
+export function transformItem(it: PageItem, t: Transform): PageItem {
+  const x = t.ax + (it.x - t.ax) * t.s + t.dx;
+  const y = t.ay + (it.y - t.ay) * t.s + t.dy;
+  if (it.type === "image") return { ...it, x, y, w: it.w * t.s, h: it.h * t.s };
+  return { ...it, x, y, w: it.w * t.s, size: it.size * t.s };
+}
 
 export class NoteEngine {
   pages: Page[] = [];
   zoom = 1;
   offX = 0;
   offY = 0;
+  /** called after every frame (used to position DOM overlays) */
+  frameListeners = new Set<() => void>();
 
   private host: HTMLElement;
   private main: HTMLCanvasElement;
@@ -84,6 +129,7 @@ export class NoteEngine {
   private ro: ResizeObserver;
   private fitted = false;
   private darkDesk = false;
+  private editingId: string | null = null;
 
   // input state
   private touches = new Map<number, { x: number; y: number }>();
@@ -100,18 +146,25 @@ export class NoteEngine {
     moved: number;
   } = null;
   private inertiaRaf = 0;
-  private live: null | { pointerId: number; page: Page; stroke: Stroke } = null;
-  private erasing: null | {
+  private live: null | {
     pointerId: number;
     page: Page;
-    removed: Stroke[];
-    indices: number[];
-    order: string[];
-    x: number;
-    y: number;
+    stroke: Stroke;
+    shaped: boolean;
+    holdX: number;
+    holdY: number;
+    holdTimer: number;
   } = null;
+  private erasing: null | { pointerId: number; page: Page; before: Snap; x: number; y: number; changed: boolean } = null;
   private lasso: null | { pointerId: number; page: Page; poly: [number, number][] } = null;
-  private dragSel: null | { pointerId: number; page: Page; sx: number; sy: number; dx: number; dy: number } = null;
+  private dragSel: null | {
+    pointerId: number;
+    page: Page;
+    mode: "move" | "scale";
+    sx: number;
+    sy: number;
+    t: Transform;
+  } = null;
   private tap: null | { pointerId: number; x: number; y: number; t: number } = null;
   selection: Selection | null = null;
   private cursor: null | { x: number; y: number; r: number } = null;
@@ -149,6 +202,7 @@ export class NoteEngine {
     this.main.remove();
     this.over.remove();
     this.cache.clear();
+    this.frameListeners.clear();
   }
 
   // ---------------------------------------------------------------- pages
@@ -157,6 +211,7 @@ export class NoteEngine {
     this.pages = pages;
     for (const p of pages) if (!this.versions.has(p.id)) this.versions.set(p.id, 0);
     for (const id of [...this.cache.keys()]) if (!pages.find((p) => p.id === id)) this.cache.delete(id);
+    if (this.selection && !pages.find((p) => p.id === this.selection!.pageId)) this.clearSelection();
     this.computeLayout();
     if (!keepView || !this.fitted) this.fitWidth();
     this.clampView();
@@ -174,6 +229,10 @@ export class NoteEngine {
     }
     this.computeLayout();
     this.requestRender();
+  }
+
+  page(id: string) {
+    return this.pages.find((p) => p.id === id) ?? null;
   }
 
   private bump(id: string) {
@@ -217,8 +276,9 @@ export class NoteEngine {
     if (!this.vw) return;
     const z = (this.vw - PAD * 2) / this.docW;
     this.zoom = Math.max(0.2, Math.min(z, 2.2));
-    this.offY = PAD;
+    const ci = this.fitted ? this.currentIndex() : 0;
     this.fitted = true;
+    this.offY = PAD - (this.layout[ci]?.y ?? 0) * this.zoom;
     this.clampView();
     this.requestRender();
     this.scheduleIdle();
@@ -242,6 +302,21 @@ export class NoteEngine {
     this.scheduleIdle();
   }
 
+  /** Scroll so that a region of a page (page coords) is visible. */
+  revealRegion(pageId: string, r: BBox) {
+    const i = this.pages.findIndex((p) => p.id === pageId);
+    const l = this.layout[i];
+    if (!l) return;
+    const top = (l.y + r.y) * this.zoom + this.offY;
+    const bottom = top + r.h * this.zoom;
+    if (top < 80 || bottom > this.vh - 80) {
+      this.offY = this.vh / 3 - (l.y + r.y) * this.zoom;
+      this.clampView();
+      this.requestRender();
+      this.scheduleIdle();
+    }
+  }
+
   zoomBy(f: number, cx = this.vw / 2, cy = this.vh / 2) {
     const z = Math.max(0.25, Math.min(6, this.zoom * f));
     const px = (cx - this.offX) / this.zoom;
@@ -263,6 +338,17 @@ export class NoteEngine {
     return best;
   }
 
+  /** Visible part of the current page, in page coordinates. */
+  visibleRegion(page: Page): BBox {
+    const r = this.pageScreenRect(page);
+    if (!r) return { x: 0, y: 0, w: page.width, h: page.height };
+    const x0 = Math.max(0, -r.x / this.zoom);
+    const y0 = Math.max(0, -r.y / this.zoom);
+    const x1 = Math.min(page.width, (this.vw - r.x) / this.zoom);
+    const y1 = Math.min(page.height, (this.vh - r.y) / this.zoom);
+    return { x: x0, y: y0, w: Math.max(1, x1 - x0), h: Math.max(1, y1 - y0) };
+  }
+
   /** screen (css px) -> page coordinates; returns null if not over a page */
   private hitPage(sx: number, sy: number, slack = 0): { page: Page; x: number; y: number } | null {
     const dx = (sx - this.offX) / this.zoom;
@@ -278,21 +364,30 @@ export class NoteEngine {
   }
 
   private toPage(page: Page, sx: number, sy: number) {
-    const i = this.pages.indexOf(page);
-    const l = this.layout[i];
+    const i = this.pages.findIndex((p) => p.id === page.id);
+    const l = this.layout[i] ?? { x: 0, y: 0 };
     return { x: (sx - this.offX) / this.zoom - l.x, y: (sy - this.offY) / this.zoom - l.y };
   }
 
-  pageScreenRect(page: Page) {
-    const i = this.pages.indexOf(page);
+  pageScreenRect(page: Page | string) {
+    const id = typeof page === "string" ? page : page.id;
+    const i = this.pages.findIndex((p) => p.id === id);
     const l = this.layout[i];
     if (!l) return null;
+    const p = this.pages[i];
     return {
       x: this.offX + l.x * this.zoom,
       y: this.offY + l.y * this.zoom,
-      w: page.width * this.zoom,
-      h: page.height * this.zoom,
+      w: p.width * this.zoom,
+      h: p.height * this.zoom,
     };
+  }
+
+  /** Page-coordinate rectangle → screen rectangle (css px, relative to the canvas). */
+  toScreen(pageId: string, r: BBox) {
+    const pr = this.pageScreenRect(pageId);
+    if (!pr) return null;
+    return { x: pr.x + r.x * this.zoom, y: pr.y + r.y * this.zoom, w: r.w * this.zoom, h: r.h * this.zoom };
   }
 
   // ---------------------------------------------------------------- render
@@ -321,6 +416,14 @@ export class NoteEngine {
     return Math.min(cap, q);
   }
 
+  /** ids not drawn into the page cache (being dragged or edited) */
+  private excluded(pageId: string): Set<string> | undefined {
+    const ex = new Set<string>();
+    if (this.dragSel?.page.id === pageId && this.selection) this.selection.ids.forEach((i) => ex.add(i));
+    if (this.editingId) ex.add(this.editingId);
+    return ex.size ? ex : undefined;
+  }
+
   private async build(page: Page, scale: number) {
     const key = page.id;
     if (this.building.has(key)) return;
@@ -335,8 +438,11 @@ export class NoteEngine {
       const ink = document.createElement("canvas");
       ink.width = Math.max(1, Math.round(page.width * scale));
       ink.height = Math.max(1, Math.round(page.height * scale));
-      const cur = this.pages.find((p) => p.id === key) ?? page;
-      renderInk(ink, base, cur, scale, this.dragSel?.page.id === key ? this.selection?.ids : undefined);
+      const cur = this.page(key) ?? page;
+      renderInk(ink, base, cur, scale, this.excluded(key), () => {
+        this.bump(key);
+        this.requestRender();
+      });
       // the page might have changed while the PDF rendered; then just retry
       if ((this.versions.get(key) ?? 0) === version) {
         this.cache.set(key, { scale, version, base, ink, lastUsed: performance.now() });
@@ -407,8 +513,7 @@ export class NoteEngine {
         ctx.clip();
         ctx.setTransform(dpr * this.zoom, 0, 0, dpr * this.zoom, sx * dpr, sy * dpr);
         drawTemplate(ctx, page);
-        const ex = this.dragSel?.page.id === page.id ? this.selection?.ids : undefined;
-        drawStrokes(ctx, ex ? page.strokes.filter((s) => !ex.has(s.id)) : page.strokes, isDark(page.paper));
+        drawPageContent(ctx, page, this.excluded(page.id));
         ctx.restore();
       } else if (entry) {
         entry.lastUsed = now;
@@ -417,6 +522,7 @@ export class NoteEngine {
       }
       if (page.marks?.length) this.drawMarks(ctx, page, sx, sy);
     }
+    this.frameListeners.forEach((f) => f());
   }
 
   private drawMarks(ctx: CanvasRenderingContext2D, page: Page, sx: number, sy: number) {
@@ -428,6 +534,22 @@ export class NoteEngine {
       const y = sy + m.y * page.height * z;
       const w = m.w * page.width * z;
       const h = m.h * page.height * z;
+      if (m.id.startsWith("live:")) {
+        // live tutor: a small dot in the margin, not a big box
+        ctx.fillStyle = color;
+        ctx.beginPath();
+        ctx.arc(Math.max(sx + 12, x - 14), y + h / 2, 7, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 1.5;
+        ctx.globalAlpha = 0.5;
+        ctx.beginPath();
+        ctx.moveTo(x, y + h + 2);
+        ctx.lineTo(x + w, y + h + 2);
+        ctx.stroke();
+        ctx.globalAlpha = 1;
+        return;
+      }
       ctx.strokeStyle = color;
       ctx.lineWidth = 2;
       ctx.setLineDash([6, 4]);
@@ -451,8 +573,7 @@ export class NoteEngine {
   }
 
   private markAt(sx: number, sy: number): { page: Page; mark: TutorMark } | null {
-    for (let i = 0; i < this.pages.length; i++) {
-      const page = this.pages[i];
+    for (const page of this.pages) {
       if (!page.marks?.length) continue;
       const r = this.pageScreenRect(page)!;
       for (const m of page.marks) {
@@ -460,6 +581,11 @@ export class NoteEngine {
           y = r.y + m.y * r.h,
           w = m.w * r.w,
           h = m.h * r.h;
+        if (m.id.startsWith("live:")) {
+          const dx = Math.max(r.x + 12, x - 14);
+          if ((sx - dx) ** 2 + (sy - (y + h / 2)) ** 2 < 20 ** 2) return { page, mark: m };
+          continue;
+        }
         const nearBadge = (sx - (x + w)) ** 2 + (sy - y) ** 2 < 22 ** 2;
         if (nearBadge || (sx >= x && sx <= x + w && sy >= y && sy <= y + h)) return { page, mark: m };
       }
@@ -502,25 +628,45 @@ export class NoteEngine {
       ctx.setLineDash([]);
     }
     if (this.selection) {
-      const page = this.pages.find((p) => p.id === this.selection!.pageId);
+      const page = this.page(this.selection.pageId);
       if (page) {
         pageTransform(page);
         const d = this.dragSel;
+        const t = d?.t ?? { dx: 0, dy: 0, s: 1, ax: 0, ay: 0 };
         if (d) {
           ctx.save();
-          ctx.translate(d.dx, d.dy);
-          const strokes = page.strokes.filter((s) => this.selection!.ids.has(s.id));
-          drawStrokes(ctx, strokes, isDark(page.paper));
+          ctx.translate(t.ax + t.dx, t.ay + t.dy);
+          ctx.scale(t.s, t.s);
+          ctx.translate(-t.ax, -t.ay);
+          const ids = this.selection.ids;
+          drawItems(
+            ctx,
+            (page.items ?? []).filter((i) => ids.has(i.id)),
+          );
+          drawStrokes(
+            ctx,
+            page.strokes.filter((s) => ids.has(s.id)),
+            isDark(page.paper),
+          );
           ctx.restore();
         }
         const b = this.selection.bbox;
-        const dx = d?.dx ?? 0,
-          dy = d?.dy ?? 0;
+        const x = t.ax + (b.x - t.ax) * t.s + t.dx;
+        const y = t.ay + (b.y - t.ay) * t.s + t.dy;
+        const w = b.w * t.s,
+          h = b.h * t.s;
         ctx.lineWidth = 1.5 / this.zoom;
         ctx.setLineDash([6 / this.zoom, 4 / this.zoom]);
         ctx.strokeStyle = "#3478f6";
-        ctx.strokeRect(b.x + dx, b.y + dy, b.w, b.h);
+        ctx.strokeRect(x, y, w, h);
         ctx.setLineDash([]);
+        // scale handle
+        ctx.fillStyle = "#fff";
+        ctx.lineWidth = 2 / this.zoom;
+        ctx.beginPath();
+        ctx.arc(x + w, y + h, 9 / this.zoom, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
       }
     }
     if (this.cursor) {
@@ -535,70 +681,36 @@ export class NoteEngine {
     }
   }
 
-  // ---------------------------------------------------------------- history
+  // ---------------------------------------------------------------- history & changes
 
-  private push(op: Op) {
+  private pushOp(op: Op) {
     this.undoStack.push(op);
     if (this.undoStack.length > 200) this.undoStack.shift();
     this.redoStack = [];
     this.cb.onHistory(true, false);
   }
 
-  private apply(op: Op, reverse: boolean) {
-    const page = this.pages.find((p) => p.id === op.pageId);
+  /**
+   * Change a page's strokes and/or items. Records an undo step unless
+   * `record` is false. `incremental` paints a new stroke straight onto the
+   * cached bitmap instead of re-rendering the page.
+   */
+  change(pageId: string, next: Partial<Snap>, opts: { record?: boolean; incremental?: Stroke; before?: Snap } = {}) {
+    const page = this.page(pageId);
     if (!page) return;
-    let strokes = page.strokes.slice();
-    if (op.type === "add") {
-      if (!reverse) strokes.push(...op.strokes);
-      else {
-        const ids = new Set(op.strokes.map((s) => s.id));
-        strokes = strokes.filter((s) => !ids.has(s.id));
-      }
-    } else if (op.type === "remove") {
-      if (!reverse) {
-        const ids = new Set(op.strokes.map((s) => s.id));
-        strokes = strokes.filter((s) => !ids.has(s.id));
-      } else {
-        const pairs = op.indices.map((idx, i) => [idx, op.strokes[i]] as const).sort((a, b) => a[0] - b[0]);
-        for (const [idx, s] of pairs) strokes.splice(Math.min(idx, strokes.length), 0, s);
-      }
-    } else {
-      const from = reverse ? op.after : op.before;
-      const to = reverse ? op.before : op.after;
-      const map = new Map(to.map((s) => [s.id, s]));
-      const fromIds = new Set(from.map((s) => s.id));
-      strokes = strokes.map((s) => (fromIds.has(s.id) ? (map.get(s.id) ?? s) : s));
-    }
-    this.commitStrokes(page, strokes);
+    const before = opts.before ?? snap(page);
+    const np: Page = {
+      ...page,
+      strokes: next.strokes ?? page.strokes,
+      items: next.items ?? page.items ?? [],
+      updatedAt: Date.now(),
+    };
+    if (opts.record !== false) this.pushOp({ pageId, before, after: snap(np) });
+    this.commit(page, np, opts.incremental);
   }
 
-  undo() {
-    const op = this.undoStack.pop();
-    if (!op) return;
-    this.clearSelection();
-    this.apply(op, true);
-    this.redoStack.push(op);
-    this.cb.onHistory(this.undoStack.length > 0, true);
-  }
-
-  redo() {
-    const op = this.redoStack.pop();
-    if (!op) return;
-    this.clearSelection();
-    this.apply(op, false);
-    this.undoStack.push(op);
-    this.cb.onHistory(true, this.redoStack.length > 0);
-  }
-
-  resetHistory() {
-    this.undoStack = [];
-    this.redoStack = [];
-    this.cb.onHistory(false, false);
-  }
-
-  private commitStrokes(page: Page, strokes: Stroke[], incremental?: Stroke) {
-    const np: Page = { ...page, strokes, updatedAt: Date.now() };
-    const i = this.pages.indexOf(page);
+  private commit(page: Page, np: Page, incremental?: Stroke) {
+    const i = this.pages.findIndex((p) => p.id === page.id);
     if (i >= 0) this.pages[i] = np;
     const e = this.cache.get(page.id);
     const prev = this.versions.get(page.id) ?? 0;
@@ -624,6 +736,76 @@ export class NoteEngine {
     this.requestRender();
   }
 
+  private applySnap(pageId: string, s: Snap) {
+    const page = this.page(pageId);
+    if (!page) return;
+    this.commit(page, { ...page, strokes: s.strokes, items: s.items, updatedAt: Date.now() });
+  }
+
+  undo() {
+    const op = this.undoStack.pop();
+    if (!op) return;
+    this.clearSelection();
+    this.applySnap(op.pageId, op.before);
+    this.redoStack.push(op);
+    this.cb.onHistory(this.undoStack.length > 0, true);
+  }
+
+  redo() {
+    const op = this.redoStack.pop();
+    if (!op) return;
+    this.clearSelection();
+    this.applySnap(op.pageId, op.after);
+    this.undoStack.push(op);
+    this.cb.onHistory(true, this.redoStack.length > 0);
+  }
+
+  resetHistory() {
+    this.undoStack = [];
+    this.redoStack = [];
+    this.cb.onHistory(false, false);
+  }
+
+  // ---------------------------------------------------------------- items (text & images)
+
+  /** Hide an item from the canvas while React shows an editor for it. */
+  setEditing(id: string | null) {
+    this.editingId = id;
+    this.pages.forEach((p) => {
+      if (p.items?.some((i) => i.id === id) || id === null) this.bump(p.id);
+    });
+    this.requestRender();
+  }
+
+  /** Stop hiding an item, but only if it is still the one being edited. */
+  endEditing(id: string) {
+    if (this.editingId === id) this.setEditing(null);
+  }
+
+  upsertItem(pageId: string, item: PageItem) {
+    const page = this.page(pageId);
+    if (!page) return;
+    const items = page.items ?? [];
+    const exists = items.some((i) => i.id === item.id);
+    this.change(pageId, { items: exists ? items.map((i) => (i.id === item.id ? item : i)) : [...items, item] });
+  }
+
+  removeItem(pageId: string, id: string) {
+    const page = this.page(pageId);
+    if (!page?.items?.some((i) => i.id === id)) return;
+    this.change(pageId, { items: page.items.filter((i) => i.id !== id) });
+  }
+
+  /** Add strokes/items from outside (e.g. the AI) as one undo step. */
+  addContent(pageId: string, add: { strokes?: Stroke[]; items?: PageItem[] }) {
+    const page = this.page(pageId);
+    if (!page) return;
+    this.change(pageId, {
+      strokes: add.strokes?.length ? [...page.strokes, ...add.strokes] : page.strokes,
+      items: add.items?.length ? [...(page.items ?? []), ...add.items] : page.items,
+    });
+  }
+
   // ---------------------------------------------------------------- selection
 
   clearSelection() {
@@ -633,9 +815,17 @@ export class NoteEngine {
     this.requestOverlay();
   }
 
+  selectIds(pageId: string, ids: Set<string>) {
+    const page = this.page(pageId);
+    if (page) this.setSelection(page, ids);
+  }
+
   private setSelection(page: Page, ids: Set<string>) {
-    const strokes = page.strokes.filter((s) => ids.has(s.id));
-    const bbox = unionBBox(strokes.map(strokeBBox));
+    const boxes = [
+      ...page.strokes.filter((s) => ids.has(s.id)).map(strokeBBox),
+      ...(page.items ?? []).filter((i) => ids.has(i.id)).map(itemBBox),
+    ];
+    const bbox = unionBBox(boxes);
     if (!bbox || !ids.size) {
       this.clearSelection();
       return;
@@ -648,49 +838,41 @@ export class NoteEngine {
   /** Screen rectangle of the selection, for placing the context menu. */
   selectionScreenRect() {
     if (!this.selection) return null;
-    const page = this.pages.find((p) => p.id === this.selection!.pageId);
-    if (!page) return null;
-    const r = this.pageScreenRect(page)!;
-    const b = this.selection.bbox;
-    return { x: r.x + b.x * this.zoom, y: r.y + b.y * this.zoom, w: b.w * this.zoom, h: b.h * this.zoom };
+    return this.toScreen(this.selection.pageId, this.selection.bbox);
   }
 
   selectionPage(): Page | null {
-    return this.selection ? (this.pages.find((p) => p.id === this.selection!.pageId) ?? null) : null;
+    return this.selection ? this.page(this.selection.pageId) : null;
+  }
+
+  /** The selected text items (for editing via the menu). */
+  selectedText(): TextItem | null {
+    const page = this.selectionPage();
+    if (!page || !this.selection) return null;
+    const items = (page.items ?? []).filter((i) => this.selection!.ids.has(i.id));
+    const strokes = page.strokes.filter((s) => this.selection!.ids.has(s.id));
+    return items.length === 1 && items[0].type === "text" && !strokes.length ? items[0] : null;
   }
 
   deleteSelection() {
     const page = this.selectionPage();
     if (!page || !this.selection) return;
     const ids = this.selection.ids;
-    const indices: number[] = [];
-    const removed: Stroke[] = [];
-    page.strokes.forEach((s, i) => {
-      if (ids.has(s.id)) {
-        indices.push(i);
-        removed.push(s);
-      }
-    });
-    this.push({ type: "remove", pageId: page.id, strokes: removed, indices });
     this.clearSelection();
-    this.commitStrokes(
-      page,
-      page.strokes.filter((s) => !ids.has(s.id)),
-    );
+    this.change(page.id, {
+      strokes: page.strokes.filter((s) => !ids.has(s.id)),
+      items: (page.items ?? []).filter((i) => !ids.has(i.id)),
+    });
   }
 
   recolorSelection(color: string) {
     const page = this.selectionPage();
     if (!page || !this.selection) return;
     const ids = this.selection.ids;
-    const before = page.strokes.filter((s) => ids.has(s.id));
-    const after = before.map((s) => ({ ...s, color }));
-    this.push({ type: "replace", pageId: page.id, before, after });
-    const map = new Map(after.map((s) => [s.id, s]));
-    this.commitStrokes(
-      page,
-      page.strokes.map((s) => map.get(s.id) ?? s),
-    );
+    this.change(page.id, {
+      strokes: page.strokes.map((s) => (ids.has(s.id) ? { ...s, color } : s)),
+      items: (page.items ?? []).map((i) => (ids.has(i.id) && i.type === "text" ? { ...i, color } : i)),
+    });
     this.requestOverlay();
   }
 
@@ -698,11 +880,11 @@ export class NoteEngine {
     const page = this.selectionPage();
     if (!page || !this.selection) return;
     const ids = this.selection.ids;
-    const copies = page.strokes.filter((s) => ids.has(s.id)).map((s) => ({ ...translateStroke(s, 16, 16), id: uid() }));
-    this.push({ type: "add", pageId: page.id, strokes: copies });
-    this.commitStrokes(page, [...page.strokes, ...copies]);
-    const np = this.pages.find((p) => p.id === page.id)!;
-    this.setSelection(np, new Set(copies.map((s) => s.id)));
+    const t = { dx: 16, dy: 16, s: 1, ax: 0, ay: 0 };
+    const strokes = page.strokes.filter((s) => ids.has(s.id)).map((s) => ({ ...transformStroke(s, t), id: uid() }));
+    const items = (page.items ?? []).filter((i) => ids.has(i.id)).map((i) => ({ ...transformItem(i, t), id: uid() }));
+    this.addContent(page.id, { strokes, items });
+    this.setSelection(this.page(page.id)!, new Set([...strokes.map((s) => s.id), ...items.map((i) => i.id)]));
   }
 
   // ---------------------------------------------------------------- input
@@ -773,11 +955,21 @@ export class NoteEngine {
     if (e.pointerType === "pen") this.cb.onPenDetected();
 
     // palm rejection: while the pen is down, ignore touches
-    if (e.pointerType === "touch" && (this.live?.stroke && this.live.pointerId !== e.pointerId)) return;
+    if (e.pointerType === "touch" && this.live && this.live.pointerId !== e.pointerId) return;
 
     if (e.pointerType === "mouse" && e.button !== 0) {
       this.startGesture(e, p);
       return;
+    }
+
+    // with a pen, a finger can still grab the selection to move it
+    if (e.pointerType === "touch" && this.selection && !this.tools.fingerDraw && this.touches.size === 0) {
+      const mode = this.selectionHit(p.x, p.y);
+      if (mode) {
+        this.capture(e.pointerId);
+        this.startDrag(e.pointerId, mode, p);
+        return;
+      }
     }
 
     if (this.isDrawPointer(e) && !(e.pointerType === "touch" && this.touches.size > 0)) {
@@ -793,6 +985,7 @@ export class NoteEngine {
   private startGesture(e: PointerEvent, p: { x: number; y: number }) {
     // a second finger arrived while finger-drawing: abandon the stroke, start pinch
     if (this.live && e.pointerType === "touch") {
+      clearTimeout(this.live.holdTimer);
       this.live = null;
       this.requestOverlay();
     }
@@ -825,39 +1018,44 @@ export class NoteEngine {
     this.interacting = true;
   }
 
-  private startTool(e: PointerEvent, p: { x: number; y: number }) {
+  /** Is the screen point on the selection ("move") or on its scale handle ("scale")? */
+  private selectionHit(x: number, y: number): "move" | "scale" | null {
+    const sr = this.selectionScreenRect();
+    if (!sr) return null;
+    if ((x - (sr.x + sr.w)) ** 2 + (y - (sr.y + sr.h)) ** 2 < (HANDLE + 6) ** 2) return "scale";
+    const pad = 14;
+    if (x >= sr.x - pad && x <= sr.x + sr.w + pad && y >= sr.y - pad && y <= sr.y + sr.h + pad) return "move";
+    return null;
+  }
+
+  private startDrag(pointerId: number, mode: "move" | "scale", p: { x: number; y: number }) {
+    const page = this.selectionPage()!;
+    const b = this.selection!.bbox;
+    this.dragSel = { pointerId, page, mode, sx: p.x, sy: p.y, t: { dx: 0, dy: 0, s: 1, ax: b.x, ay: b.y } };
+    this.bump(page.id); // re-render cache without the selection
+    this.requestRender();
+    this.requestOverlay();
+  }
+
+  private startTool(e: PointerEvent, p: { x: number; y: number }): void {
     const t = this.tools.tool;
     const hit = this.hitPage(p.x, p.y, t === "lasso" ? 40 : 0);
-    if (t === "lasso") {
-      if (this.selection) {
-        const sr = this.selectionScreenRect()!;
-        const pad = 14;
-        if (p.x >= sr.x - pad && p.x <= sr.x + sr.w + pad && p.y >= sr.y - pad && p.y <= sr.y + sr.h + pad) {
-          const page = this.selectionPage()!;
-          this.dragSel = { pointerId: e.pointerId, page, sx: p.x, sy: p.y, dx: 0, dy: 0 };
-          this.bump(page.id); // re-render cache without the selection
-          this.requestRender();
-          this.requestOverlay();
-          return;
-        }
+    if (t === "lasso" || (this.selection && t !== "text")) {
+      const mode = this.selection ? this.selectionHit(p.x, p.y) : null;
+      if (mode) {
+        this.startDrag(e.pointerId, mode, p);
+        return;
       }
       this.clearSelection();
+      if (t !== "lasso") return this.startTool(e, p);
       if (!hit) return;
       this.lasso = { pointerId: e.pointerId, page: hit.page, poly: [[hit.x, hit.y]] };
       return;
     }
     if (!hit) return;
-    this.clearSelection();
+    if (t === "text") return; // handled on pointer up (tap)
     if (t === "eraser") {
-      this.erasing = {
-        pointerId: e.pointerId,
-        page: hit.page,
-        removed: [],
-        indices: [],
-        order: hit.page.strokes.map((s) => s.id),
-        x: hit.x,
-        y: hit.y,
-      };
+      this.erasing = { pointerId: e.pointerId, page: hit.page, before: snap(hit.page), x: hit.x, y: hit.y, changed: false };
       this.eraseAt(hit.x, hit.y);
       this.cursor = { x: p.x, y: p.y, r: this.tools.eraserSize };
       this.requestOverlay();
@@ -868,6 +1066,10 @@ export class NoteEngine {
     this.live = {
       pointerId: e.pointerId,
       page: hit.page,
+      shaped: false,
+      holdX: p.x,
+      holdY: p.y,
+      holdTimer: 0,
       stroke: {
         id: uid(),
         kind: isHl ? "highlighter" : "pen",
@@ -878,7 +1080,23 @@ export class NoteEngine {
         points: [[hit.x, hit.y, pressure]],
       },
     };
+    this.armHold();
     this.requestOverlay();
+  }
+
+  /** "Draw and hold": if the pen rests for a moment, straighten the stroke into a shape. */
+  private armHold() {
+    const live = this.live;
+    if (!live || live.shaped || !this.tools.shapeHold) return;
+    clearTimeout(live.holdTimer);
+    live.holdTimer = window.setTimeout(() => {
+      if (this.live !== live || live.shaped || live.stroke.points.length < 6) return;
+      const shape = recognizeShape(live.stroke.points);
+      if (!shape) return;
+      live.shaped = true;
+      live.stroke = { ...live.stroke, points: shape.points, sim: false };
+      this.requestOverlay();
+    }, 550);
   }
 
   private onMove(e: PointerEvent) {
@@ -893,15 +1111,22 @@ export class NoteEngine {
     }
 
     if (this.live && this.live.pointerId === e.pointerId) {
+      const live = this.live;
+      if (live.shaped) return; // shape is fixed once recognized
       const events = (e.getCoalescedEvents?.() ?? []).length ? e.getCoalescedEvents() : [e];
-      const pts = this.live.stroke.points;
+      const pts = live.stroke.points;
       for (const ev of events) {
         const q = this.local(ev);
-        const lp = this.toPage(this.live.page, q.x, q.y);
+        const lp = this.toPage(live.page, q.x, q.y);
         const pressure = ev.pointerType === "pen" ? ev.pressure || pts[pts.length - 1][2] : 0.5;
         const last = pts[pts.length - 1];
         if (Math.abs(last[0] - lp.x) + Math.abs(last[1] - lp.y) < 0.15 / this.zoom) continue;
         pts.push([lp.x, lp.y, pressure] as Point);
+      }
+      if (Math.hypot(p.x - live.holdX, p.y - live.holdY) > 3) {
+        live.holdX = p.x;
+        live.holdY = p.y;
+        this.armHold();
       }
       this.requestOverlay();
       return;
@@ -933,8 +1158,17 @@ export class NoteEngine {
       return;
     }
     if (this.dragSel && this.dragSel.pointerId === e.pointerId) {
-      this.dragSel.dx = (p.x - this.dragSel.sx) / this.zoom;
-      this.dragSel.dy = (p.y - this.dragSel.sy) / this.zoom;
+      const d = this.dragSel;
+      if (d.mode === "move") {
+        d.t.dx = (p.x - d.sx) / this.zoom;
+        d.t.dy = (p.y - d.sy) / this.zoom;
+      } else {
+        // scale by distance from the top-left corner (feels natural for flat selections too)
+        const b = this.selection!.bbox;
+        const a = this.toScreen(d.page.id, { x: b.x, y: b.y, w: 0, h: 0 })!;
+        const d0 = Math.hypot(d.sx - a.x, d.sy - a.y) || 1;
+        d.t.s = Math.max(0.1, Math.min(8, Math.hypot(p.x - a.x, p.y - a.y) / d0));
+      }
       this.requestOverlay();
       return;
     }
@@ -965,35 +1199,56 @@ export class NoteEngine {
       this.interacting = true;
       this.requestRender();
       this.requestOverlay();
-      this.cb.onView(this.currentIndex(), this.zoom);
     }
   }
 
   private onUp(e: PointerEvent, cancelled: boolean) {
     const p = this.local(e);
     const wasTap =
-      !cancelled && this.tap && this.tap.pointerId === e.pointerId && performance.now() - this.tap.t < 350;
+      !cancelled && !!this.tap && this.tap.pointerId === e.pointerId && performance.now() - this.tap.t < 400;
     this.tap = null;
 
     if (this.live && this.live.pointerId === e.pointerId) {
       const { page, stroke } = this.live;
+      clearTimeout(this.live.holdTimer);
       this.live = null;
       const tapped = wasTap ? this.markAt(p.x, p.y) : null;
       if (tapped && stroke.points.length < 4) {
         this.cb.onMarkTap(tapped.page, tapped.mark);
       } else if (!cancelled && stroke.points.length) {
-        const cur = this.pages.find((x) => x.id === page.id)!;
-        this.push({ type: "add", pageId: page.id, strokes: [stroke] });
-        this.commitStrokes(cur, [...cur.strokes, stroke], stroke);
+        const cur = this.page(page.id)!;
+        this.change(page.id, { strokes: [...cur.strokes, stroke] }, { incremental: stroke });
+        this.cb.onStrokeDone?.(this.page(page.id)!, stroke);
       }
       this.touches.delete(e.pointerId);
       this.requestOverlay();
       return;
     }
+    if (this.tools.tool === "text" && wasTap && !this.selection) {
+      this.touches.delete(e.pointerId);
+      if (!this.touches.size) this.gesture = null;
+      const m = this.markAt(p.x, p.y);
+      if (m) return this.cb.onMarkTap(m.page, m.mark);
+      const hit = this.hitPage(p.x, p.y);
+      if (!hit) return;
+      const existing = (hit.page.items ?? []).find((i): i is TextItem => i.type === "text" && hitItem(i, hit.x, hit.y, 4));
+      if (existing) return this.cb.onEditText(hit.page, existing, false);
+      const size = this.tools.textSize;
+      const w = Math.min(320, Math.max(80, hit.page.width - hit.x - 24));
+      this.cb.onEditText(
+        hit.page,
+        { id: uid(), type: "text", x: hit.x, y: hit.y - size * 0.8, w, text: "", size, color: this.tools.penColor },
+        true,
+      );
+      return;
+    }
     if (this.erasing && this.erasing.pointerId === e.pointerId) {
       const er = this.erasing;
       this.erasing = null;
-      if (er.removed.length) this.push({ type: "remove", pageId: er.page.id, strokes: er.removed, indices: er.indices });
+      if (er.changed) {
+        const cur = this.page(er.page.id)!;
+        this.pushOp({ pageId: cur.id, before: er.before, after: snap(cur) });
+      }
       if (e.pointerType !== "mouse") this.cursor = null;
       this.touches.delete(e.pointerId);
       this.requestOverlay();
@@ -1002,13 +1257,22 @@ export class NoteEngine {
     if (this.lasso && this.lasso.pointerId === e.pointerId) {
       const { page, poly } = this.lasso;
       this.lasso = null;
-      const cur = this.pages.find((x) => x.id === page.id)!;
+      const cur = this.page(page.id)!;
       if (wasTap) {
         const m = this.markAt(p.x, p.y);
         if (m) this.cb.onMarkTap(m.page, m.mark);
-      }
-      if (poly.length > 4) {
+        else {
+          // tap on a text box or image selects it
+          const lp = this.toPage(cur, p.x, p.y);
+          const it = [...(cur.items ?? [])].reverse().find((i) => hitItem(i, lp.x, lp.y, 4));
+          if (it) this.setSelection(cur, new Set([it.id]));
+        }
+      } else if (poly.length > 4) {
         const ids = new Set(cur.strokes.filter((s) => strokeInLasso(s, poly)).map((s) => s.id));
+        for (const it of cur.items ?? []) {
+          const b = itemBBox(it);
+          if (pointInPolygon(b.x + b.w / 2, b.y + b.h / 2, poly)) ids.add(it.id);
+        }
         this.setSelection(cur, ids);
       }
       this.touches.delete(e.pointerId);
@@ -1018,21 +1282,23 @@ export class NoteEngine {
     if (this.dragSel && this.dragSel.pointerId === e.pointerId) {
       const d = this.dragSel;
       this.dragSel = null;
-      const cur = this.pages.find((x) => x.id === d.page.id)!;
+      const cur = this.page(d.page.id)!;
       const ids = this.selection?.ids ?? new Set<string>();
-      if (Math.abs(d.dx) + Math.abs(d.dy) > 0.5) {
-        const before = cur.strokes.filter((s) => ids.has(s.id));
-        const after = before.map((s) => translateStroke(s, d.dx, d.dy));
-        this.push({ type: "replace", pageId: cur.id, before, after });
-        const map = new Map(after.map((s) => [s.id, s]));
-        this.commitStrokes(
-          cur,
-          cur.strokes.map((s) => map.get(s.id) ?? s),
-        );
-        this.setSelection(this.pages.find((x) => x.id === cur.id)!, ids);
+      const moved = Math.abs(d.t.dx) + Math.abs(d.t.dy) > 0.5 || Math.abs(d.t.s - 1) > 0.01;
+      if (moved && !cancelled) {
+        this.change(cur.id, {
+          strokes: cur.strokes.map((s) => (ids.has(s.id) ? transformStroke(s, d.t) : s)),
+          items: (cur.items ?? []).map((i) => (ids.has(i.id) ? transformItem(i, d.t) : i)),
+        });
+        this.setSelection(this.page(cur.id)!, ids);
       } else {
         this.bump(cur.id);
         this.requestRender();
+        // a tap on a selected text box opens it for editing
+        if (wasTap) {
+          const t = this.selectedText();
+          if (t) this.cb.onEditText(cur, t, false);
+        }
       }
       this.touches.delete(e.pointerId);
       this.requestOverlay();
@@ -1056,7 +1322,6 @@ export class NoteEngine {
       } else {
         this.scheduleIdle();
       }
-      this.cb.onView(this.currentIndex(), this.zoom);
     }
   }
 
@@ -1073,7 +1338,7 @@ export class NoteEngine {
       vy *= decay;
       this.clampView();
       this.requestRender();
-      this.cb.onView(this.currentIndex(), this.zoom);
+      this.requestOverlay();
       if (Math.hypot(vx, vy) > 0.02) this.inertiaRaf = requestAnimationFrame(step);
       else this.scheduleIdle();
     };
@@ -1095,23 +1360,57 @@ export class NoteEngine {
     }
     this.requestOverlay();
     this.scheduleIdle();
-    this.cb.onView(this.currentIndex(), this.zoom);
   }
 
   private eraseAt(x: number, y: number) {
     const er = this.erasing!;
-    const page = this.pages.find((p) => p.id === er.page.id)!;
+    const page = this.page(er.page.id)!;
     const r = this.tools.eraserSize / this.zoom;
     const hits = page.strokes.filter((s) => hitStroke(s, x, y, r));
     if (!hits.length) return;
-    const ids = new Set(hits.map((s) => s.id));
-    er.removed.push(...hits);
-    // indices refer to the order at the start of the gesture (for undo)
-    er.indices = er.removed.map((s) => Math.max(0, er.order.indexOf(s.id)));
-    this.commitStrokes(
-      page,
-      page.strokes.filter((s) => !ids.has(s.id)),
-    );
-    er.page = this.pages.find((p) => p.id === page.id)!;
+    let strokes: Stroke[];
+    if (this.tools.eraserMode === "partial") {
+      const map = new Map<string, Stroke[]>();
+      for (const s of hits) map.set(s.id, splitStroke(s, x, y, r));
+      strokes = page.strokes.flatMap((s) => map.get(s.id) ?? [s]);
+    } else {
+      const ids = new Set(hits.map((s) => s.id));
+      strokes = page.strokes.filter((s) => !ids.has(s.id));
+    }
+    er.changed = true;
+    this.change(page.id, { strokes }, { record: false });
+    er.page = this.page(page.id)!;
   }
+}
+
+/** Partial eraser: cut the part of a stroke inside the eraser circle. */
+function splitStroke(s: Stroke, x: number, y: number, r: number): Stroke[] {
+  const rr = (r + s.size / 2) ** 2;
+  // make sure long straight segments get cut too
+  const dense: Point[] = [];
+  const step = Math.max(0.5, r / 3);
+  for (let i = 0; i < s.points.length; i++) {
+    const p = s.points[i];
+    if (i > 0) {
+      const q = s.points[i - 1];
+      const n = Math.floor(Math.hypot(p[0] - q[0], p[1] - q[1]) / step);
+      for (let k = 1; k < n; k++) {
+        const t = k / n;
+        dense.push([q[0] + (p[0] - q[0]) * t, q[1] + (p[1] - q[1]) * t, q[2] + (p[2] - q[2]) * t]);
+      }
+    }
+    dense.push(p);
+  }
+  const out: Stroke[] = [];
+  let cur: Point[] = [];
+  const flush = () => {
+    if (cur.length > 1) out.push({ ...s, id: uid(), points: cur });
+    cur = [];
+  };
+  for (const p of dense) {
+    if ((p[0] - x) ** 2 + (p[1] - y) ** 2 <= rr) flush();
+    else cur.push(p);
+  }
+  flush();
+  return out;
 }

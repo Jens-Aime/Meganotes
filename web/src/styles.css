@@ -1163,3 +1163,31 @@ button:disabled {
   padding: 8px 14px;
   font-size: 14px;
 }
+
+/* ------------------------------------------------------------ text editor */
+
+.text-editor {
+  position: absolute;
+  z-index: 4;
+  border: 1.5px dashed var(--accent);
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.55);
+  outline: none;
+  resize: none;
+  overflow: hidden;
+  margin: 0;
+  box-sizing: border-box;
+  -webkit-user-select: text;
+  user-select: text;
+}
+.size-dot.text-size span {
+  width: auto !important;
+  height: auto !important;
+  background: none !important;
+  font-weight: 600;
+  color: var(--text);
+  border-radius: 0;
+}
+.size-dot.text-size.active span {
+  color: var(--accent);
+}

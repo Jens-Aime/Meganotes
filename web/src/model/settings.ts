@@ -14,6 +14,7 @@ export interface Settings {
   hintLevel: HintLevel;
   fingerDraw: boolean;
   darkDesk: boolean;
+  shapeHold: boolean;
 }
 
 const KEY = "meganotes.settings.v1";
@@ -26,6 +27,7 @@ const defaults: Settings = {
   hintLevel: "hinweis",
   fingerDraw: false,
   darkDesk: false,
+  shapeHold: true,
 };
 
 function load(): Settings {

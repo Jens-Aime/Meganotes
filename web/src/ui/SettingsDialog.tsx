@@ -159,6 +159,13 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
           <input type="checkbox" checked={s.fingerDraw} onChange={(e) => updateSettings({ fingerDraw: e.target.checked })} />
         </label>
         <label className="toggle-row">
+          <span>
+            Zeichnen und halten
+            <small>Bleibt der Stift am Ende eines Strichs kurz stehen, wird daraus eine gerade Linie, ein Kreis oder ein Rechteck.</small>
+          </span>
+          <input type="checkbox" checked={s.shapeHold} onChange={(e) => updateSettings({ shapeHold: e.target.checked })} />
+        </label>
+        <label className="toggle-row">
           <span>Dunkler Hintergrund im Editor</span>
           <input type="checkbox" checked={s.darkDesk} onChange={(e) => updateSettings({ darkDesk: e.target.checked })} />
         </label>

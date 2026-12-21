@@ -1,0 +1,165 @@
+// Text boxes and images on a page: layout, drawing and hit testing.
+import type { ImageItem, PageItem, TextItem } from "../model/types";
+import { getFile } from "../model/db";
+import type { BBox } from "./geometry";
+
+export const TEXT_FONT = '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif';
+export const LINE_HEIGHT = 1.3;
+export const TEXT_PAD = 4;
+
+let measureCtx: CanvasRenderingContext2D | null = null;
+function mctx() {
+  if (!measureCtx) measureCtx = document.createElement("canvas").getContext("2d")!;
+  return measureCtx;
+}
+
+/** Wrap text into lines that fit the box width (measured in points). */
+export function wrapText(t: Pick<TextItem, "text" | "size" | "w">): string[] {
+  const ctx = mctx();
+  ctx.font = `${t.size}px ${TEXT_FONT}`;
+  const maxW = Math.max(10, t.w - TEXT_PAD * 2);
+  const out: string[] = [];
+  for (const para of t.text.split("\n")) {
+    const words = para.split(/(\s+)/);
+    let line = "";
+    for (const w of words) {
+      const next = line + w;
+      if (ctx.measureText(next).width <= maxW || !line.trim()) {
+        // a single very long word: hard-break it
+        if (ctx.measureText(next).width > maxW && !line.trim()) {
+          let chunk = "";
+          for (const ch of next) {
+            if (ctx.measureText(chunk + ch).width > maxW && chunk) {
+              out.push(chunk);
+              chunk = ch;
+            } else chunk += ch;
+          }
+          line = chunk;
+        } else line = next;
+      } else {
+        out.push(line.trimEnd());
+        line = w.trimStart();
+      }
+    }
+    out.push(line);
+  }
+  return out;
+}
+
+export function textHeight(t: TextItem) {
+  return wrapText(t).length * t.size * LINE_HEIGHT + TEXT_PAD * 2;
+}
+
+export function itemBBox(it: PageItem): BBox {
+  if (it.type === "image") return { x: it.x, y: it.y, w: it.w, h: it.h };
+  return { x: it.x, y: it.y, w: it.w, h: textHeight(it) };
+}
+
+export function hitItem(it: PageItem, x: number, y: number, slack = 0) {
+  const b = itemBBox(it);
+  return x >= b.x - slack && x <= b.x + b.w + slack && y >= b.y - slack && y <= b.y + b.h + slack;
+}
+
+// ------------------------------------------------------------------ images
+
+const images = new Map<string, HTMLImageElement | "loading" | "error">();
+const waiters = new Map<string, Set<() => void>>();
+
+/** Returns the decoded image if ready; otherwise starts loading and calls onReady later. */
+export function getImage(fileId: string, onReady?: () => void): HTMLImageElement | null {
+  const v = images.get(fileId);
+  if (v instanceof HTMLImageElement) return v;
+  if (onReady) {
+    if (!waiters.has(fileId)) waiters.set(fileId, new Set());
+    waiters.get(fileId)!.add(onReady);
+  }
+  if (!v) {
+    images.set(fileId, "loading");
+    (async () => {
+      try {
+        const f = await getFile(fileId);
+        if (!f) throw new Error("missing");
+        const img = new Image();
+        img.src = URL.createObjectURL(f.data);
+        await img.decode();
+        images.set(fileId, img);
+      } catch {
+        images.set(fileId, "error");
+      }
+      waiters.get(fileId)?.forEach((w) => w());
+      waiters.delete(fileId);
+    })();
+  }
+  return null;
+}
+
+export async function loadImage(fileId: string): Promise<HTMLImageElement | null> {
+  const hit = getImage(fileId);
+  if (hit) return hit;
+  return new Promise((res) => getImage(fileId, () => res(getImage(fileId))));
+}
+
+export function drawItems(
+  ctx: CanvasRenderingContext2D,
+  items: PageItem[] | undefined,
+  opts: { exclude?: Set<string>; onImage?: () => void } = {},
+) {
+  if (!items?.length) return;
+  // images at the bottom, typed text above them
+  for (const it of items) {
+    if (it.type === "image" && !opts.exclude?.has(it.id)) drawImageItem(ctx, it, opts.onImage);
+  }
+  for (const it of items) {
+    if (it.type === "text" && !opts.exclude?.has(it.id)) drawTextItem(ctx, it);
+  }
+}
+
+function drawImageItem(ctx: CanvasRenderingContext2D, it: ImageItem, onReady?: () => void) {
+  const img = getImage(it.fileId, onReady);
+  if (img) ctx.drawImage(img, it.x, it.y, it.w, it.h);
+  else {
+    ctx.save();
+    ctx.fillStyle = "rgba(0,0,0,0.06)";
+    ctx.fillRect(it.x, it.y, it.w, it.h);
+    ctx.restore();
+  }
+}
+
+export function drawTextItem(ctx: CanvasRenderingContext2D, it: TextItem) {
+  const lines = wrapText(it);
+  ctx.save();
+  ctx.fillStyle = it.color;
+  ctx.font = `${it.size}px ${TEXT_FONT}`;
+  ctx.textBaseline = "top";
+  lines.forEach((l, i) => ctx.fillText(l, it.x + TEXT_PAD, it.y + TEXT_PAD + i * it.size * LINE_HEIGHT + it.size * 0.1));
+  ctx.restore();
+}
+
+/** Prepare a picked image file: downscale big photos and store as JPEG/PNG. */
+export async function prepareImage(file: File): Promise<{ blob: Blob; width: number; height: number; type: string }> {
+  const url = URL.createObjectURL(file);
+  try {
+    const img = new Image();
+    img.src = url;
+    await img.decode();
+    const max = 2048;
+    const s = Math.min(1, max / Math.max(img.naturalWidth, img.naturalHeight));
+    const w = Math.max(1, Math.round(img.naturalWidth * s));
+    const h = Math.max(1, Math.round(img.naturalHeight * s));
+    const c = document.createElement("canvas");
+    c.width = w;
+    c.height = h;
+    const ctx = c.getContext("2d")!;
+    const png = file.type === "image/png";
+    if (!png) {
+      ctx.fillStyle = "#fff";
+      ctx.fillRect(0, 0, w, h);
+    }
+    ctx.drawImage(img, 0, 0, w, h);
+    const type = png ? "image/png" : "image/jpeg";
+    const blob = await new Promise<Blob>((res, rej) => c.toBlob((b) => (b ? res(b) : rej(new Error("toBlob"))), type, 0.9));
+    return { blob, width: w, height: h, type };
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}

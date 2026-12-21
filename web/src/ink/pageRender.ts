@@ -1,6 +1,7 @@
 import type { Page } from "../model/types";
 import { renderPdfPage } from "../pdf/pdf";
 import { drawStrokes, drawTemplate, isDark } from "./render";
+import { drawItems, loadImage } from "./items";
 import type { BBox } from "./geometry";
 
 /** Background (paper + template + PDF) for a page at `scale` px/pt. */
@@ -25,13 +26,14 @@ export async function renderBase(page: Page, scale: number): Promise<HTMLCanvasE
   return c;
 }
 
-/** Ink on top of an existing base. */
+/** Page content (items + ink) on top of an existing base. */
 export function renderInk(
   target: HTMLCanvasElement,
   base: HTMLCanvasElement | null,
   page: Page,
   scale: number,
   exclude?: Set<string>,
+  onImage?: () => void,
 ) {
   const ctx = target.getContext("2d")!;
   ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -42,12 +44,18 @@ export function renderInk(
     drawTemplate(ctx, page);
   }
   ctx.setTransform(scale, 0, 0, scale, 0, 0);
+  drawPageContent(ctx, page, exclude, onImage);
+}
+
+export function drawPageContent(ctx: CanvasRenderingContext2D, page: Page, exclude?: Set<string>, onImage?: () => void) {
+  drawItems(ctx, page.items, { exclude, onImage });
   const strokes = exclude?.size ? page.strokes.filter((s) => !exclude.has(s.id)) : page.strokes;
   drawStrokes(ctx, strokes, isDark(page.paper));
 }
 
 /** Full page image, e.g. for the tutor or thumbnails. */
 export async function renderPageImage(page: Page, maxSide: number, region?: BBox): Promise<HTMLCanvasElement> {
+  await Promise.all((page.items ?? []).filter((i) => i.type === "image").map((i) => loadImage(i.fileId)));
   const r = region ?? { x: 0, y: 0, w: page.width, h: page.height };
   const scale = Math.min(maxSide / Math.max(r.w, r.h), 4);
   const fullBase = await renderBase(page, scale);

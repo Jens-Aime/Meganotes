@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { Notebook, Page, Template, TutorMark } from "../model/types";
+import type { Notebook, Page, Template, TextItem, TutorMark } from "../model/types";
 import { deletePage, getNotebook, getPages, newPage, saveNotebook, savePage } from "../model/db";
 import { uid } from "../model/ids";
 import { getSettings, updateSettings, useSettings } from "../model/settings";
 import { NoteEngine, type Selection, type ToolState } from "./engine";
-import { Toolbar, PEN_COLORS, PEN_SIZES, HL_COLORS, HL_SIZES, ERASER_SIZES } from "./Toolbar";
+import { Toolbar, PEN_COLORS, PEN_SIZES, HL_COLORS, HL_SIZES, ERASER_SIZES, TEXT_SIZES } from "./Toolbar";
+import { TextEditor } from "./TextEditor";
+import { prepareImage } from "../ink/items";
+import { saveFile } from "../model/db";
 import { PageSidebar } from "./PageSidebar";
 import { TutorPanel, type TutorRequest } from "../tutor/TutorPanel";
 import { canvasToBase64 } from "../tutor/claude";
@@ -26,11 +29,14 @@ function loadTools(): ToolState {
     hlColor: HL_COLORS[0],
     hlSize: HL_SIZES[1],
     eraserSize: ERASER_SIZES[1],
+    eraserMode: "stroke",
+    textSize: TEXT_SIZES[1],
     fingerDraw: getSettings().fingerDraw,
+    shapeHold: getSettings().shapeHold,
   };
   try {
     const raw = localStorage.getItem(TOOLS_KEY);
-    if (raw) return { ...base, ...JSON.parse(raw), fingerDraw: getSettings().fingerDraw };
+    if (raw) return { ...base, ...JSON.parse(raw), fingerDraw: getSettings().fingerDraw, shapeHold: getSettings().shapeHold };
   } catch {
     /* ignore */
   }
@@ -66,6 +72,8 @@ export function Editor({
   const [tutorReq, setTutorReq] = useState<TutorRequest | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [editingTitle, setEditingTitle] = useState(false);
+  const [editingText, setEditingText] = useState<{ pageId: string; item: TextItem; isNew: boolean } | null>(null);
+  const imageRef = useRef<HTMLInputElement>(null);
   const saveTimers = useRef(new Map<string, number>());
   const pendingPages = useRef(new Map<string, Page>());
   const thumbTimer = useRef(0);
@@ -143,6 +151,11 @@ export function Editor({
         setShowTutor(true);
         setFocusMark(mark.id);
       },
+      onEditText: (page, item, isNew) => {
+        engine.clearSelection();
+        engine.setEditing(item.id);
+        setEditingText({ pageId: page.id, item, isNew });
+      },
       onPenDetected: () => {
         if (getSettings().fingerDraw && !localStorage.getItem("meganotes.penSeen")) {
           localStorage.setItem("meganotes.penSeen", "1");
@@ -152,6 +165,7 @@ export function Editor({
       },
     });
     engineRef.current = engine;
+    (window as unknown as { __engine?: NoteEngine }).__engine = engine; // for debugging/tests
     engine.setDarkDesk(getSettings().darkDesk);
     (async () => {
       const n = await getNotebook(notebookId);
@@ -182,7 +196,7 @@ export function Editor({
   useEffect(() => {
     if (engineRef.current) engineRef.current.tools = tools;
     try {
-      const { fingerDraw: _f, ...rest } = tools;
+      const { fingerDraw: _f, shapeHold: _s, ...rest } = tools;
       localStorage.setItem(TOOLS_KEY, JSON.stringify(rest));
     } catch {
       /* ignore */
@@ -192,9 +206,13 @@ export function Editor({
   }, [tools]);
 
   useEffect(() => {
-    setTools((t) => (t.fingerDraw === settings.fingerDraw ? t : { ...t, fingerDraw: settings.fingerDraw }));
+    setTools((t) =>
+      t.fingerDraw === settings.fingerDraw && t.shapeHold === settings.shapeHold
+        ? t
+        : { ...t, fingerDraw: settings.fingerDraw, shapeHold: settings.shapeHold },
+    );
     engineRef.current?.setDarkDesk(settings.darkDesk);
-  }, [settings.fingerDraw, settings.darkDesk]);
+  }, [settings.fingerDraw, settings.darkDesk, settings.shapeHold]);
 
   // remember the last page
   useEffect(() => {
@@ -303,6 +321,34 @@ export function Editor({
     }
   };
 
+  const insertImage = async (file: File | undefined) => {
+    const e = engineRef.current;
+    if (!file || !e) return;
+    try {
+      const img = await prepareImage(file);
+      const fileId = uid();
+      await saveFile({ id: fileId, name: file.name, type: img.type, data: img.blob });
+      const page = e.pages[e.currentIndex()];
+      const vis = e.visibleRegion(page);
+      const w = Math.min(page.width * 0.5, vis.w * 0.7, img.width);
+      const h = (w * img.height) / img.width;
+      const item = {
+        id: uid(),
+        type: "image" as const,
+        fileId,
+        w,
+        h,
+        x: Math.max(0, vis.x + (vis.w - w) / 2),
+        y: Math.max(0, vis.y + Math.min(60, (vis.h - h) / 2)),
+      };
+      e.addContent(page.id, { items: [item] });
+      setTools((t) => ({ ...t, tool: "lasso" }));
+      setTimeout(() => e.selectIds(page.id, new Set([item.id])), 0);
+    } catch (err) {
+      alert("Das Bild konnte nicht eingefügt werden: " + (err instanceof Error ? err.message : err));
+    }
+  };
+
   // ---------------------------------------------------------------- tutor
 
   const getContext = async (scope: "page" | "selection") => {
@@ -323,11 +369,16 @@ export function Editor({
     const canvas = await renderPageImage(page, region ? 1200 : 1568, region);
     const img = await canvasToBase64(canvas);
     const pdfText = page.pdf ? await pdfPageText(page.pdf.fileId, page.pdf.pageIndex) : undefined;
+    const typed = (page.items ?? [])
+      .filter((i): i is TextItem => i.type === "text" && !!i.text.trim())
+      .map((i) => i.text.trim())
+      .join("\n");
     const label = region
       ? `Ausschnitt (mit dem Lasso markiert) von Seite ${index + 1} im Notizbuch „${nbRef.current?.title ?? ""}“`
       : `Seite ${index + 1} von ${e.pages.length} im Notizbuch „${nbRef.current?.title ?? ""}“`;
     const preview = canvas.toDataURL("image/jpeg", 0.7);
-    return { ctx: { ...img, pdfText, label }, page, preview };
+    const extra = typed ? `${pdfText ? pdfText + "\n" : ""}Getippter Text auf der Seite: ${typed}` : pdfText;
+    return { ctx: { ...img, pdfText: extra, label }, page, preview };
   };
 
   const setMarks = (page: Page, marks: TutorMark[]) => {
@@ -448,7 +499,21 @@ export function Editor({
         </div>
       </header>
 
-      <Toolbar tools={tools} onChange={(p) => setTools((t) => ({ ...t, ...p }))} />
+      <Toolbar
+        tools={tools}
+        onChange={(p) => setTools((t) => ({ ...t, ...p }))}
+        onInsertImage={() => imageRef.current?.click()}
+      />
+      <input
+        ref={imageRef}
+        type="file"
+        accept="image/*"
+        hidden
+        onChange={(e) => {
+          void insertImage(e.target.files?.[0]);
+          e.target.value = "";
+        }}
+      />
 
       <div className="workspace">
         {showPages && (
@@ -472,6 +537,20 @@ export function Editor({
                 top: Math.max(8, selRect.y - 52),
               }}
             >
+              {engineRef.current?.selectedText() && (
+                <button
+                  onClick={() => {
+                    const e = engineRef.current!;
+                    const t = e.selectedText()!;
+                    const pg = e.selectionPage()!;
+                    e.clearSelection();
+                    e.setEditing(t.id);
+                    setEditingText({ pageId: pg.id, item: t, isNew: false });
+                  }}
+                >
+                  Bearbeiten
+                </button>
+              )}
               <button onClick={() => engineRef.current?.deleteSelection()}>Löschen</button>
               <button onClick={() => engineRef.current?.duplicateSelection()}>Duplizieren</button>
               <span className="sel-colors">
@@ -489,6 +568,23 @@ export function Editor({
                 <Icon.tutor /> Tutor fragen
               </button>
             </div>
+          )}
+          {editingText && engineRef.current && (
+            <TextEditor
+              key={editingText.item.id}
+              engine={engineRef.current}
+              pageId={editingText.pageId}
+              item={editingText.item}
+              onDone={(text) => {
+                const e = engineRef.current;
+                const ed = editingText;
+                setEditingText((cur) => (cur?.item.id === ed.item.id ? null : cur));
+                if (!e) return;
+                e.endEditing(ed.item.id);
+                if (text.trim()) e.upsertItem(ed.pageId, { ...ed.item, text: text.replace(/\s+$/, "") });
+                else if (!ed.isNew) e.removeItem(ed.pageId, ed.item.id);
+              }}
+            />
           )}
           <div className="page-pill">
             <span>

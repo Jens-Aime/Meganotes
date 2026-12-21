@@ -34,6 +34,35 @@ export interface TutorMark {
   h: number;
 }
 
+export interface TextItem {
+  id: string;
+  type: "text";
+  x: number;
+  y: number;
+  w: number;
+  text: string;
+  size: number; // font size in points
+  color: string;
+}
+
+export interface ImageItem {
+  id: string;
+  type: "image";
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  fileId: string;
+}
+
+export type PageItem = TextItem | ImageItem;
+
+export interface Folder {
+  id: string;
+  name: string;
+  createdAt: number;
+}
+
 export interface Page {
   id: string;
   notebookId: string;
@@ -43,6 +72,7 @@ export interface Page {
   paper: string; // paper color
   pdf?: PdfBackground;
   strokes: Stroke[];
+  items?: PageItem[];
   marks?: TutorMark[];
   updatedAt: number;
 }

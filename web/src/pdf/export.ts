@@ -1,7 +1,8 @@
-import { PDFDocument, rgb, BlendMode, type PDFPage } from "pdf-lib";
+import { PDFDocument, rgb, BlendMode, StandardFonts, type PDFFont, type PDFPage } from "pdf-lib";
 import { getFile } from "../model/db";
 import type { Notebook, Page } from "../model/types";
 import { HIGHLIGHT_ALPHA, isDark, strokeSvg, templateShapes } from "../ink/render";
+import { LINE_HEIGHT, TEXT_PAD, wrapText } from "../ink/items";
 
 function parseColor(c: string): { color: ReturnType<typeof rgb>; alpha: number } {
   let m = /^#([0-9a-f]{6})$/i.exec(c);
@@ -15,6 +16,42 @@ function parseColor(c: string): { color: ReturnType<typeof rgb>; alpha: number }
     return { color: rgb(r / 255, g / 255, b / 255), alpha: Number.isFinite(a) ? a : 1 };
   }
   return { color: rgb(0, 0, 0), alpha: 1 };
+}
+
+/** Helvetica only knows Latin-1-ish characters; replace the rest. */
+function safe(font: PDFFont, text: string) {
+  let out = "";
+  for (const ch of text) {
+    const c = ch === "−" ? "-" : ch === "–" || ch === "—" ? "-" : ch === "„" || ch === "“" ? '"' : ch === "’" ? "'" : ch;
+    try {
+      font.encodeText(c);
+      out += c;
+    } catch {
+      out += "?";
+    }
+  }
+  return out;
+}
+
+async function drawItemsPdf(doc: PDFDocument, out: PDFPage, page: Page, font: PDFFont) {
+  const h = out.getHeight();
+  const ordered = [...(page.items ?? [])].sort((a, b) => (a.type === "image" ? 0 : 1) - (b.type === "image" ? 0 : 1));
+  for (const it of ordered) {
+    if (it.type === "image") {
+      const f = await getFile(it.fileId);
+      if (!f) continue;
+      const bytes = new Uint8Array(await f.data.arrayBuffer());
+      const img = f.type === "image/png" ? await doc.embedPng(bytes) : await doc.embedJpg(bytes);
+      out.drawImage(img, { x: it.x, y: h - it.y - it.h, width: it.w, height: it.h });
+    } else {
+      const { color, alpha } = parseColor(it.color);
+      wrapText(it).forEach((line, i) => {
+        if (!line) return;
+        const baseline = it.y + TEXT_PAD + i * it.size * LINE_HEIGHT + it.size * 0.1 + it.size * 0.82;
+        out.drawText(safe(font, line), { x: it.x + TEXT_PAD, y: h - baseline, size: it.size, font, color, opacity: alpha });
+      });
+    }
+  }
 }
 
 function drawInk(out: PDFPage, page: Page) {
@@ -36,6 +73,7 @@ export async function exportPdf(nb: Notebook, pages: Page[]): Promise<Uint8Array
   out.setTitle(nb.title);
   out.setCreator("Meganotes");
   const sources = new Map<string, PDFDocument>();
+  const font = await out.embedFont(StandardFonts.Helvetica);
 
   for (const page of pages) {
     let target: PDFPage;
@@ -69,6 +107,7 @@ export async function exportPdf(nb: Notebook, pages: Page[]): Promise<Uint8Array
         target.drawCircle({ x: d.x, y: page.height - d.y, size: d.r, color: c.color, opacity: c.alpha });
       }
     }
+    await drawItemsPdf(out, target, page, font);
     drawInk(target, page);
   }
   return out.save();
