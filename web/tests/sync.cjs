@@ -276,13 +276,22 @@ const tests = {
         return f ? f.data.type + [...new Uint8Array(await crypto.subtle.digest("SHA-256", await f.data.arrayBuffer()))].join() : null;
       });
     // the connection breaks after the first piece
-    let puts = 0;
-    await a.route("**/api/sync/**", (r) => (r.request().method() === "PUT" && ++puts === 2 ? r.abort() : r.continue()));
+    let sent = 0;
+    let broken = true;
+    await a.route("**/api/sync/**", (r) => {
+      if (r.request().method() !== "PUT") return r.continue();
+      if (broken && sent === 1) return r.abort();
+      sent++;
+      return r.continue();
+    });
     await make(a);
     eq(await sync(a), "offline", "Abbruch");
     ok((await dump(a)).waiting > 0, "nach dem Abbruch vergessen");
+    eq(sent, 1, "Pakete vor dem Abbruch");
+    broken = false;
     await settle(a, c);
-    ok(puts <= 9, "schon übertragene Stücke noch einmal geschickt: " + puts);
+    // three pieces, the file itself, the page and the notebook, each only once
+    eq(sent, 6, "Pakete insgesamt");
     eq(await digest(c), await digest(a), "Datei verändert");
     // c copies the page into another notebook while a deletes the original for good
     await c.evaluate(async () => {
