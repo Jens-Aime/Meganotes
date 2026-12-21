@@ -390,7 +390,7 @@ const tests = {
     await inEditor(p);
     await p.click("[aria-label=Lasso]");
     await p.click("text=Einsetzen");
-    await p.waitForFunction(() => window.__engine.pages[0].items?.length === 1 && window.__engine.pages[0].strokes.length === 1);
+    await p.waitForFunction(() => window.__engine?.pages[0]?.items?.length === 1 && window.__engine.pages[0].strokes.length === 1);
     ok((await files()).length === 2, "Bild nicht eigenständig kopiert");
     await p.waitForTimeout(900);
     await library(p);
@@ -517,6 +517,216 @@ const tests = {
     signedIn = false;
     await p.click(".tutor-actions >> text=Hinweis");
     await p.waitForSelector("[aria-label=Zugangscode]");
+  },
+
+  async "Auswahl drehen: Striche, Bild und Text, auch im PDF"(p, b) {
+    await newNotebook(p);
+    await drag(p, line(300, 200, 500, 200));
+    // a text and an image next to it, then rotate everything by a quarter turn
+    const before = await p.evaluate(async () => {
+      const e = window.__engine,
+        g = e.pages[0];
+      e.addContent(g.id, { items: [{ id: "t1", type: "text", x: 150, y: 150, w: 120, text: "Drehtest", size: 20, color: "#1f5fbf" }, { id: "b1", type: "tape", x: 150, y: 220, w: 100, h: 20, color: "#f2a65a" }] });
+      e.tools = { ...e.tools, tool: "lasso" };
+      e.selectIds(g.id, new Set([e.pages[0].strokes[0].id, "t1", "b1"]));
+      const s = e.selectionScreenRect();
+      return { s, z: e.zoom };
+    });
+    const { s } = before;
+    const cx = s.x + s.w / 2,
+      cy = s.y + s.h / 2;
+    const a0 = Math.atan2(s.y + s.h - cy, s.x - cx),
+      R = Math.hypot(s.w, s.h) / 2;
+    await drag(p, Array.from({ length: 13 }, (_, i) => [cx + R * Math.cos(a0 + (i / 12) * 1.55), cy + R * Math.sin(a0 + (i / 12) * 1.55)]));
+    const c = await page0(p);
+    const st = c.s[0].points;
+    ok(Math.abs(st[0][0] - st.at(-1)[0]) < 1.5 && Math.abs(st.at(-1)[1] - st[0][1]) > 80, "Strich nicht um 90° gedreht: " + JSON.stringify([st[0], st.at(-1)]));
+    ok(c.i.every((i) => Math.abs(i.rot - Math.PI / 2) < 0.01), "Drehung rastet nicht bei 90° ein: " + c.i.map((i) => i.rot));
+    // the exported PDF must look like the page
+    await exportAll(p, "gedreht-inhalt.pdf");
+    const blueBox = `(x, w, h) => {
+        const d = x.getImageData(0, 0, w, h).data;
+        const b = [1e9, 1e9, 0, 0];
+        for (let i = 0; i < d.length; i += 4)
+          if (d[i + 2] > d[i] + 60 && d[i + 2] > 120) {
+            const px = (i / 4) % w,
+              py = Math.floor(i / 4 / w);
+            b[0] = Math.min(b[0], px / w); b[1] = Math.min(b[1], py / h); b[2] = Math.max(b[2], px / w); b[3] = Math.max(b[3], py / h);
+          }
+        return b;
+      }`;
+    const blue = await p.evaluate(async (src) => {
+      const box = (0, eval)(src);
+      const e = window.__engine;
+      await new Promise((r) => setTimeout(r, 400));
+      const ink = [...e.cache.values()][0].ink;
+      return box(ink.getContext("2d"), ink.width, ink.height);
+    }, blueBox);
+    const pdf = await onPdf(b, "gedreht-inhalt.pdf", async (src) => {
+      const c = await window.draw(1, 3);
+      return (0, eval)(src)(c.getContext("2d"), c.width, c.height);
+    }, blueBox);
+    ok(blue[3] - blue[1] > blue[2] - blue[0], "Text steht nicht senkrecht");
+    ok(blue.every((v, i) => Math.abs(v - pdf[i]) < 0.012), `Text im PDF woanders: ${blue.map((v) => v.toFixed(3))} / ${pdf.map((v) => v.toFixed(3))}`);
+  },
+
+  async "Durchkritzeln und halten löscht nur das Darunterliegende"(p) {
+    await newNotebook(p);
+    await p.waitForTimeout(200);
+    await drag(p, line(300, 300, 360, 300));
+    await drag(p, line(100, 340, 800, 260, 60)); // long line passing through
+    const zig = Array.from({ length: 9 }, (_, i) => (i % 2 ? [370, 292 + i * 2] : [290, 292 + i * 2])).flatMap((q, i, a) => (i ? line(...a[i - 1], ...q, 10).slice(1) : [q]));
+    await input(p, "pen", [["down", 3, ...zig[0]], ...zig.slice(1).map((q) => ["move", 3, ...q])]);
+    await p.waitForTimeout(750);
+    await input(p, "pen", [["up", 3, ...zig.at(-1)]]);
+    let c = await page0(p);
+    ok(c.s.length === 1 && c.s[0].points[0][0] < 100, "falsch gelöscht: " + c.s.length);
+    // without holding it is ordinary ink (hatching)
+    await drag(p, zig);
+    c = await page0(p);
+    ok(c.s.length === 2, "Schraffur ohne Halten ging verloren");
+    await p.click("[aria-label=Rückgängig]");
+    await p.click("[aria-label=Rückgängig]");
+    ok((await page0(p)).s.length === 2, "Rückgängig holt Gelöschtes nicht zurück");
+  },
+
+  async "Elemente einsetzen, eigene speichern, Lesemodus schreibt nicht"(p) {
+    p.on("dialog", (d) => d.accept("Mein Pfeil"));
+    await newNotebook(p);
+    const insert = async (name) => {
+      await p.click("[aria-label=Einfügen]");
+      await p.click(".menu >> text=Elemente");
+      await p.click(`.el-item >> text="${name}"`);
+      await p.waitForSelector(".sel-menu");
+    };
+    await insert("Achsenkreuz");
+    const n = (await page0(p)).s.length;
+    ok(n > 10, "Achsenkreuz fehlt");
+    await p.click("[aria-label='Mehr für die Auswahl']");
+    await p.click(".menu >> text=Als Element speichern");
+    await p.waitForSelector(".sel-menu", { state: "detached" });
+    await insert("Mein Pfeil");
+    ok((await page0(p)).s.length === 2 * n, "eigenes Element fehlt");
+    await insert("Haftnotiz gelb");
+    await p.waitForFunction(() => window.__engine.pages[0].items?.length === 1);
+    await p.click("[aria-label=Lesemodus]");
+    await drag(p, line(300, 500, 500, 420));
+    await drag(p, line(300, 500, 500, 420), "touch");
+    ok((await page0(p)).s.length === 2 * n, "im Lesemodus wurde geschrieben");
+    await p.click("[aria-label=Lesemodus]");
+    await p.click("[aria-label=Stift]");
+    await p.locator(".size-dot.active").click();
+    await p.click("text=Gestrichelt");
+    await p.keyboard.press("Escape");
+    await drag(p, line(200, 600, 700, 600, 50));
+    const gaps = await p.evaluate(async () => {
+      await new Promise((r) => setTimeout(r, 300));
+      const c = document.querySelector(".canvas-host canvas");
+      const k = c.width / c.getBoundingClientRect().width;
+      const d = c.getContext("2d").getImageData(210 * k, 600 * k, 480 * k, 1).data;
+      let changes = 0;
+      for (let i = 4; i < d.length; i += 4) if (d[i] < 128 !== d[i - 4] < 128) changes++;
+      return changes;
+    });
+    ok(gaps > 20, "Linie nicht gestrichelt: " + gaps);
+  },
+
+  async "Seitenübersicht: verschieben, kopieren, löschen, als Bilder teilen"(p) {
+    await newNotebook(p, "Zweitheft");
+    await library(p);
+    await p.click(".nb-new");
+    await p.click(".menu >> text=Notizbuch");
+    await p.fill("input[placeholder=Titel]", "Erstheft");
+    await p.click("text=Erstellen");
+    await p.waitForFunction(() => window.__engine?.pages.length === 1 && document.querySelector(".title-btn")?.textContent === "Erstheft");
+    ok((await p.locator(".tab").count()) === 2, "Tabs fehlen");
+    await p.click("[aria-label=Mehr]");
+    await pick(p, () => p.click(".menu >> text=PDF-Seiten einfügen"), "gedreht.pdf");
+    await p.waitForFunction(() => window.__engine.pages.length === 6);
+    const ids = () => p.evaluate(() => window.__engine.pages.map((x) => x.id));
+    const a = await ids();
+    await p.click("[aria-label='Alle Seiten im Überblick']");
+    const g = (i) => p.click(`.grid-page[aria-label='Seite ${i}']`);
+    await p.click(".grid-head >> text=Auswählen");
+    await g(2);
+    await g(4);
+    await p.click(".grid-bar >> text=Verschieben");
+    await g(1);
+    let b = await ids();
+    ok(b.join() === [a[1], a[3], a[0], a[2], a[4], a[5]].join(), "falsche Reihenfolge");
+    await g(1);
+    await g(3);
+    await p.click(".grid-bar >> text=In anderes Heft");
+    await p.click(".menu >> text=Zweitheft");
+    await p.waitForSelector("text=2 Seiten ans Ende");
+    await g(1);
+    await g(3);
+    await p.click(".grid-bar >> text=Löschen");
+    await p.waitForFunction(() => window.__engine.pages.length === 4);
+    await p.click(".toast.action >> text=Rückgängig");
+    await p.waitForFunction((x) => window.__engine.pages.map((q) => q.id).join() === x, b.join());
+    await g(1);
+    await g(2);
+    await p.click(".grid-bar >> text=Teilen");
+    const names = [];
+    p.on("download", (d) => names.push(d.suggestedFilename()));
+    await p.click(".menu >> text=Als Bilder");
+    for (let i = 0; i < 40 && names.length < 2; i++) await p.waitForTimeout(100);
+    ok(names.join() === "Erstheft - Seite 1.png,Erstheft - Seite 2.png", "Bilder: " + names);
+    // the copied PDF page must survive deleting the notebook it came from
+    await p.click(".grid-head >> text=Schließen");
+    await p.click(".tab >> text=Zweitheft");
+    await p.waitForFunction(() => window.__engine?.pages.length === 3);
+    ok((await p.evaluate(() => window.__engine.pages[1].pdf?.fileId)) !== undefined, "PDF-Seite nicht kopiert");
+    await library(p);
+    p.on("dialog", (d) => d.accept());
+    await p.locator(".nb-card", { hasText: "Erstheft" }).first().locator("[aria-label=Optionen]").click();
+    await p.click(".menu >> text=In den Papierkorb");
+    await p.click("text=Papierkorb (1)");
+    await p.click("[aria-label=Optionen]");
+    await p.click(".menu >> text=Endgültig löschen");
+    await p.waitForSelector("text=Der Papierkorb ist leer.");
+    ok(await p.evaluate(() => new Promise((r) => (indexedDB.open("meganotes").onsuccess = (e) => (e.target.result.transaction("files").objectStore("files").count().onsuccess = (x) => r(x.target.result === 1))))), "geteilte PDF-Datei wurde gelöscht");
+  },
+
+  async "PDF: Gliederung und Links, nur sichere Adressen"(p) {
+    const { PDFDocument, PDFName, PDFString, PDFNumber } = require("pdf-lib");
+    const d = await PDFDocument.create();
+    const pg = Array.from({ length: 4 }, () => d.addPage([400, 600]));
+    const link = (y, extra) => d.context.register(d.context.obj({ Type: "Annot", Subtype: "Link", Rect: [50, y, 200, y + 30], Border: [0, 0, 0], ...extra }));
+    const uri = (u) => ({ A: { S: "URI", URI: PDFString.of(u) } });
+    pg[0].node.set(PDFName.of("Annots"), d.context.obj([link(500, { Dest: [pg[2].ref, PDFName.of("Fit")] }), link(400, uri("https://example.com/skript")), link(300, uri("javascript:alert(1)"))]));
+    const root = d.context.nextRef(),
+      item = d.context.nextRef();
+    d.context.assign(item, d.context.obj({ Title: PDFString.of("Kapitel Ableitungen"), Parent: root, Dest: [pg[3].ref, PDFName.of("Fit")] }));
+    d.context.assign(root, d.context.obj({ Type: "Outlines", First: item, Last: item, Count: PDFNumber.of(1) }));
+    d.catalog.set(PDFName.of("Outlines"), root);
+    fs.writeFileSync(file("links.pdf"), await d.save());
+    await pick(p, () => p.click("text=PDF importieren"), "links.pdf");
+    await inEditor(p);
+    await p.waitForTimeout(300);
+    const tapAt = async (y) => {
+      const [x, sy] = await p.evaluate((y) => {
+        const e = window.__engine;
+        const r = e.toScreen(e.pages[0].id, { x: 120, y, w: 0, h: 0 });
+        const h = document.querySelector(".canvas-host").getBoundingClientRect();
+        return [h.x + r.x, h.y + r.y];
+      }, y);
+      await p.mouse.click(x, sy);
+      await p.waitForTimeout(400);
+    };
+    await p.click("[aria-label=Lesemodus]");
+    await tapAt(285); // javascript: link
+    ok((await p.locator(".menu").count()) === 0, "unsicherer Link angeboten");
+    await tapAt(185);
+    ok(await p.locator(".menu >> text=Öffnen: example.com/skript").isVisible(), "Weblink fehlt");
+    await p.keyboard.press("Escape");
+    await tapAt(85);
+    ok((await p.evaluate(() => window.__engine.currentIndex())) === 2, "interner Link springt falsch");
+    await p.click("[aria-label=Gliederung]");
+    await p.click("text=Kapitel Ableitungen");
+    await p.waitForTimeout(200);
+    ok((await p.evaluate(() => window.__engine.currentIndex())) === 3, "Gliederung springt falsch");
   },
 
   async "Voller Speicher wird gemeldet und nichts geht verloren"(p) {

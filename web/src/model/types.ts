@@ -21,6 +21,10 @@ export interface Stroke {
   res?: number;
   /** clean geometric shape: keep it exactly as it is */
   shape?: boolean;
+  /** broken line */
+  dash?: "dash" | "dot";
+  /** when it was written (ms), to follow along with an audio recording */
+  t?: number;
 }
 
 export interface PdfBackground {
@@ -48,6 +52,8 @@ export interface TextItem {
   text: string;
   size: number; // font size in points
   color: string;
+  /** clockwise rotation around the centre, in radians */
+  rot?: number;
 }
 
 export interface ImageItem {
@@ -58,6 +64,7 @@ export interface ImageItem {
   w: number;
   h: number;
   fileId: string;
+  rot?: number;
 }
 
 /** Covering tape for learning: tap to look underneath. */
@@ -70,6 +77,7 @@ export interface TapeItem {
   h: number;
   color: string;
   open?: boolean;
+  rot?: number;
 }
 
 export type PageItem = TextItem | ImageItem | TapeItem;
@@ -139,3 +147,38 @@ export const COVER_COLORS = [
 ];
 
 export const PAPER_COLORS = ["#ffffff", "#fbf7ec", "#f2f2f2", "#23262b"];
+
+export interface SavedElement {
+  id: string;
+  name: string;
+  createdAt: number;
+  strokes: Stroke[];
+  items: PageItem[];
+  bbox: { x: number; y: number; w: number; h: number };
+}
+
+export interface Recording {
+  id: string;
+  notebookId: string;
+  name: string;
+  /** ms since 1970, matches Stroke.t */
+  startedAt: number;
+  duration: number; // ms, 0 while still recording
+  type: string;
+  data?: Blob;
+}
+
+export interface Card {
+  id: string;
+  notebookId: string;
+  front: string;
+  back: string;
+  /** picture of the page on the front (JPEG) */
+  image?: Blob;
+  createdAt: number;
+  due: number;
+  /** days until the next repetition */
+  interval: number;
+  ease: number;
+  reps: number;
+}

@@ -233,7 +233,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
         <label className="toggle-row">
           <span>
             Zeichnen und halten
-            <small>Bleibt der Stift am Ende eines Strichs kurz stehen, wird daraus eine gerade Linie, ein Kreis oder ein Rechteck.</small>
+            <small>Bleibt der Stift am Ende eines Strichs kurz stehen, wird daraus eine gerade Linie, ein Kreis oder ein Rechteck. Etwas durchkritzeln und kurz halten löscht es.</small>
           </span>
           <input type="checkbox" checked={s.shapeHold} onChange={(e) => updateSettings({ shapeHold: e.target.checked })} />
         </label>

@@ -17,10 +17,11 @@ import {
   type PDFPage,
 } from "pdf-lib";
 import { getFile } from "../model/db";
-import type { Notebook, Page } from "../model/types";
+import type { Notebook, Page, PageItem } from "../model/types";
 import { HIGHLIGHT_ALPHA, isDark, strokeSvg } from "../ink/render";
 import { templateShapes } from "../ink/templates";
-import { LINE_HEIGHT, TEXT_PAD, drawTextItem, itemBBox, wrapText } from "../ink/items";
+import { LINE_HEIGHT, TEXT_PAD, drawTextItem, itemBox, wrapText } from "../ink/items";
+import { renderPageImage } from "../ink/pageRender";
 import { pdfPageTransform, renderPdfPage } from "./pdf";
 
 function parseColor(c: string): { color: ReturnType<typeof rgb>; alpha: number } {
@@ -59,14 +60,31 @@ async function canvasBytes(c: HTMLCanvasElement, type: "image/png" | "image/jpeg
   return new Uint8Array(await blob.arrayBuffer());
 }
 
+/** Following operators draw an item turned around its centre; undo with popGraphicsState. */
+function turn(out: PDFPage, it: PageItem, h: number) {
+  const b = itemBox(it);
+  const cx = b.x + b.w / 2,
+    cy = h - b.y - b.h / 2,
+    c = Math.cos(-(it.rot ?? 0)),
+    s = Math.sin(-(it.rot ?? 0));
+  out.pushOperators(pushGraphicsState(), concatTransformationMatrix(c, s, -s, c, cx - c * cx + s * cy, cy - s * cx - c * cy));
+}
+
 async function drawItemsPdf(doc: PDFDocument, out: PDFPage, page: Page, font: PDFFont) {
   const h = page.height;
   const ordered = [...(page.items ?? [])].sort((a, b) => (a.type === "image" ? 0 : 1) - (b.type === "image" ? 0 : 1));
   for (const it of ordered) {
     if (it.type === "tape") continue; // on top of the ink, see drawTapes
+    turn(out, it, h);
+    await drawItemPdf(doc, out, it, h, font);
+    out.pushOperators(popGraphicsState());
+  }
+}
+
+async function drawItemPdf(doc: PDFDocument, out: PDFPage, it: Exclude<PageItem, { type: "tape" }>, h: number, font: PDFFont) {
     if (it.type === "image") {
       const f = await getFile(it.fileId);
-      if (!f) continue;
+      if (!f) return;
       const bytes = new Uint8Array(await f.data.arrayBuffer());
       const img = f.type === "image/png" ? await doc.embedPng(bytes) : await doc.embedJpg(bytes);
       out.drawImage(img, { x: it.x, y: h - it.y - it.h, width: it.w, height: it.h });
@@ -74,7 +92,7 @@ async function drawItemsPdf(doc: PDFDocument, out: PDFPage, page: Page, font: PD
       const lines = wrapText(it).map(plain);
       if (!encodable(font, lines.join(""))) {
         // draw the whole box as a sharp image so formulas don't turn into "?"
-        const b = itemBBox(it);
+        const b = itemBox(it);
         const c = document.createElement("canvas");
         c.width = Math.ceil(b.w * 4);
         c.height = Math.ceil(b.h * 4);
@@ -83,7 +101,7 @@ async function drawItemsPdf(doc: PDFDocument, out: PDFPage, page: Page, font: PD
         drawTextItem(ctx, it);
         const img = await doc.embedPng(await canvasBytes(c, "image/png"));
         out.drawImage(img, { x: b.x, y: h - b.y - b.h, width: b.w, height: b.h });
-        continue;
+        return;
       }
       const { color, alpha } = parseColor(it.color);
       lines.forEach((line, i) => {
@@ -92,7 +110,6 @@ async function drawItemsPdf(doc: PDFDocument, out: PDFPage, page: Page, font: PD
         out.drawText(line, { x: it.x + TEXT_PAD, y: h - baseline, size: it.size, font, color, opacity: alpha });
       });
     }
-  }
 }
 
 function drawInk(out: PDFPage, page: Page) {
@@ -183,7 +200,9 @@ export async function exportPdf(nb: Notebook, pages: Page[]): Promise<Uint8Array
     drawInk(target, page);
     for (const it of page.items ?? []) {
       if (it.type !== "tape" || it.open) continue;
+      turn(target, it, page.height);
       target.drawRectangle({ x: it.x, y: page.height - it.y - it.h, width: it.w, height: it.h, color: parseColor(it.color).color });
+      target.pushOperators(popGraphicsState());
     }
     if (mapped) target.pushOperators(popGraphicsState());
   }
@@ -195,25 +214,46 @@ export function downloadBytes(bytes: Uint8Array, name: string, type = "applicati
 }
 
 export function downloadBlob(blob: Blob, name: string) {
-  const file = new File([blob], name, { type: blob.type });
+  shareFiles([new File([blob], name, { type: blob.type })]);
+}
+
+/** Tells the app that files are ready but need one more tap to be shared. */
+export const SHARE_EVENT = "meganotes:share";
+
+export function shareFiles(files: File[]) {
   // iPad: the share sheet is the most natural way to save/send a file
   const nav = navigator as Navigator & { canShare?: (d: ShareData) => boolean };
-  if (nav.canShare?.({ files: [file] })) {
-    nav.share({ files: [file], title: name }).catch((e) => {
-      // closing the share sheet is not an error
-      if ((e as DOMException)?.name !== "AbortError") fallback();
-    });
-    return;
+  if (!nav.canShare?.({ files })) return saveFiles(files);
+  nav.share({ files }).catch((e) => {
+    const name = (e as DOMException)?.name;
+    if (name === "AbortError") return; // closing the share sheet is not an error
+    // creating a big file took too long after the tap: ask for another one
+    if (name === "NotAllowedError") window.dispatchEvent(new CustomEvent(SHARE_EVENT, { detail: files }));
+    else saveFiles(files);
+  });
+}
+
+function saveFiles(files: File[]) {
+  files.forEach((f, i) =>
+    setTimeout(() => {
+      const url = URL.createObjectURL(f);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = f.name;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+    }, i * 250),
+  );
+}
+
+/** Pages as pictures, e.g. for a chat. */
+export async function exportImages(title: string, pages: { page: Page; index: number }[]): Promise<File[]> {
+  const out: File[] = [];
+  for (const { page, index } of pages) {
+    const c = await renderPageImage(page, 2200);
+    out.push(new File([(await canvasBytes(c, "image/png")) as BlobPart], `${title} - Seite ${index + 1}.png`, { type: "image/png" }));
   }
-  fallback();
-  function fallback() {
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = name;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 60000);
-  }
+  return out;
 }

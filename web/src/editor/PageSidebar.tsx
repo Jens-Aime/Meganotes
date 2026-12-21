@@ -3,6 +3,7 @@ import type { Page } from "../model/types";
 import { Thumb } from "../ui/Thumb";
 import { Icon } from "../ui/icons";
 import { Menu, type MenuItem } from "../ui/Menu";
+import { pdfOutline } from "../pdf/pdf";
 
 export interface PageActions {
   add: (after: number) => void;
@@ -16,18 +17,41 @@ export function PageSidebar({
   pages,
   current,
   onSelect,
+  onOverview,
   actions,
 }: {
   pages: Page[];
   current: number;
   onSelect: (i: number) => void;
+  onOverview: () => void;
   actions: PageActions;
 }) {
   const activeRef = useRef<HTMLDivElement>(null);
   const [menu, setMenu] = useState<{ rect: DOMRect; i: number } | null>(null);
-  const [onlyMarked, setOnlyMarked] = useState(false);
+  const [view, setView] = useState<"all" | "marked" | "outline">("all");
   const marked = pages.filter((p) => p.bookmark !== undefined).length;
-  const filtered = onlyMarked && marked > 0;
+  const filtered = view === "marked" && marked > 0;
+  const [outline, setOutline] = useState<{ title: string; depth: number; pageId: string }[]>([]);
+  const files = [...new Set(pages.flatMap((p) => (p.pdf ? [p.pdf.fileId] : [])))].join();
+  useEffect(() => {
+    let alive = true;
+    void (async () => {
+      const out: typeof outline = [];
+      for (const id of files ? files.split(",") : []) {
+        for (const e of await pdfOutline(id)) {
+          const p = pages.find((x) => x.pdf?.fileId === id && x.pdf.pageIndex === e.pageIndex);
+          if (p) out.push({ title: e.title, depth: e.depth, pageId: p.id });
+        }
+      }
+      if (alive) setOutline(out);
+    })();
+    return () => {
+      alive = false;
+    };
+    // the outline only changes with the PDFs, not with every stroke
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [files, pages.length]);
+  const toc = view === "outline" && outline.length > 0;
   useEffect(() => {
     activeRef.current?.scrollIntoView({ block: "nearest" });
   }, [current]);
@@ -62,17 +86,43 @@ export function PageSidebar({
 
   return (
     <aside className="page-sidebar">
-      {marked > 0 && (
-        <div className="seg side-tabs">
-          <button className={"seg-btn" + (filtered ? "" : " active")} onClick={() => setOnlyMarked(false)}>
-            Alle
-          </button>
-          <button className={"seg-btn" + (filtered ? " active" : "")} onClick={() => setOnlyMarked(true)} aria-label="Nur Lesezeichen">
-            <Icon.bookmark /> {marked}
-          </button>
+      <div className="side-head">
+        {(marked > 0 || outline.length > 0) && (
+          <div className="seg side-tabs">
+            <button className={"seg-btn" + (filtered || toc ? "" : " active")} onClick={() => setView("all")} aria-label="Alle Seiten">
+              <Icon.file />
+            </button>
+            {marked > 0 && (
+              <button className={"seg-btn" + (filtered ? " active" : "")} onClick={() => setView("marked")} aria-label="Nur Lesezeichen">
+                <Icon.bookmark />
+              </button>
+            )}
+            {outline.length > 0 && (
+              <button className={"seg-btn" + (toc ? " active" : "")} onClick={() => setView("outline")} aria-label="Gliederung">
+                <Icon.list />
+              </button>
+            )}
+          </div>
+        )}
+        <button className="side-grid" onClick={onOverview} aria-label="Alle Seiten im Überblick" title="Alle Seiten im Überblick, mehrere auswählen">
+          <Icon.pages />
+          {marked === 0 && outline.length === 0 && <span>Übersicht</span>}
+        </button>
+      </div>
+      {toc && (
+        <div className="page-list outline">
+          {outline.map((o, k) => {
+            const i = pages.findIndex((p) => p.id === o.pageId);
+            return i < 0 ? null : (
+              <button key={k} className={"outline-item" + (i === current ? " active" : "")} style={{ paddingLeft: 8 + o.depth * 12 }} onClick={() => onSelect(i)}>
+                <span>{o.title}</span>
+                <i>{i + 1}</i>
+              </button>
+            );
+          })}
         </div>
       )}
-      <div className="page-list">
+      <div className="page-list" hidden={toc}>
         {pages.map((p, i) => filtered && p.bookmark === undefined ? null : (
           <div key={p.id} ref={i === current ? activeRef : undefined} className={"page-item" + (i === current ? " active" : "")}>
             <button className="page-item-btn" onClick={() => onSelect(i)} aria-label={`Seite ${i + 1}`}>

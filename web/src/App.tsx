@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { SHARE_EVENT, shareFiles } from "./pdf/export";
 import { Library } from "./library/Library";
 import { Editor } from "./editor/Editor";
 import { getNotebook, saveNotebook } from "./model/db";
@@ -26,6 +27,17 @@ export function App() {
     }
     location.hash = `#/nb/${encodeURIComponent(id)}`;
   };
+  /** another tab: replaces the history entry, so "back" still leads to the library */
+  const switchTo = (id: string) => {
+    history.replaceState(null, "", `#/nb/${encodeURIComponent(id)}`);
+    setOpenId(id);
+  };
+  const [ready, setReady] = useState<File[] | null>(null);
+  useEffect(() => {
+    const on = (e: Event) => setReady((e as CustomEvent<File[]>).detail);
+    window.addEventListener(SHARE_EVENT, on);
+    return () => window.removeEventListener(SHARE_EVENT, on);
+  }, []);
   const close = () => {
     if (history.length > 1 && readHash()) history.back();
     else location.hash = "";
@@ -35,9 +47,16 @@ export function App() {
   return (
     <>
       {openId ? (
-        <Editor key={openId} notebookId={openId} onClose={close} onOpenSettings={() => setSettingsOpen(true)} />
+        <Editor key={openId} notebookId={openId} onClose={close} onSwitch={switchTo} onOpenSettings={() => setSettingsOpen(true)} />
       ) : (
         <Library onOpen={open} onOpenSettings={() => setSettingsOpen(true)} />
+      )}
+      {ready && (
+        <div className="toast action">
+          {ready.length === 1 ? "Die Datei ist fertig" : `${ready.length} Dateien sind fertig`}
+          <button onClick={() => (shareFiles(ready), setReady(null))}>Teilen</button>
+          <button onClick={() => setReady(null)}>Verwerfen</button>
+        </div>
       )}
       {settingsOpen && <SettingsDialog onClose={() => setSettingsOpen(false)} />}
     </>

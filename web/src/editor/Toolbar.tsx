@@ -128,7 +128,7 @@ export function Toolbar({
           className={"tool" + (t === "tape" ? " active" : "")}
           onClick={(e) => onInsert(e.currentTarget.getBoundingClientRect())}
           aria-label="Einfügen"
-          title="Bild, Foto oder Abdeckband einfügen"
+          title="Bild, Foto, Element oder Abdeckband einfügen"
         >
           {t === "tape" ? <Icon.tape /> : <Icon.plus />}
         </button>
@@ -236,7 +236,7 @@ export function Toolbar({
           <Icon.paste /> Einsetzen
         </button>
       )}
-      {t === "lasso" && !onPaste && <div className="tool-hint">Umkreisen zum Auswählen · ziehen zum Verschieben</div>}
+      {t === "lasso" && !onPaste && <div className="tool-hint">Umkreisen zum Auswählen · ziehen zum Verschieben · unten an den Ecken drehen und Größe ändern</div>}
       {t === "text" && <div className="tool-hint">Tippe auf die Seite, um zu schreiben</div>}
       {t === "tape" && <div className="tool-hint">Über das ziehen, was du abfragen willst · antippen deckt auf</div>}
       <div className="spacer" />
@@ -291,7 +291,7 @@ export function Toolbar({
         </Popover>
       )}
       {edit?.what === "size" && (
-        <Popover anchor={edit.anchor} onClose={() => setEdit(null)} width={280}>
+        <Popover anchor={edit.anchor} onClose={() => setEdit(null)} width={330}>
           <div className="size-edit">
             <div className="size-line">
               <span style={{ height: size * 1.6, background: color, opacity: marker ? 0.5 : 1 }} />
@@ -306,6 +306,15 @@ export function Toolbar({
               aria-label="Strichstärke"
             />
             <b>{mmOf(size)}</b>
+            {!marker && (
+              <div className="seg">
+                {(["solid", "dash", "dot"] as const).map((l) => (
+                  <button key={l} className={"seg-btn" + (tools.penLine === l ? " active" : "")} onClick={() => onChange({ penLine: l })}>
+                    {l === "solid" ? "Durchgezogen" : l === "dash" ? "Gestrichelt" : "Gepunktet"}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
         </Popover>
       )}

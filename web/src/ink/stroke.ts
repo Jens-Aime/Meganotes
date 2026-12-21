@@ -12,7 +12,7 @@ import type { Point, Stroke } from "../model/types";
 /** Largest allowed distance between the ideal curve and our polygon, in points. */
 const TOLERANCE = 0.025;
 
-type Shape = Pick<Stroke, "kind" | "pen" | "size" | "sim" | "points" | "res" | "shape">;
+type Shape = Pick<Stroke, "kind" | "pen" | "size" | "sim" | "points" | "res" | "shape" | "dash">;
 
 const THINNING = { fountain: 0.55, ballpoint: 0.15, brush: 0.85 };
 
@@ -168,9 +168,43 @@ function arc(out: number[], cx: number, cy: number, r: number, nx: number, ny: n
   }
 }
 
+/** Cuts a broken line into its visible pieces. */
+function dashes(s: Shape): Shape[] {
+  const dot = s.dash === "dot";
+  const on = dot ? 0 : 5 + s.size * 2,
+    off = dot ? 2.5 + s.size * 1.6 : 3 + s.size * 2;
+  const pts = untangle(s.points);
+  const out: Point[][] = [[pts[0]]];
+  let pen = !dot,
+    left = pen ? on : off;
+  for (let i = 1; i < pts.length; i++) {
+    let a = pts[i - 1];
+    const b = pts[i];
+    let d = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    while (d > left) {
+      const k = left / d;
+      const c: Point = [a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k];
+      if (pen) out[out.length - 1].push(c);
+      if (dot) out.push([c]);
+      else {
+        pen = !pen;
+        if (pen) out.push([c]);
+      }
+      d -= left;
+      left = pen ? on : off;
+      a = c;
+    }
+    left -= d;
+    if (pen) out[out.length - 1].push(b);
+  }
+  // equal pressure, otherwise every short piece would taper
+  return out.map((points) => ({ ...s, dash: undefined, sim: false, points: points.map(([x, y]) => [x, y, 0.5] as Point) }));
+}
+
 /** The ink as closed polygons ([x, y, x, y, …]); fill them together, non-zero rule. */
 export function strokePolygons(s: Shape): number[][] {
   if (!s.points.length) return [];
+  if (s.dash) return dashes(s).flatMap(strokePolygons);
   const line = centerline(s);
   const x = [line.x[0]],
     y = [line.y[0]],

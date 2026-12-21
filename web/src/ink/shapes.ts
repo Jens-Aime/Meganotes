@@ -183,3 +183,24 @@ export function adjustShape(kind: ShapeKind, points: Point[], grab: P, pen: P): 
   }
   return points.map(([x, y, p]) => [cx + (x - cx) * sx, cy + (y - cy) * sy, p]);
 }
+
+/**
+ * Is this scribbling back and forth, as when crossing something out by hand?
+ * Counts how often the pen turns around along the main direction.
+ */
+export function isScribble(points: Point[]): boolean {
+  if (points.length < 12) return false;
+  const pts = simplify(
+    points.map((p) => [p[0], p[1]] as P),
+    2,
+  );
+  let turns = 0;
+  for (let i = 1; i < pts.length - 1; i++) {
+    const ax = pts[i][0] - pts[i - 1][0],
+      ay = pts[i][1] - pts[i - 1][1],
+      bx = pts[i + 1][0] - pts[i][0],
+      by = pts[i + 1][1] - pts[i][1];
+    if (ax * bx + ay * by < -0.6 * Math.hypot(ax, ay) * Math.hypot(bx, by)) turns++;
+  }
+  return turns >= 4;
+}

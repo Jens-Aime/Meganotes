@@ -16,6 +16,7 @@ import { purgeTrash, TRASH_DAYS } from "../model/db";
 import { searchPages, type Hit } from "../model/search";
 import { lastBackup } from "../model/backup";
 import { useSaveError } from "../model/saver";
+import { closeTab } from "../model/tabs";
 import { Icon } from "../ui/icons";
 import { Thumb } from "../ui/Thumb";
 import { NewNotebookDialog } from "./NewNotebookDialog";
@@ -23,6 +24,10 @@ import { NewFolderDialog } from "./NewFolderDialog";
 import { Menu, type MenuItem } from "../ui/Menu";
 
 const FOLDER_KEY = "meganotes.folder";
+
+const SORT_KEY = "meganotes.sort";
+const SORTS = { auto: "Automatisch", name: "Name", changed: "Zuletzt geändert", created: "Erstellt" } as const;
+type Sort = keyof typeof SORTS;
 
 const SNOOZE_KEY = "meganotes.backupSnooze";
 const DAY = 86400000;
@@ -56,6 +61,22 @@ export function Library({ onOpen, onOpenSettings }: { onOpen: (id: string, page?
       return 0;
     }
   });
+  const [sort, setSortState] = useState<Sort>(() => {
+    try {
+      const s = localStorage.getItem(SORT_KEY) as Sort;
+      return s in SORTS ? s : "auto";
+    } catch {
+      return "auto";
+    }
+  });
+  const setSort = (s: Sort) => {
+    setSortState(s);
+    try {
+      localStorage.setItem(SORT_KEY, s);
+    } catch {
+      /* ignore */
+    }
+  };
   const fileRef = useRef<HTMLInputElement>(null);
 
   const setFolderId = (id: string | null) => {
@@ -170,13 +191,18 @@ export function Library({ onOpen, onOpenSettings }: { onOpen: (id: string, page?
   const askBackup =
     !q && !trash && !folderId && all.length > 0 && Date.now() - Math.max(lastBackup(), oldest) > 7 * DAY && Date.now() > snoozed;
 
-  // inside a folder keep the order the notebooks were created in (Vorlesung, Übungen, …);
+  const order = (a: Notebook, b: Notebook) => {
+    if (sort === "name") return natural.compare(a.title, b.title);
+    if (sort === "created" || (sort === "auto" && folderId)) return a.createdAt - b.createdAt;
+    return b.updatedAt - a.updatedAt;
+  };
+  // automatic: inside a folder keep the order the notebooks were created in (Vorlesung, Übungen, …);
   // at the top level the most recently used come first
   const items = q
     ? all.filter((n) => n.title.toLowerCase().includes(q))
     : all
         .filter((n) => (n.folderId ?? null) === folderId)
-        .sort((a, b) => (folderId ? a.createdAt - b.createdAt : b.updatedAt - a.updatedAt));
+        .sort(order);
   const shownFolders = q
     ? folders.filter((f) => f.name.toLowerCase().includes(q))
     : folders.filter((f) => (f.parentId ?? null) === folderId);
@@ -265,6 +291,7 @@ export function Library({ onOpen, onOpenSettings }: { onOpen: (id: string, page?
       icon: <Icon.trash />,
       onClick: async () => {
         await saveNotebook({ ...nb, trashedAt: Date.now() });
+        closeTab(nb.id);
         setNotice(`„${nb.title}“ liegt jetzt im Papierkorb.`);
         void reload();
       },
@@ -496,6 +523,17 @@ export function Library({ onOpen, onOpenSettings }: { onOpen: (id: string, page?
           </button>
           <button className="btn" onClick={() => fileRef.current?.click()}>
             <Icon.file /> PDFs importieren
+          </button>
+          <button
+            className="btn"
+            onClick={(e) =>
+              setMenu({
+                rect: e.currentTarget.getBoundingClientRect(),
+                items: (Object.keys(SORTS) as Sort[]).map((s) => ({ label: SORTS[s], checked: s === sort, onClick: () => setSort(s) })),
+              })
+            }
+          >
+            <Icon.sort /> {sort === "auto" ? "Sortieren" : SORTS[sort]}
           </button>
           {!folderId && trashed.length > 0 && (
             <button className="btn" onClick={() => setTrash(true)}>

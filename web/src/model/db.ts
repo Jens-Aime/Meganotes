@@ -1,5 +1,5 @@
 import { openDB, type DBSchema, type IDBPDatabase } from "idb";
-import type { Folder, Notebook, Page, Point, StoredFile, Stroke, Template } from "./types";
+import type { Card, Folder, Notebook, Page, Point, Recording, SavedElement, StoredFile, Stroke, Template } from "./types";
 import { A4 } from "./types";
 import { uid } from "./ids";
 
@@ -10,6 +10,15 @@ interface MegaDB extends DBSchema {
   folders: { key: string; value: Folder };
   /** rendered page previews, so opening the library doesn't re-render every PDF */
   thumbs: { key: string; value: { id: string; key: string; url: string } };
+  /** the person's own reusable drawings */
+  elements: { key: string; value: SavedElement };
+  /** audio recordings; while one is running, its sound is in audioChunks */
+  audio: { key: string; value: Recording; indexes: { byNotebook: string } };
+  audioChunks: { key: [string, number]; value: { id: string; n: number; data: Blob } };
+  /** flashcards */
+  cards: { key: string; value: Card; indexes: { byNotebook: string } };
+  /** what the AI read in the handwriting of a page (key = page id) */
+  ink: { key: string; value: { id: string; stamp: string; text: string } };
   /** text of each PDF page, for searching (key = file id) */
   texts: { key: string; value: { id: string; pages: string[] } };
 }
@@ -50,7 +59,7 @@ let dbp: Promise<IDBPDatabase<MegaDB>> | null = null;
 
 export function db() {
   if (!dbp) {
-    dbp = openDB<MegaDB>("meganotes", 3, {
+    dbp = openDB<MegaDB>("meganotes", 4, {
       upgrade(d, oldVersion) {
         if (oldVersion < 1) {
           d.createObjectStore("notebooks", { keyPath: "id" });
@@ -62,6 +71,13 @@ export function db() {
         if (oldVersion < 3) {
           d.createObjectStore("thumbs", { keyPath: "id" });
           d.createObjectStore("texts", { keyPath: "id" });
+        }
+        if (oldVersion < 4) {
+          d.createObjectStore("elements", { keyPath: "id" });
+          d.createObjectStore("audio", { keyPath: "id" }).createIndex("byNotebook", "notebookId");
+          d.createObjectStore("audioChunks", { keyPath: ["id", "n"] });
+          d.createObjectStore("cards", { keyPath: "id" }).createIndex("byNotebook", "notebookId");
+          d.createObjectStore("ink", { keyPath: "id" });
         }
       },
       // a newer version of the app wants to upgrade in another tab: let it
@@ -120,23 +136,32 @@ export async function deletePage(id: string) {
   await (await db()).delete("pages", id);
 }
 
-/** Permanently removes a notebook with its pages, PDFs and images. */
+/** Permanently removes a notebook with everything that belongs only to it. */
 export async function deleteNotebook(nb: Notebook) {
   const d = await db();
-  const tx = d.transaction(["notebooks", "pages", "files", "thumbs", "texts"], "readwrite");
+  const tx = d.transaction(["notebooks", "pages", "files", "thumbs", "texts", "ink", "audio", "audioChunks", "cards"], "readwrite");
+  const mine = new Set(nb.pageIds);
   const fileIds = new Set<string>();
+  const stillUsed = new Set<string>();
+  for (let c = await tx.objectStore("pages").openCursor(); c; c = await c.continue()) {
+    const into = mine.has(c.value.id) ? fileIds : stillUsed; // copied pages share their PDF
+    if (c.value.pdf) into.add(c.value.pdf.fileId);
+    for (const it of c.value.items ?? []) if (it.type === "image") into.add(it.fileId);
+  }
   for (const pid of nb.pageIds) {
-    const p = await tx.objectStore("pages").get(pid);
-    if (p?.pdf) fileIds.add(p.pdf.fileId);
-    for (const it of p?.items ?? []) if (it.type === "image") fileIds.add(it.fileId);
-    await tx.objectStore("pages").delete(pid);
-    await tx.objectStore("thumbs").delete(pid);
+    for (const store of ["pages", "thumbs", "ink"] as const) void tx.objectStore(store).delete(pid);
   }
   for (const f of fileIds) {
-    await tx.objectStore("files").delete(f);
-    await tx.objectStore("texts").delete(f);
+    if (stillUsed.has(f)) continue;
+    void tx.objectStore("files").delete(f);
+    void tx.objectStore("texts").delete(f);
   }
-  await tx.objectStore("notebooks").delete(nb.id);
+  for (const id of await tx.objectStore("audio").index("byNotebook").getAllKeys(nb.id)) {
+    void tx.objectStore("audio").delete(id);
+    void tx.objectStore("audioChunks").delete(IDBKeyRange.bound([id, 0], [id, Infinity]));
+  }
+  for (const id of await tx.objectStore("cards").index("byNotebook").getAllKeys(nb.id)) void tx.objectStore("cards").delete(id);
+  void tx.objectStore("notebooks").delete(nb.id);
   await tx.done;
 }
 

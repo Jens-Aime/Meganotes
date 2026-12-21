@@ -6,20 +6,24 @@ import { uid } from "../model/ids";
 import { getSettings, updateSettings, useSettings } from "../model/settings";
 import { NoteEngine, type Selection, type ToolState } from "./engine";
 import { Toolbar, PEN_COLORS, PEN_SIZES, HL_COLORS, HL_SIZES, ERASER_SIZES, TAPE_COLORS, TEXT_SIZES, loadPresets, savePresets, type Presets } from "./Toolbar";
-import { ownImages, setClip, useClip } from "./clipboard";
+import { ownImages, setClip, useClip, type Clip } from "./clipboard";
 import { TextEditor } from "./TextEditor";
+import { ElementPicker } from "./ElementPicker";
+import { saveElement } from "./elements";
 import { TeacherBar } from "./TeacherBar";
 import { itemBBox, prepareImage, textHeight } from "../ink/items";
 import { strokeBBox, unionBBox, type BBox } from "../ink/geometry";
 import type { TutorHost } from "../tutor/tools";
 import { saveFile } from "../model/db";
 import { PageSidebar } from "./PageSidebar";
+import { PageGrid } from "./PageGrid";
+import { closeTab, openTab, useTabs } from "../model/tabs";
 import { TutorPanel, pushTutorMessage, type TutorRequest } from "../tutor/TutorPanel";
 import { errorText, hasKey, liveCheck } from "../tutor/ai";
 import { canvasToBase64 } from "../tutor/claude";
 import { renderPageImage } from "../ink/pageRender";
-import { importPdf, pdfPageText, pdfTexts } from "../pdf/pdf";
-import { exportPdf, downloadBytes } from "../pdf/export";
+import { importPdf, pdfLinkAt, pdfPageText, pdfTexts } from "../pdf/pdf";
+import { exportPdf, exportImages, downloadBytes, shareFiles } from "../pdf/export";
 import { Icon } from "../ui/icons";
 import { Menu, Popover, type MenuItem } from "../ui/Menu";
 import { SizePicker, TemplatePicker, lastPaper, rememberPaper, type Paper } from "../ui/TemplatePicker";
@@ -50,6 +54,7 @@ function loadTools(): ToolState {
     penKind: "fountain",
     penColor: PEN_COLORS[0],
     penSize: PEN_SIZES[1],
+    penLine: "solid",
     hlColor: HL_COLORS[0],
     hlSize: HL_SIZES[1],
     eraserSize: ERASER_SIZES[1],
@@ -78,10 +83,12 @@ function loadTools(): ToolState {
 export function Editor({
   notebookId,
   onClose,
+  onSwitch,
   onOpenSettings,
 }: {
   notebookId: string;
   onClose: () => void;
+  onSwitch: (notebookId: string) => void;
   onOpenSettings: () => void;
 }) {
   const settings = useSettings();
@@ -114,6 +121,9 @@ export function Editor({
     setPresetState(p);
     savePresets(p);
   };
+  const [elements, setElements] = useState<DOMRect | null>(null);
+  const [selMore, setSelMore] = useState<DOMRect | null>(null);
+  const [reading, setReading] = useState(false);
   const clip = useClip();
   /** the pen to return to after erasing */
   const lastPen = useRef<ToolState["tool"]>("pen");
@@ -123,7 +133,11 @@ export function Editor({
   /** page the tutor last worked on, so follow-up tool calls land there */
   const focusIdx = useRef<number | null>(null);
   const saveError = useSaveError();
-  const [undoPage, setUndoPage] = useState<{ page: Page; index: number } | null>(null);
+  const [undoPages, setUndoPages] = useState<{ page: Page; index: number }[] | null>(null);
+  const [grid, setGrid] = useState<null | "view" | "select">(null);
+  const [linkMenu, setLinkMenu] = useState<{ rect: DOMRect; url: string } | null>(null);
+  const [dragging, setDragging] = useState(false);
+  const tabs = useTabs();
   const pdfRef = useRef<HTMLInputElement>(null);
   const thumbTimer = useRef(0);
 
@@ -186,6 +200,21 @@ export function Editor({
         if (n === 2) engine.undo();
         else engine.redo();
       },
+      onDragging: setDragging,
+      onTap: async (page, x, y) => {
+        if (!page.pdf) return;
+        const link = await pdfLinkAt(page.pdf.fileId, page.pdf.pageIndex, x, y);
+        if (!link || !alive) return;
+        if ("url" in link) {
+          const host = hostRef.current!.getBoundingClientRect();
+          const r = engine.toScreen(page.id, { x, y, w: 1, h: 1 });
+          if (r) setLinkMenu({ url: link.url, rect: new DOMRect(host.x + r.x, host.y + r.y, 1, 8) });
+          return;
+        }
+        const to = engine.pages.findIndex((p) => p.pdf?.fileId === page.pdf!.fileId && p.pdf.pageIndex === link.pageIndex);
+        if (to >= 0) engine.scrollToPage(to);
+      },
+      onScribbled: (n) => flash(n === 1 ? "Weggekritzelt." : `${n} Striche weggekritzelt.`),
       onStrokeDone: (page, stroke) => {
         const st = getSettings();
         if (!st.liveTutor || !hasKey(st)) return;
@@ -212,6 +241,7 @@ export function Editor({
       const n = await getNotebook(notebookId);
       if (!alive) return;
       if (!n) {
+        closeTab(notebookId);
         setMissing(true);
         return;
       }
@@ -219,6 +249,7 @@ export function Editor({
       if (!alive) return;
       n.openedAt = Date.now();
       guard(saveNotebook(n));
+      openTab(n.id, n.title);
       nbRef.current = n;
       setNb(n);
       setPages(ps);
@@ -327,60 +358,93 @@ export function Editor({
     focusIdx.current = after + 1;
   };
 
-  const duplicatePage = async (i = current) => {
-    const e = engineRef.current!;
-    const n = nbRef.current!;
-    const src = e.pages[i];
-    if (!src) return;
-    const p: Page = {
-      ...src,
-      id: uid(),
-      strokes: src.strokes.map((s) => ({ ...s, id: uid() })),
-      items: (src.items ?? []).map((it) => ({ ...it, id: uid() })),
-      marks: [],
-      updatedAt: Date.now(),
-    };
-    await savePage(p);
-    const ps = [...e.pages];
-    ps.splice(i + 1, 0, p);
-    setAllPages(ps, { ...n, pageIds: ps.map((x) => x.id), updatedAt: Date.now() });
-    setTimeout(() => e.scrollToPage(i + 1), 30);
-  };
+  const clonePage = (src: Page, notebookId: string): Page => ({
+    ...src,
+    id: uid(),
+    notebookId,
+    strokes: src.strokes.map((s) => ({ ...s, id: uid() })),
+    items: (src.items ?? []).map((it) => ({ ...it, id: uid() })),
+    marks: [],
+    updatedAt: Date.now(),
+  });
 
-  const removePage = async (i = current) => {
+  /** Copies of these pages, placed after the last of them. */
+  const duplicatePages = async (idx: number[]) => {
     const e = engineRef.current!;
     const n = nbRef.current!;
-    if (e.pages.length <= 1) {
+    const copies = idx.flatMap((i) => (e.pages[i] ? [clonePage(e.pages[i], n.id)] : []));
+    if (!copies.length) return;
+    const at = Math.max(...idx) + 1;
+    const ps = [...e.pages];
+    ps.splice(at, 0, ...copies);
+    const nn = { ...n, pageIds: ps.map((x) => x.id), updatedAt: Date.now() };
+    await addPages(nn, copies);
+    setAllPages(ps, nn);
+    setTimeout(() => e.scrollToPage(at), 30);
+  };
+  const duplicatePage = (i = current) => duplicatePages([i]);
+
+  const removePages = async (idx: number[]) => {
+    const e = engineRef.current!;
+    const n = nbRef.current!;
+    if (e.pages.length <= idx.length) {
       flash("Ein Notizbuch braucht mindestens eine Seite.");
       return;
     }
-    const p = e.pages[i];
-    const ps = e.pages.filter((x) => x.id !== p.id);
-    discardPage(p.id);
-    await deletePage(p.id);
+    const gone = idx.map((index) => ({ page: e.pages[index], index }));
+    const ids = new Set(gone.map((g) => g.page.id));
+    const ps = e.pages.filter((x) => !ids.has(x.id));
+    const nn = { ...n, pageIds: ps.map((x) => x.id), updatedAt: Date.now() };
+    await saveNotebook(nn); // first the list, so it never points to missing pages
+    for (const id of ids) {
+      discardPage(id);
+      await deletePage(id);
+    }
     e.resetHistory();
-    setAllPages(ps, { ...n, pageIds: ps.map((x) => x.id), updatedAt: Date.now() });
-    setUndoPage({ page: p, index: i });
+    setAllPages(ps, nn);
+    setUndoPages(gone);
   };
+  const removePage = (i = current) => removePages([i]);
 
-  // offer to bring a deleted page back for a while
+  // offer to bring deleted pages back for a while
   useEffect(() => {
-    if (!undoPage) return;
-    const t = setTimeout(() => setUndoPage(null), 12000);
+    if (!undoPages) return;
+    const t = setTimeout(() => setUndoPages(null), 12000);
     return () => clearTimeout(t);
-  }, [undoPage]);
+  }, [undoPages]);
 
-  const restorePage = async () => {
+  const restorePages = async () => {
     const e = engineRef.current!;
     const n = nbRef.current!;
-    const { page, index } = undoPage!;
-    setUndoPage(null);
+    const gone = undoPages!;
+    setUndoPages(null);
     const ps = [...e.pages];
-    ps.splice(index, 0, page);
+    for (const { page, index } of gone) ps.splice(index, 0, page); // ascending
     const nn = { ...n, pageIds: ps.map((x) => x.id), updatedAt: Date.now() };
-    await addPages(nn, [page]);
+    await addPages(nn, gone.map((g) => g.page));
     setAllPages(ps, nn);
-    e.scrollToPage(index);
+    e.scrollToPage(gone[0].index);
+  };
+
+  /** Put pages in front of page `before`, keeping their order. */
+  const movePages = (idx: number[], before: number) => {
+    const e = engineRef.current!;
+    const n = nbRef.current!;
+    const set = new Set(idx);
+    const picked = idx.map((i) => e.pages[i]);
+    const keep = (from: number, to: number) => e.pages.slice(from, to).filter((_, k) => !set.has(from + k));
+    const ps = [...keep(0, before), ...picked, ...keep(before, e.pages.length)];
+    setAllPages(ps, { ...n, pageIds: ps.map((x) => x.id), updatedAt: Date.now() });
+  };
+
+  const copyPagesTo = async (idx: number[], to: Notebook) => {
+    const e = engineRef.current!;
+    await flushAll().catch(() => {});
+    const fresh = await getNotebook(to.id);
+    if (!fresh) return;
+    const copies = idx.map((i) => clonePage(e.pages[i], to.id));
+    await addPages({ ...fresh, pageIds: [...fresh.pageIds, ...copies.map((c) => c.id)], updatedAt: Date.now() }, copies);
+    flash(`${copies.length === 1 ? "Seite" : `${copies.length} Seiten`} ans Ende von „${to.title}“ kopiert.`);
   };
 
   /** Insert all pages of a PDF after the current page. */
@@ -441,17 +505,19 @@ export function Editor({
     setPages([...e.pages]);
   };
 
-  const doExport = async (onlyCurrent = false) => {
+  /** Share pages (all without a list) as one PDF or as pictures. */
+  const doExport = async (idx?: number[], as: "pdf" | "images" = "pdf") => {
     const n = nbRef.current;
     const e = engineRef.current;
     if (!n || !e) return;
-    flash("PDF wird erstellt …");
+    flash(as === "pdf" ? "PDF wird erstellt …" : "Bilder werden erstellt …");
+    const base = (n.title || "Notizbuch").replace(/[\\/:*?"<>|]/g, "-");
     try {
-      const idx = e.currentIndex();
-      const pages = onlyCurrent ? [e.pages[idx]] : e.pages;
-      const bytes = await exportPdf(n, pages);
-      const base = n.title || "Notizbuch";
-      downloadBytes(bytes, onlyCurrent ? `${base} - Seite ${idx + 1}.pdf` : `${base}.pdf`);
+      const list = (idx ?? e.pages.map((_, i) => i)).map((index) => ({ page: e.pages[index], index }));
+      if (as === "images") return shareFiles(await exportImages(base, list));
+      const bytes = await exportPdf(n, list.map((x) => x.page));
+      const part = !idx ? "" : idx.length === 1 ? ` - Seite ${idx[0] + 1}` : ` - ${idx.length} Seiten`;
+      downloadBytes(bytes, `${base}${part}.pdf`);
     } catch (err) {
       alert("Export fehlgeschlagen: " + (err instanceof Error ? err.message : err));
     }
@@ -467,12 +533,32 @@ export function Editor({
     flash("Kopiert. Mit dem Lasso-Werkzeug auf jeder Seite über „Einsetzen“ einfügen.");
   };
 
+  /** Put a drawing onto the page and select it, so it can be moved right away. */
+  const place = (c: Clip) => {
+    setTools((t) => ({ ...t, tool: "lasso" }));
+    setTimeout(() => engineRef.current?.paste(c), 0);
+  };
+
+  const keepAsElement = async () => {
+    const c = engineRef.current?.selectionContent();
+    if (!c) return;
+    const name = prompt("Name des Elements", "Mein Element");
+    if (name === null) return;
+    await saveElement(name.trim() || "Element", c);
+    engineRef.current?.clearSelection();
+    flash("Gespeichert. Du findest es unter „+“ → „Elemente“.");
+  };
+
+  const toggleReading = () => {
+    engineRef.current?.setReading(!reading);
+    setReading(!reading);
+    if (!reading) flash("Lesemodus: Finger und Stift blättern nur, nichts wird geschrieben.");
+  };
+
   const pasteClip = async () => {
     const e = engineRef.current;
     if (!e || !clip) return;
-    setTools((t) => ({ ...t, tool: "lasso" }));
-    const own = await ownImages(clip);
-    setTimeout(() => e.paste(own), 0);
+    place(await ownImages(clip));
   };
 
   const insertImage = async (file: File | undefined) => {
@@ -733,6 +819,7 @@ export function Editor({
   const [teaching, setTeaching] = useState(false);
   const toolBeforeTeaching = useRef<ToolState["tool"]>("pen");
   const enterTeaching = () => {
+    if (reading) toggleReading();
     toolBeforeTeaching.current = tools.tool;
     engineRef.current?.clearSelection();
     setTools((t) => ({ ...t, tool: "laser" }));
@@ -778,7 +865,7 @@ export function Editor({
       onClick: () => setTplPopover(new DOMRect(window.innerWidth - 300, 60, 280, 0)),
     },
     { label: "Notizbuch als PDF teilen", icon: <Icon.share />, onClick: () => void doExport() },
-    { label: "Nur diese Seite als PDF", icon: <Icon.file />, onClick: () => void doExport(true) },
+    { label: "Nur diese Seite als PDF", icon: <Icon.file />, onClick: () => void doExport([engineRef.current!.currentIndex()]) },
     { label: "An Breite anpassen", icon: <Icon.zoomFit />, onClick: () => engineRef.current?.fitWidth() },
     { label: "Einstellungen", icon: <Icon.settings />, onClick: onOpenSettings },
     { label: "Seite löschen", icon: <Icon.trash />, danger: true, onClick: () => void removePage(current) },
@@ -829,6 +916,7 @@ export function Editor({
                 const n = { ...nbRef.current!, title: t, updatedAt: Date.now() };
                 nbRef.current = n;
                 setNb(n);
+                openTab(n.id, t);
                 guard(saveNotebook(n));
                 setEditingTitle(false);
               }}
@@ -841,6 +929,14 @@ export function Editor({
           )}
         </div>
         <div className="nav-right">
+          <button
+            className={"icon-btn" + (reading ? " active" : "")}
+            onClick={toggleReading}
+            aria-label="Lesemodus"
+            title="Lesemodus: nur blättern, nichts schreiben"
+          >
+            <Icon.book />
+          </button>
           <button className="teacher-btn" onClick={enterTeaching} aria-label="Lehrermodus" title="Lehrermodus: Laserpointer und aufgeräumte Ansicht">
             <Icon.board />
             <span>Lehrer</span>
@@ -872,7 +968,28 @@ export function Editor({
         </div>
       </header>
 
-      {!teaching && (
+      {!teaching && tabs.length > 1 && (
+        <div className="tabs" role="tablist">
+          {tabs.map((t) => (
+            <div key={t.id} className={"tab" + (t.id === notebookId ? " active" : "")}>
+              <button role="tab" aria-selected={t.id === notebookId} onClick={() => t.id !== notebookId && onSwitch(t.id)}>
+                {t.title}
+              </button>
+              <button
+                className="tab-x"
+                aria-label={`${t.title} schließen`}
+                onClick={() => {
+                  const next = closeTab(t.id);
+                  if (t.id === notebookId) next ? onSwitch(next.id) : onClose();
+                }}
+              >
+                <Icon.close />
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+      {!teaching && !reading && (
         <Toolbar
           tools={tools}
           onChange={(p) => setTools((t) => ({ ...t, ...p }))}
@@ -923,6 +1040,7 @@ export function Editor({
               engineRef.current?.scrollToPage(i);
               setCurrent(i);
             }}
+            onOverview={() => (setPages([...(engineRef.current?.pages ?? [])]), setGrid("view"))}
             actions={{
               add: (i) => void addPage(i),
               duplicate: (i) => void duplicatePage(i),
@@ -934,12 +1052,12 @@ export function Editor({
         )}
         <div className="canvas-wrap">
           <div ref={hostRef} className="canvas-host" />
-          {selection && selRect && (
+          {selection && selRect && !dragging && (
             <div
               className="sel-menu"
               style={{
                 // keep the whole menu on screen
-                left: Math.max(290, Math.min((hostRef.current?.clientWidth ?? 1000) - 290, selRect.x + selRect.w / 2)),
+                left: Math.max(310, Math.min((hostRef.current?.clientWidth ?? 1000) - 310, selRect.x + selRect.w / 2)),
                 top: Math.max(8, selRect.y - 52),
               }}
             >
@@ -974,6 +1092,9 @@ export function Editor({
               </span>
               <button className="sel-tutor" onClick={askAboutSelection}>
                 <Icon.tutor /> Tutor fragen
+              </button>
+              <button onClick={(e) => setSelMore(e.currentTarget.getBoundingClientRect())} aria-label="Mehr für die Auswahl">
+                <Icon.more />
               </button>
             </div>
           )}
@@ -1044,9 +1165,28 @@ export function Editor({
             { label: "Bild", icon: <Icon.image />, onClick: () => imageRef.current?.click() },
             { label: "Foto aufnehmen", icon: <Icon.camera />, onClick: () => cameraRef.current?.click() },
             { label: "PDF-Seiten", icon: <Icon.file />, onClick: () => pdfRef.current?.click() },
+            { label: "Elemente", icon: <Icon.shapes />, onClick: () => setElements(insertMenu) },
             { label: "Abdeckband zum Abfragen", icon: <Icon.tape />, onClick: () => setTools((t) => ({ ...t, tool: "tape" })) },
           ]}
         />
+      )}
+      {selMore && (
+        <Menu
+          anchor={selMore}
+          onClose={() => setSelMore(null)}
+          items={[{ label: "Als Element speichern", icon: <Icon.shapes />, onClick: () => void keepAsElement() }]}
+        />
+      )}
+      {elements && (
+        <Popover anchor={elements} onClose={() => setElements(null)} width={Math.min(460, window.innerWidth - 24)}>
+          <ElementPicker
+            color={tools.penColor}
+            onPick={(c) => {
+              setElements(null);
+              place(c);
+            }}
+          />
+        </Popover>
       )}
       {shareMenu && (
         <Menu
@@ -1054,7 +1194,9 @@ export function Editor({
           onClose={() => setShareMenu(null)}
           items={[
             { label: "Ganzes Notizbuch als PDF", icon: <Icon.share />, onClick: () => void doExport() },
-            { label: `Nur Seite ${current + 1} als PDF`, icon: <Icon.file />, onClick: () => void doExport(true) },
+            { label: `Nur Seite ${current + 1} als PDF`, icon: <Icon.file />, onClick: () => void doExport([current]) },
+            { label: `Seite ${current + 1} als Bild`, icon: <Icon.image />, onClick: () => void doExport([current], "images") },
+            { label: "Seiten auswählen …", icon: <Icon.pages />, onClick: () => setGrid("select") },
           ]}
         />
       )}
@@ -1108,10 +1250,45 @@ export function Editor({
           <Icon.warn /> {saveError}
         </div>
       )}
-      {undoPage && (
+      {grid && nb && (
+        <PageGrid
+          notebookId={nb.id}
+          pages={pages}
+          current={current}
+          startSelecting={grid === "select"}
+          onClose={() => setGrid(null)}
+          onOpen={(i) => {
+            setGrid(null);
+            engineRef.current?.scrollToPage(i);
+            setCurrent(i);
+          }}
+          actions={{
+            sharePdf: (idx) => void doExport(idx),
+            shareImages: (idx) => void doExport(idx, "images"),
+            duplicate: duplicatePages,
+            remove: removePages,
+            move: movePages,
+            copyTo: copyPagesTo,
+          }}
+        />
+      )}
+      {linkMenu && (
+        <Menu
+          anchor={linkMenu.rect}
+          onClose={() => setLinkMenu(null)}
+          items={[
+            {
+              label: `Öffnen: ${linkMenu.url.replace(/^(https?:\/\/|mailto:)/i, "").slice(0, 60)}`,
+              icon: <Icon.share />,
+              onClick: () => window.open(linkMenu.url, "_blank", "noopener,noreferrer"),
+            },
+          ]}
+        />
+      )}
+      {undoPages && (
         <div className="toast action">
-          Seite {undoPage.index + 1} gelöscht
-          <button onClick={() => void restorePage()}>Rückgängig</button>
+          {undoPages.length === 1 ? `Seite ${undoPages[0].index + 1} gelöscht` : `${undoPages.length} Seiten gelöscht`}
+          <button onClick={() => void restorePages()}>Rückgängig</button>
         </div>
       )}
       {toast && <div className="toast">{toast}</div>}

@@ -8,9 +8,9 @@ import { uid } from "../model/ids";
 import { drawLiveStroke, drawStrokes, drawTemplate, isDark } from "../ink/render";
 import { drawPageContent, renderBase, renderInk } from "../ink/pageRender";
 import { hitStroke, strokeBBox, strokeInLasso, unionBBox, pointInPolygon, type BBox } from "../ink/geometry";
-import { drawItems, drawTape, drawTapes, hitItem, itemBBox } from "../ink/items";
+import { drawItems, drawTape, drawTapes, hitItem, itemBBox, itemBox } from "../ink/items";
 import { renderPdfRegion } from "../pdf/pdf";
-import { adjustShape, recognizeShape, type ShapeKind } from "../ink/shapes";
+import { adjustShape, isScribble, recognizeShape, type ShapeKind } from "../ink/shapes";
 
 export type Tool = "pen" | "highlighter" | "eraser" | "lasso" | "text" | "tape" | "laser" | "fade";
 
@@ -19,6 +19,7 @@ export interface ToolState {
   penKind: PenKind;
   penColor: string;
   penSize: number;
+  penLine: "solid" | "dash" | "dot";
   hlColor: string;
   hlSize: number;
   eraserSize: number;
@@ -61,6 +62,12 @@ export interface EngineCallbacks {
   onPenDetected(): void;
   onEditText(page: Page, item: TextItem, isNew: boolean): void;
   onEraserDone?(): void;
+  /** tap in reading mode, or with a finger, that hit nothing of ours */
+  onTap?(page: Page, x: number, y: number): void;
+  /** the selection is being moved, scaled or turned */
+  onDragging?(on: boolean): void;
+  /** something was crossed out and removed */
+  onScribbled?(count: number): void;
   /** two- or three-finger tap */
   onFingerTap?(fingers: 2 | 3): void;
   /** a stroke was finished (used by the live tutor) */
@@ -81,6 +88,10 @@ interface Transform {
   s: number;
   ax: number;
   ay: number;
+  /** rotation around (cx, cy), clockwise in radians; not combined with moving or scaling */
+  r?: number;
+  cx?: number;
+  cy?: number;
 }
 
 const GAP = 22; // pt between pages
@@ -94,16 +105,34 @@ function snap(p: Page): Snap {
   return { strokes: p.strokes, items: p.items ?? [] };
 }
 
+function turn(x: number, y: number, t: Transform): [number, number] {
+  if (!t.r) return [x, y];
+  const c = Math.cos(t.r),
+    s = Math.sin(t.r),
+    dx = x - t.cx!,
+    dy = y - t.cy!;
+  return [t.cx! + dx * c - dy * s, t.cy! + dx * s + dy * c];
+}
+
 export function transformStroke(s: Stroke, t: Transform): Stroke {
   return {
     ...s,
     size: s.size * t.s,
     res: (s.res ?? 0.6) * t.s,
-    points: s.points.map(([x, y, p]) => [t.ax + (x - t.ax) * t.s + t.dx, t.ay + (y - t.ay) * t.s + t.dy, p] as Point),
+    points: s.points.map(([x, y, p]) => {
+      const [px, py] = turn(t.ax + (x - t.ax) * t.s + t.dx, t.ay + (y - t.ay) * t.s + t.dy, t);
+      return [px, py, p] as Point;
+    }),
   };
 }
 
 export function transformItem(it: PageItem, t: Transform): PageItem {
+  if (t.r) {
+    // the centre travels, the item turns around it
+    const b = itemBox(it);
+    const [cx, cy] = turn(b.x + b.w / 2, b.y + b.h / 2, t);
+    return { ...it, x: cx - b.w / 2, y: cy - b.h / 2, rot: ((it.rot ?? 0) + t.r) % (Math.PI * 2) };
+  }
   const x = t.ax + (it.x - t.ax) * t.s + t.dx;
   const y = t.ay + (it.y - t.ay) * t.s + t.dy;
   if (it.type !== "text") return { ...it, x, y, w: it.w * t.s, h: it.h * t.s };
@@ -175,13 +204,15 @@ export class NoteEngine {
   private dragSel: null | {
     pointerId: number;
     page: Page;
-    mode: "move" | "scale";
+    mode: "move" | "scale" | "rotate";
     sx: number;
     sy: number;
     t: Transform;
   } = null;
   private tap: null | { pointerId: number; x: number; y: number; t: number } = null;
   selection: Selection | null = null;
+  /** reading mode: every pointer scrolls, nothing is written */
+  private reading = false;
   private cursor: null | { x: number; y: number; r: number } = null;
   private lastLiveDraw = 0;
   private taping: null | { pointerId: number; pageId: string; x: number; y: number; x2: number; y2: number } = null;
@@ -270,6 +301,11 @@ export class NoteEngine {
 
   private bump(id: string) {
     this.versions.set(id, (this.versions.get(id) ?? 0) + 1);
+  }
+
+  setReading(on: boolean) {
+    this.reading = on;
+    if (on) this.clearSelection();
   }
 
   setDarkDesk(dark: boolean) {
@@ -698,6 +734,11 @@ export class NoteEngine {
           ctx.translate(t.ax + t.dx, t.ay + t.dy);
           ctx.scale(t.s, t.s);
           ctx.translate(-t.ax, -t.ay);
+          if (t.r) {
+            ctx.translate(t.cx!, t.cy!);
+            ctx.rotate(t.r);
+            ctx.translate(-t.cx!, -t.cy!);
+          }
           const ids = this.selection.ids;
           drawItems(
             ctx,
@@ -719,6 +760,12 @@ export class NoteEngine {
         const y = t.ay + (b.y - t.ay) * t.s + t.dy;
         const w = b.w * t.s,
           h = b.h * t.s;
+        ctx.save();
+        if (t.r) {
+          ctx.translate(t.cx!, t.cy!);
+          ctx.rotate(t.r);
+          ctx.translate(-t.cx!, -t.cy!);
+        }
         ctx.lineWidth = 1.5 / this.zoom;
         ctx.setLineDash([6 / this.zoom, 4 / this.zoom]);
         ctx.strokeStyle = "#3478f6";
@@ -731,6 +778,37 @@ export class NoteEngine {
         ctx.arc(x + w, y + h, 9 / this.zoom, 0, Math.PI * 2);
         ctx.fill();
         ctx.stroke();
+        // rotate handle: a circle with a turning arrow
+        const u = 1 / this.zoom;
+        ctx.translate(x, y + h);
+        ctx.scale(u, u);
+        ctx.beginPath();
+        ctx.arc(0, 0, 12, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(0, 0, 5.5, -2.4, 2.2);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(-7.6, -5.8);
+        ctx.lineTo(-3.4, -4.6);
+        ctx.lineTo(-4.8, -0.6);
+        ctx.stroke();
+        ctx.restore();
+        if (t.r !== undefined && d?.mode === "rotate") {
+          const s = this.toScreen(page.id, { x: t.cx!, y: t.cy!, w: 0, h: 0 })!;
+          const deg = `${Math.round((t.r * 180) / Math.PI)}°`;
+          ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+          ctx.font = "600 14px -apple-system, system-ui, sans-serif";
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          ctx.fillStyle = "rgba(43,44,48,0.92)";
+          ctx.beginPath();
+          ctx.roundRect(s.x - 27, s.y - 14, 54, 28, 9);
+          ctx.fill();
+          ctx.fillStyle = "#fff";
+          ctx.fillText(deg, s.x, s.y + 0.5);
+        }
       }
     }
     if (this.taping) {
@@ -1075,7 +1153,7 @@ export class NoteEngine {
       else this.multi.fingers = Math.max(this.multi.fingers, this.touches.size + 1);
     }
 
-    if (e.pointerType === "mouse" && e.button !== 0) {
+    if (this.reading || (e.pointerType === "mouse" && e.button !== 0)) {
       this.startGesture(e, p);
       return;
     }
@@ -1137,19 +1215,21 @@ export class NoteEngine {
   }
 
   /** Is the screen point on the selection ("move") or on its scale handle ("scale")? */
-  private selectionHit(x: number, y: number): "move" | "scale" | null {
+  private selectionHit(x: number, y: number): "move" | "scale" | "rotate" | null {
     const sr = this.selectionScreenRect();
     if (!sr) return null;
     if ((x - (sr.x + sr.w)) ** 2 + (y - (sr.y + sr.h)) ** 2 < (HANDLE + 6) ** 2) return "scale";
+    if ((x - sr.x) ** 2 + (y - (sr.y + sr.h)) ** 2 < (HANDLE + 6) ** 2) return "rotate";
     const pad = 14;
     if (x >= sr.x - pad && x <= sr.x + sr.w + pad && y >= sr.y - pad && y <= sr.y + sr.h + pad) return "move";
     return null;
   }
 
-  private startDrag(pointerId: number, mode: "move" | "scale", p: { x: number; y: number }) {
+  private startDrag(pointerId: number, mode: "move" | "scale" | "rotate", p: { x: number; y: number }) {
     const page = this.selectionPage()!;
     const b = this.selection!.bbox;
     this.dragSel = { pointerId, page, mode, sx: p.x, sy: p.y, t: { dx: 0, dy: 0, s: 1, ax: b.x, ay: b.y } };
+    this.cb.onDragging?.(true);
     this.bump(page.id); // re-render cache without the selection
     this.requestRender();
     this.requestOverlay();
@@ -1215,6 +1295,8 @@ export class NoteEngine {
         size: isHl ? this.tools.hlSize : this.tools.penSize,
         sim: e.pointerType !== "pen",
         res: 1 / this.zoom,
+        t: Date.now(),
+        ...(!isHl && this.tools.penLine !== "solid" ? { dash: this.tools.penLine } : {}),
         points: [[hit.x, hit.y, pressure]],
       },
     };
@@ -1254,6 +1336,7 @@ export class NoteEngine {
     clearTimeout(live.holdTimer);
     live.holdTimer = window.setTimeout(() => {
       if (this.live !== live || live.shaped || live.stroke.points.length < 6) return;
+      if (this.crossOut(live)) return;
       const shape = recognizeShape(live.stroke.points);
       if (!shape) return;
       live.shaped = true;
@@ -1262,6 +1345,29 @@ export class NoteEngine {
       live.stroke = { ...live.stroke, points: shape.points, sim: false, shape: true };
       this.requestOverlay();
     }, 550);
+  }
+
+  /** Scribbled over something and held: remove what is underneath. */
+  private crossOut(live: NonNullable<NoteEngine["live"]>) {
+    if (live.stroke.kind !== "pen" || !isScribble(live.stroke.points)) return false;
+    const page = this.page(live.page.id)!;
+    const over: Stroke = { ...live.stroke, size: 9 };
+    const hits = new Set(
+      page.strokes
+        .filter((s) => {
+          // mostly covered; a long line that merely passes through stays
+          const step = Math.max(1, Math.floor(s.points.length / 30));
+          const pts = s.points.filter((_, i) => i % step === 0);
+          return pts.filter(([x, y]) => hitStroke(over, x, y, 0)).length >= pts.length * 0.5;
+        })
+        .map((s) => s.id),
+    );
+    if (!hits.size) return false;
+    this.live = null;
+    this.change(page.id, { strokes: page.strokes.filter((s) => !hits.has(s.id)) });
+    this.requestOverlay();
+    this.cb.onScribbled?.(hits.size);
+    return true;
   }
 
   private tapeRect() {
@@ -1373,6 +1479,16 @@ export class NoteEngine {
       if (d.mode === "move") {
         d.t.dx = (p.x - d.sx) / this.zoom;
         d.t.dy = (p.y - d.sy) / this.zoom;
+      } else if (d.mode === "rotate") {
+        const b = this.selection!.bbox;
+        d.t.cx = b.x + b.w / 2;
+        d.t.cy = b.y + b.h / 2;
+        const c = this.toScreen(d.page.id, { x: d.t.cx, y: d.t.cy, w: 0, h: 0 })!;
+        let r = Math.atan2(p.y - c.y, p.x - c.x) - Math.atan2(d.sy - c.y, d.sx - c.x);
+        r = Math.atan2(Math.sin(r), Math.cos(r)); // -180° … 180°
+        const step = Math.PI / 4;
+        const near = Math.round(r / step) * step;
+        d.t.r = Math.abs(r - near) < 0.06 ? near : r; // snaps to 45° steps
       } else {
         // scale by distance from the top-left corner (feels natural for flat selections too)
         const b = this.selection!.bbox;
@@ -1521,9 +1637,10 @@ export class NoteEngine {
     if (this.dragSel && this.dragSel.pointerId === e.pointerId) {
       const d = this.dragSel;
       this.dragSel = null;
+      this.cb.onDragging?.(false);
       const cur = this.page(d.page.id)!;
       const ids = this.selection?.ids ?? new Set<string>();
-      const moved = Math.abs(d.t.dx) + Math.abs(d.t.dy) > 0.5 || Math.abs(d.t.s - 1) > 0.01;
+      const moved = Math.abs(d.t.dx) + Math.abs(d.t.dy) > 0.5 || Math.abs(d.t.s - 1) > 0.01 || Math.abs(d.t.r ?? 0) > 0.005;
       if (moved && !cancelled) {
         this.change(cur.id, {
           strokes: cur.strokes.map((s) => (ids.has(s.id) ? transformStroke(s, d.t) : s)),
@@ -1552,6 +1669,10 @@ export class NoteEngine {
         if (m) this.cb.onMarkTap(m.page, m.mark);
         else if (tape) this.toggleTape(tape);
         else if (this.selection) this.clearSelection();
+        else {
+          const hit = this.hitPage(p.x, p.y);
+          if (hit) this.cb.onTap?.(hit.page, hit.x, hit.y);
+        }
       }
       if (cancelled) this.multi = null;
       if (!this.touches.size && this.multi) {

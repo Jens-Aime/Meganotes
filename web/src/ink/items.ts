@@ -50,13 +50,44 @@ export function textHeight(t: TextItem) {
   return wrapText(t).length * t.size * LINE_HEIGHT + TEXT_PAD * 2;
 }
 
-export function itemBBox(it: PageItem): BBox {
+/** The box of an item before it is rotated. */
+export function itemBox(it: PageItem): BBox {
   if (it.type !== "text") return { x: it.x, y: it.y, w: it.w, h: it.h };
   return { x: it.x, y: it.y, w: it.w, h: textHeight(it) };
 }
 
+/** The space an item takes up on the page. */
+export function itemBBox(it: PageItem): BBox {
+  const b = itemBox(it);
+  if (!it.rot) return b;
+  const c = Math.abs(Math.cos(it.rot)),
+    s = Math.abs(Math.sin(it.rot));
+  const w = b.w * c + b.h * s,
+    h = b.w * s + b.h * c;
+  return { x: b.x + (b.w - w) / 2, y: b.y + (b.h - h) / 2, w, h };
+}
+
+/** Draw an item turned around its centre. */
+function turned(ctx: CanvasRenderingContext2D, it: PageItem, draw: () => void) {
+  if (!it.rot) return draw();
+  const b = itemBox(it);
+  ctx.save();
+  ctx.translate(b.x + b.w / 2, b.y + b.h / 2);
+  ctx.rotate(it.rot);
+  ctx.translate(-b.x - b.w / 2, -b.y - b.h / 2);
+  draw();
+  ctx.restore();
+}
+
 export function hitItem(it: PageItem, x: number, y: number, slack = 0) {
-  const b = itemBBox(it);
+  const b = itemBox(it);
+  if (it.rot) {
+    const cx = b.x + b.w / 2,
+      cy = b.y + b.h / 2,
+      c = Math.cos(it.rot),
+      s = Math.sin(it.rot);
+    [x, y] = [cx + (x - cx) * c + (y - cy) * s, cy - (x - cx) * s + (y - cy) * c];
+  }
   return x >= b.x - slack && x <= b.x + b.w + slack && y >= b.y - slack && y <= b.y + b.h + slack;
 }
 
@@ -107,16 +138,16 @@ export function drawItems(
   if (!items?.length) return;
   // images at the bottom, typed text above them
   for (const it of items) {
-    if (it.type === "image" && !opts.exclude?.has(it.id)) drawImageItem(ctx, it, opts.onImage);
+    if (it.type === "image" && !opts.exclude?.has(it.id)) turned(ctx, it, () => drawImageItem(ctx, it, opts.onImage));
   }
   for (const it of items) {
-    if (it.type === "text" && !opts.exclude?.has(it.id)) drawTextItem(ctx, it);
+    if (it.type === "text" && !opts.exclude?.has(it.id)) turned(ctx, it, () => drawTextItem(ctx, it));
   }
 }
 
 /** Tape lies on top of everything, also the ink. */
 export function drawTapes(ctx: CanvasRenderingContext2D, items: PageItem[] | undefined, exclude?: Set<string>) {
-  for (const it of items ?? []) if (it.type === "tape" && !exclude?.has(it.id)) drawTape(ctx, it);
+  for (const it of items ?? []) if (it.type === "tape" && !exclude?.has(it.id)) turned(ctx, it, () => drawTape(ctx, it));
 }
 
 export function drawTape(ctx: CanvasRenderingContext2D, it: Omit<TapeItem, "id" | "type">) {

@@ -158,3 +158,65 @@ export async function pdfTexts(fileId: string): Promise<string[]> {
 export function pdfPageTransform(fileId: string, pageIndex: number): Promise<number[]> {
   return withDoc(fileId, async (doc) => (await doc.getPage(pageIndex + 1)).getViewport({ scale: 1 }).transform);
 }
+
+export interface OutlineEntry {
+  title: string;
+  depth: number;
+  pageIndex: number;
+}
+
+type Dest = string | unknown[] | null | undefined;
+
+async function destPage(doc: PDFDocumentProxy, dest: Dest): Promise<number | null> {
+  const d = typeof dest === "string" ? await doc.getDestination(dest) : dest;
+  const ref = d?.[0];
+  const i = typeof ref === "number" ? ref : ref ? await doc.getPageIndex(ref as Parameters<PDFDocumentProxy["getPageIndex"]>[0]) : -1;
+  return i >= 0 && i < doc.numPages ? i : null;
+}
+
+const outlines = new Map<string, Promise<OutlineEntry[]>>();
+
+/** Table of contents of a PDF, flattened. */
+export function pdfOutline(fileId: string): Promise<OutlineEntry[]> {
+  let o = outlines.get(fileId);
+  if (!o) {
+    o = withDoc(fileId, async (doc) => {
+      const out: OutlineEntry[] = [];
+      type Node = { title: string; dest: Dest; items: Node[] };
+      const walk = async (nodes: Node[], depth: number) => {
+        for (const n of nodes) {
+          if (out.length >= 1000 || depth > 8) return;
+          const pageIndex = await destPage(doc, n.dest).catch(() => null);
+          if (pageIndex !== null && n.title.trim()) out.push({ title: n.title.trim(), depth, pageIndex });
+          await walk(n.items ?? [], depth + 1);
+        }
+      };
+      await walk(((await doc.getOutline()) ?? []) as unknown as Node[], 0);
+      return out;
+    }).catch(() => []);
+    outlines.set(fileId, o);
+  }
+  return o;
+}
+
+export type PdfLink = { url: string } | { pageIndex: number };
+
+/** The link at a point of a PDF page, if there is one. */
+export function pdfLinkAt(fileId: string, pageIndex: number, x: number, y: number): Promise<PdfLink | null> {
+  return withDoc(fileId, async (doc) => {
+    const pg = await doc.getPage(pageIndex + 1);
+    const [a, b, c, d, e, f] = pg.getViewport({ scale: 1 }).transform;
+    for (const an of await pg.getAnnotations()) {
+      if (an.subtype !== "Link" || !Array.isArray(an.rect)) continue;
+      const [x1, y1, x2, y2] = an.rect;
+      const xs = [a * x1 + c * y1 + e, a * x2 + c * y2 + e],
+        ys = [b * x1 + d * y1 + f, b * x2 + d * y2 + f];
+      if (x < Math.min(...xs) - 3 || x > Math.max(...xs) + 3 || y < Math.min(...ys) - 3 || y > Math.max(...ys) + 3) continue;
+      // only ordinary web and mail addresses, a PDF comes from anywhere
+      if (typeof an.url === "string" && /^(https?|mailto):/i.test(an.url)) return { url: an.url };
+      const to = await destPage(doc, an.dest).catch(() => null);
+      if (to !== null) return { pageIndex: to };
+    }
+    return null;
+  }).catch(() => null);
+}
