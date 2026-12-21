@@ -141,8 +141,32 @@ function serveFile(req, res, path) {
 
 function send(res, status, data) {
   if (res.headersSent) return res.end();
-  res.setHeader("cache-control", "no-store");
-  res.writeHead(status, { "content-type": "application/json; charset=utf-8" }).end(JSON.stringify(data));
+  const answer = () => {
+    if (res.headersSent) return;
+    res.setHeader("cache-control", "no-store");
+    res.writeHead(status, { "content-type": "application/json; charset=utf-8" }).end(JSON.stringify(data));
+  };
+  if (status < 400) return answer();
+  readRest(res.req).then((all) => {
+    if (!all && !res.headersSent) res.setHeader("connection", "close");
+    answer();
+  });
+}
+
+const MAX_REST = 10 * 1024 * 1024;
+/**
+ * Safari never sees an answer that arrives while it is still sending ("Load failed").
+ * So a refused request is read to its end first, unless it is far too large.
+ */
+function readRest(req) {
+  if (req.complete || req.destroyed) return Promise.resolve(req.complete);
+  if (Number(req.headers["content-length"] ?? 0) > MAX_REST) return Promise.resolve(false);
+  return new Promise((done) => {
+    let size = 0;
+    req.on("data", (d) => (size += d.length) > MAX_REST && (req.pause(), done(false)));
+    for (const e of ["end", "close", "error"]) req.once(e, () => done(req.complete));
+    req.resume();
+  });
 }
 
 /** Errors in the shape the Anthropic SDK understands. */
@@ -431,5 +455,6 @@ const server = createServer(async (req, res) => {
 });
 server.requestTimeout = 5 * MINUTE;
 server.headersTimeout = 20_000;
+server.keepAliveTimeout = 65_000; // longer than the browser waits, so no request hits a closing connection
 server.listen(Number(env.PORT ?? 8080), () => console.log(`Meganotes on port ${server.address().port}, AI ${AI ? "on" : "off"}, syncing ${store ? "on" : "off"}`));
 for (const s of ["SIGTERM", "SIGINT"]) process.on(s, () => (server.close(() => (store?.close(), process.exit(0))), setTimeout(() => process.exit(0), 8000).unref()));

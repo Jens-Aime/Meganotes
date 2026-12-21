@@ -67,7 +67,10 @@ async function call(path: string, init: RequestInit = {}, allow: number[] = []):
     try {
       r = await fetch(`./api/sync/${path}`, { cache: "no-store", ...init });
     } catch {
-      throw new SyncError("offline");
+      // a short drop-out (lift, change of Wi-Fi) is not worth mentioning
+      if (attempt > 0 || !navigator.onLine) throw new SyncError("offline");
+      await new Promise((ok) => setTimeout(ok, 1000));
+      continue;
     }
     if (r.ok || allow.includes(r.status)) return r;
     if ((r.status === 429 || r.status === 502 || r.status === 503) && attempt < 3) {

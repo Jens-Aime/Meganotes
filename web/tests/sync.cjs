@@ -89,6 +89,8 @@ const dump = (p) =>
     };
   });
 async function equal(...devices) {
+  // an open notebook may just have saved its position
+  for (let i = 0; i < 3; i++) for (const p of devices) if ((await dump(p)).waiting) await sync(p);
   const [first, ...rest] = await Promise.all(devices.map(dump));
   eq(first.waiting, 0, "es wartet noch etwas");
   for (const o of rest) for (const k of Object.keys(first)) eq(o[k], first[k], `Geräte sind verschieden (${k})`);

@@ -170,8 +170,6 @@ export async function openStore(dir, { keepFree = 80 * 1024 * 1024 } = {}) {
         send(res, 405, { error: "Nicht erlaubt" });
       } catch (e) {
         if (!e.shown) throw e;
-        // don't leave the rest of an upload hanging on the connection
-        if (!req.complete) res.setHeader("connection", "close");
         send(res, e.status, { error: e.shown, ...e.data });
       }
     },

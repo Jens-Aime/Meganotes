@@ -261,6 +261,25 @@ test("Abgleich: nur angemeldet, nur aus der App, nichts außerhalb des Speichers
   assert.equal(codes.at(-1), 507);
 });
 
+test("eine Absage kommt erst, wenn alles gesendet ist (Safari sieht sie sonst nie)", async () => {
+  const { s, go } = await syncServer();
+  await go("POST", V);
+  for (const [path, method, status, size] of [
+    [`/api/sync/${V}/${R(1)}`, "PUT", 401, 4e6],
+    ["/api/ai/v1/messages", "POST", 401, 4e6],
+    ["/api/login", "POST", 413, 4e6],
+  ]) {
+    let sent = false;
+    const got = await new Promise((resolve, reject) => {
+      const req = request(s.url + path, { method, headers: { ...same, "x-base": "0", "content-length": size } }, (res) => resolve([res.statusCode, sent]));
+      req.on("error", reject);
+      req.write(Buffer.alloc(size - 1));
+      setTimeout(() => ((sent = true), req.end("x")), 300);
+    });
+    assert.deepEqual(got, [status, true], path);
+  }
+});
+
 test("Abgleich: voller Speicher und fehlendes Verzeichnis", async () => {
   const { go } = await syncServer({ KEEP_FREE_MB: "1e9" });
   await go("POST", V);

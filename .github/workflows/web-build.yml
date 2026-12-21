@@ -42,10 +42,9 @@ jobs:
       # several devices against a server of their own
       - run: node tests/sync.cjs
 
-  # The iPad runs Safari's engine. Only reports for now, does not stop a release.
+  # The iPad runs Safari's engine.
   safari:
     runs-on: ubuntu-latest
-    continue-on-error: true
     defaults:
       run:
         working-directory: web
@@ -63,7 +62,7 @@ jobs:
   # Publishes to fly.io once the GitHub secret FLY_API_TOKEN exists
   # (a deploy token from fly.io → app "meganotes" → Tokens).
   deploy:
-    needs: build
+    needs: [build, safari]
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     env:
