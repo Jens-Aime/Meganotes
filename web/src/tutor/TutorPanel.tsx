@@ -4,6 +4,7 @@ import { useSettings, MODELS } from "../model/settings";
 import { uid } from "../model/ids";
 import type { ChatTurn, PageContext } from "./claude";
 import { chat, checkPage, errorText, hasKey, modelLabel } from "./ai";
+import type { TutorHost } from "./tools";
 import { Icon } from "../ui/icons";
 
 interface Msg {
@@ -12,6 +13,7 @@ interface Msg {
   text: string;
   marks?: { id: string; kind: TutorMark["kind"]; text: string; n: number }[];
   image?: string;
+  actions?: string[];
   error?: boolean;
   pending?: boolean;
 }
@@ -33,6 +35,8 @@ export function TutorPanel({
   request,
   onClose,
   onOpenSettings,
+  host,
+  children,
 }: {
   notebookId: string;
   getContext: (scope: "page" | "selection") => Promise<{ ctx: PageContext; page: Page; preview: string } | null>;
@@ -42,6 +46,8 @@ export function TutorPanel({
   request: TutorRequest | null;
   onClose: () => void;
   onOpenSettings: () => void;
+  host?: TutorHost;
+  children?: React.ReactNode;
 }) {
   const s = useSettings();
   const [msgs, setMsgs] = useState<Msg[]>(() => conversations.get(notebookId) ?? []);
@@ -132,6 +138,9 @@ export function TutorPanel({
           page: got?.ctx,
           signal,
           onText: (d) => setMsgs((m) => m.map((x) => (x.id === reply.id ? { ...x, text: x.text + d } : x))),
+          host,
+          onAction: (label) =>
+            setMsgs((m) => m.map((x) => (x.id === reply.id ? { ...x, actions: [...(x.actions ?? []), label] } : x))),
         });
         setMsgs((m) => m.map((x) => (x.id === reply.id ? { ...x, pending: false } : x)));
       } catch (e) {
@@ -197,16 +206,32 @@ export function TutorPanel({
             </button>
           </div>
 
+          {children}
           <div className="tutor-msgs" ref={listRef}>
             {msgs.length === 0 && (
               <div className="tutor-empty">
                 <p>Schreib deine Aufgabe oder Mitschrift auf die Seite und tippe auf „Seite prüfen“.</p>
                 <p>Oder umkreise eine Stelle mit dem Lasso und frag gezielt nach.</p>
+                {s.provider === "anthropic" && (
+                  <p>
+                    Der Tutor kann auch im Notizbuch arbeiten, z. B. „Schreib mir drei Übungsaufgaben auf eine neue Seite“ oder
+                    „Schau dir Seite 1 an und erklär mir den Unterschied“.
+                  </p>
+                )}
               </div>
             )}
             {msgs.map((m) => (
               <div key={m.id} className={`msg ${m.role}${m.error ? " error" : ""}`}>
                 {m.image && <img className="msg-img" src={m.image} alt="Ausschnitt" />}
+                {m.actions && m.actions.length > 0 && (
+                  <div className="msg-actions">
+                    {m.actions.map((a, i) => (
+                      <span key={i} className={"action-chip" + (a.startsWith("Fehler") ? " bad" : "")}>
+                        {a}
+                      </span>
+                    ))}
+                  </div>
+                )}
                 {m.pending && !m.text ? (
                   <div className="typing">
                     <span />

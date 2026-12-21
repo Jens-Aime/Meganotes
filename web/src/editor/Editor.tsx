@@ -6,7 +6,9 @@ import { getSettings, updateSettings, useSettings } from "../model/settings";
 import { NoteEngine, type Selection, type ToolState } from "./engine";
 import { Toolbar, PEN_COLORS, PEN_SIZES, HL_COLORS, HL_SIZES, ERASER_SIZES, TEXT_SIZES } from "./Toolbar";
 import { TextEditor } from "./TextEditor";
-import { prepareImage } from "../ink/items";
+import { itemBBox, prepareImage, textHeight } from "../ink/items";
+import { strokeBBox, type BBox } from "../ink/geometry";
+import type { TutorHost } from "../tutor/tools";
 import { saveFile } from "../model/db";
 import { PageSidebar } from "./PageSidebar";
 import { TutorPanel, type TutorRequest } from "../tutor/TutorPanel";
@@ -74,6 +76,8 @@ export function Editor({
   const [editingTitle, setEditingTitle] = useState(false);
   const [editingText, setEditingText] = useState<{ pageId: string; item: TextItem; isNew: boolean } | null>(null);
   const imageRef = useRef<HTMLInputElement>(null);
+  /** page the tutor last worked on, so follow-up tool calls land there */
+  const focusIdx = useRef<number | null>(null);
   const saveTimers = useRef(new Map<string, number>());
   const pendingPages = useRef(new Map<string, Page>());
   const thumbTimer = useRef(0);
@@ -267,7 +271,8 @@ export function Editor({
     const ps = [...e.pages];
     ps.splice(after + 1, 0, p);
     setAllPages(ps, { ...n, pageIds: ps.map((x) => x.id), updatedAt: Date.now() });
-    setTimeout(() => e.scrollToPage(after + 1), 30);
+    e.scrollToPage(after + 1);
+    focusIdx.current = after + 1;
   };
 
   const duplicatePage = async (i = current) => {
@@ -373,21 +378,10 @@ export function Editor({
 
   // ---------------------------------------------------------------- tutor
 
-  const getContext = async (scope: "page" | "selection") => {
-    const e = engineRef.current;
-    if (!e) return null;
-    let page = e.pages[e.currentIndex()];
-    let region: { x: number; y: number; w: number; h: number } | undefined;
-    if (scope === "selection" && e.selection) {
-      page = e.selectionPage() ?? page;
-      const b = e.selection.bbox;
-      const pad = 24;
-      const x = Math.max(0, b.x - pad),
-        y = Math.max(0, b.y - pad);
-      region = { x, y, w: Math.min(page.width - x, b.w + pad * 2), h: Math.min(page.height - y, b.h + pad * 2) };
-    }
-    if (!page) return null;
-    const index = e.pages.indexOf(page);
+  /** Image + text of a page (or a region of it) for the AI. */
+  const pageContext = async (page: Page, region?: BBox) => {
+    const e = engineRef.current!;
+    const index = e.pages.findIndex((p) => p.id === page.id);
     const canvas = await renderPageImage(page, region ? 1200 : 1568, region);
     const img = await canvasToBase64(canvas);
     const pdfText = page.pdf ? await pdfPageText(page.pdf.fileId, page.pdf.pageIndex) : undefined;
@@ -398,9 +392,115 @@ export function Editor({
     const label = region
       ? `Ausschnitt (mit dem Lasso markiert) von Seite ${index + 1} im Notizbuch „${nbRef.current?.title ?? ""}“`
       : `Seite ${index + 1} von ${e.pages.length} im Notizbuch „${nbRef.current?.title ?? ""}“`;
-    const preview = canvas.toDataURL("image/jpeg", 0.7);
     const extra = typed ? `${pdfText ? pdfText + "\n" : ""}Getippter Text auf der Seite: ${typed}` : pdfText;
-    return { ctx: { ...img, pdfText: extra, label }, page, preview };
+    return { ctx: { ...img, pdfText: extra, label }, canvas };
+  };
+
+  const getContext = async (scope: "page" | "selection") => {
+    const e = engineRef.current;
+    if (!e) return null;
+    let page = e.pages[e.currentIndex()];
+    let region: BBox | undefined;
+    if (scope === "selection" && e.selection) {
+      page = e.selectionPage() ?? page;
+      const b = e.selection.bbox;
+      const pad = 24;
+      const x = Math.max(0, b.x - pad),
+        y = Math.max(0, b.y - pad);
+      region = { x, y, w: Math.min(page.width - x, b.w + pad * 2), h: Math.min(page.height - y, b.h + pad * 2) };
+    }
+    if (!page) return null;
+    const { ctx, canvas } = await pageContext(page, region);
+    return { ctx, page, preview: canvas.toDataURL("image/jpeg", 0.7) };
+  };
+
+  /** Lowest point of the content on a page (strokes, text, images). */
+  const contentBottom = (page: Page) => {
+    let bottom = 0;
+    for (const s of page.strokes) {
+      const b = strokeBBox(s);
+      bottom = Math.max(bottom, b.y + b.h);
+    }
+    for (const it of page.items ?? []) {
+      const b = itemBBox(it);
+      bottom = Math.max(bottom, b.y + b.h);
+    }
+    return bottom;
+  };
+
+  const TUTOR_INK = "#5b4bd6";
+
+  // what the tutor can do in the notebook (AI-first)
+  const host: TutorHost = {
+    beginTurn: () => {
+      focusIdx.current = null;
+    },
+    pageCount: () => engineRef.current?.pages.length ?? 0,
+    currentPage: () => (focusIdx.current ?? engineRef.current?.currentIndex() ?? 0) + 1,
+    lookAtPage: async (n) => {
+      const page = engineRef.current?.pages[n - 1];
+      return page ? (await pageContext(page)).ctx : null;
+    },
+    writeOnPage: async (n, text, where) => {
+      const e = engineRef.current!;
+      let idx = n - 1;
+      if (where === "new_page") {
+        await addPage(e.pages.length - 1);
+        idx = e.pages.length - 1;
+      }
+      let page = e.pages[idx];
+      const x = page.template === "lined" ? 68 : 44;
+      const w = page.width - x - 40;
+      const draft: TextItem = { id: uid(), type: "text", x, y: 0, w, text, size: 14, color: TUTOR_INK };
+      const h = textHeight(draft);
+      let y = where === "top" || where === "new_page" ? 44 : Math.max(44, contentBottom(page) + 18);
+      if (y + h > page.height - 24 && where === "below") {
+        await addPage(idx);
+        idx += 1;
+        page = e.pages[idx];
+        y = 44;
+      }
+      const item = { ...draft, y };
+      e.addContent(page.id, { items: [item] });
+      focusIdx.current = idx;
+      e.scrollToPage(idx);
+      setTimeout(() => e.revealRegion(page.id, { x, y, w, h }), 60);
+      return idx + 1;
+    },
+    addPage: async (title) => {
+      const e = engineRef.current!;
+      const idx = e.currentIndex();
+      await addPage(idx);
+      const page = e.pages[idx + 1];
+      if (title?.trim()) {
+        e.addContent(page.id, {
+          items: [
+            {
+              id: uid(),
+              type: "text",
+              x: page.template === "lined" ? 68 : 44,
+              y: 36,
+              w: page.width - 110,
+              text: title.trim(),
+              size: 22,
+              color: TUTOR_INK,
+            },
+          ],
+        });
+      }
+      return idx + 2;
+    },
+    goToPage: (n) => {
+      focusIdx.current = n - 1;
+      engineRef.current?.scrollToPage(n - 1);
+    },
+    markRegion: (n, r, kind, text) => {
+      const e = engineRef.current!;
+      const page = e.pages[n - 1];
+      if (!page) return;
+      setMarks(page, [...(page.marks ?? []), { id: uid(), kind, text, ...r }]);
+      e.scrollToPage(n - 1);
+    },
   };
 
   const setMarks = (page: Page, marks: TutorMark[]) => {
@@ -632,6 +732,7 @@ export function Editor({
             request={tutorReq}
             onClose={() => setShowTutor(false)}
             onOpenSettings={onOpenSettings}
+            host={host}
           />
         )}
       </div>

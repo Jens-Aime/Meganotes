@@ -1,5 +1,6 @@
 import Anthropic from "@anthropic-ai/sdk";
 import type { HintLevel, ModelId } from "../model/settings";
+import { TOOL_GUIDE, TOOLS, runTool, type TutorHost } from "./tools";
 
 export interface ChatTurn {
   role: "user" | "assistant";
@@ -183,6 +184,9 @@ export async function chat(opts: {
   page?: PageContext;
   onText: (delta: string) => void;
   signal?: AbortSignal;
+  /** notebook tools (AI-first); without a host the tutor only talks */
+  host?: TutorHost;
+  onAction?: (label: string) => void;
 }): Promise<string> {
   const messages: Anthropic.Beta.BetaMessageParam[] = opts.history.map((t) => ({ role: t.role, content: t.text }));
   const content: Anthropic.Beta.BetaContentBlockParam[] = [];
@@ -193,21 +197,44 @@ export async function chat(opts: {
   content.push({ type: "text", text: opts.question });
   messages.push({ role: "user", content });
 
-  const stream = client(opts.apiKey).beta.messages.stream(
-    {
-      model: opts.model,
-      max_tokens: 16000,
-      system: systemPrompt(opts.level),
-      output_config: { effort: "medium" },
-      ...fallbackParams(opts.model),
-      messages,
-    },
-    { signal: opts.signal },
-  );
-  stream.on("text", (t) => opts.onText(t));
-  const final = await stream.finalMessage();
-  if (final.stop_reason === "refusal") throw new Error("Claude hat diese Anfrage abgelehnt.");
-  return final.content.flatMap((b) => (b.type === "text" ? [b.text] : [])).join("");
+  const system = systemPrompt(opts.level) + (opts.host ? TOOL_GUIDE : "");
+  opts.host?.beginTurn?.();
+  let text = "";
+  // agentic loop: the tutor may look at pages, write, mark … then answer
+  for (let round = 0; round < 8; round++) {
+    const stream = client(opts.apiKey).beta.messages.stream(
+      {
+        model: opts.model,
+        max_tokens: 16000,
+        system,
+        output_config: { effort: "medium" },
+        ...fallbackParams(opts.model),
+        ...(opts.host ? { tools: TOOLS } : {}),
+        messages,
+      },
+      { signal: opts.signal },
+    );
+    stream.on("text", (t) => opts.onText(t));
+    const final = await stream.finalMessage();
+    if (final.stop_reason === "refusal") throw new Error("Claude hat diese Anfrage abgelehnt.");
+    text += final.content.flatMap((b) => (b.type === "text" ? [b.text] : [])).join("");
+    const calls = final.content.filter((b): b is Anthropic.Beta.BetaToolUseBlock => b.type === "tool_use");
+    if (final.stop_reason !== "tool_use" || !calls.length || !opts.host) break;
+    // keep the assistant turn exactly as returned (incl. thinking blocks)
+    messages.push({ role: "assistant", content: final.content as Anthropic.Beta.BetaContentBlockParam[] });
+    const results: Anthropic.Beta.BetaToolResultBlockParam[] = [];
+    for (const call of calls) {
+      const r = await runTool(opts.host, call.name, (call.input ?? {}) as Record<string, unknown>);
+      opts.onAction?.(r.label);
+      results.push({ type: "tool_result", tool_use_id: call.id, content: r.content, is_error: r.isError });
+    }
+    messages.push({ role: "user", content: results });
+    if (text && !text.endsWith("\n")) {
+      text += "\n\n";
+      opts.onText("\n\n");
+    }
+  }
+  return text;
 }
 
 export async function canvasToBase64(c: HTMLCanvasElement): Promise<Pick<PageContext, "imageBase64" | "mediaType">> {

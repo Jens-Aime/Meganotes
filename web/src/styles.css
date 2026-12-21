@@ -1271,3 +1271,21 @@ button:disabled {
   width: 16px;
   height: 16px;
 }
+.msg-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-bottom: 6px;
+}
+.action-chip {
+  font-size: 12px;
+  padding: 3px 8px;
+  border-radius: 10px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 500;
+}
+.action-chip.bad {
+  background: #fdecec;
+  color: #8a1f1f;
+}

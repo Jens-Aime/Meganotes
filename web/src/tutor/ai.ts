@@ -2,6 +2,7 @@
 import type { Settings } from "../model/settings";
 import { chat as claudeChat, checkPage as claudeCheck, friendlyError, type ChatTurn, type PageContext } from "./claude";
 import { orChat, orCheckPage, openRouterError } from "./openrouter";
+import type { TutorHost } from "./tools";
 
 export function hasKey(s: Settings) {
   return s.provider === "openrouter" ? !!s.openrouterKey : !!s.apiKey;
@@ -20,10 +21,19 @@ export function checkPage(s: Settings, page: PageContext, signal?: AbortSignal) 
 
 export function chat(
   s: Settings,
-  o: { history: ChatTurn[]; question: string; page?: PageContext; onText: (d: string) => void; signal?: AbortSignal },
+  o: {
+    history: ChatTurn[];
+    question: string;
+    page?: PageContext;
+    onText: (d: string) => void;
+    signal?: AbortSignal;
+    host?: TutorHost;
+    onAction?: (label: string) => void;
+  },
 ) {
   if (s.provider === "openrouter") {
-    return orChat({ apiKey: s.openrouterKey, model: s.openrouterModel, level: s.hintLevel, ...o });
+    const { host: _h, onAction: _a, ...rest } = o;
+    return orChat({ apiKey: s.openrouterKey, model: s.openrouterModel, level: s.hintLevel, ...rest });
   }
   return claudeChat({ apiKey: s.apiKey, model: s.model, level: s.hintLevel, ...o });
 }
