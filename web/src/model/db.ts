@@ -1,5 +1,5 @@
 import { openDB, type DBSchema, type IDBPDatabase } from "idb";
-import type { Folder, Notebook, Page, StoredFile, Template } from "./types";
+import type { Folder, Notebook, Page, Point, StoredFile, Stroke, Template } from "./types";
 import { A4 } from "./types";
 import { uid } from "./ids";
 
@@ -8,13 +8,49 @@ interface MegaDB extends DBSchema {
   pages: { key: string; value: Page; indexes: { byNotebook: string } };
   files: { key: string; value: StoredFile };
   folders: { key: string; value: Folder };
+  /** rendered page previews, so opening the library doesn't re-render every PDF */
+  thumbs: { key: string; value: { id: string; key: string; url: string } };
+  /** text of each PDF page, for searching (key = file id) */
+  texts: { key: string; value: { id: string; pages: string[] } };
+}
+
+// Strokes are stored with their points packed into a Float32Array. Writing a full
+// page is many times faster that way, so saving doesn't interrupt the pencil.
+// Strokes never change once drawn, so each one is packed only once.
+const packed = new WeakMap<Stroke, Stroke>();
+
+export function packPage(p: Page): Page {
+  return {
+    ...p,
+    strokes: p.strokes.map((s) => {
+      let k = packed.get(s);
+      if (!k) {
+        k = { ...s, points: new Float32Array(s.points.flat()) as unknown as Point[] };
+        packed.set(s, k);
+      }
+      return k;
+    }),
+  };
+}
+
+export function unpackPage(p: Page): Page {
+  return {
+    ...p,
+    strokes: p.strokes.map((s) => {
+      const raw = s.points as unknown;
+      if (!(raw instanceof Float32Array)) return s; // saved by an older version
+      const points: Point[] = [];
+      for (let i = 0; i < raw.length; i += 3) points.push([raw[i], raw[i + 1], raw[i + 2]]);
+      return { ...s, points };
+    }),
+  };
 }
 
 let dbp: Promise<IDBPDatabase<MegaDB>> | null = null;
 
-function db() {
+export function db() {
   if (!dbp) {
-    dbp = openDB<MegaDB>("meganotes", 2, {
+    dbp = openDB<MegaDB>("meganotes", 3, {
       upgrade(d, oldVersion) {
         if (oldVersion < 1) {
           d.createObjectStore("notebooks", { keyPath: "id" });
@@ -23,6 +59,18 @@ function db() {
           d.createObjectStore("files", { keyPath: "id" });
         }
         if (oldVersion < 2) d.createObjectStore("folders", { keyPath: "id" });
+        if (oldVersion < 3) {
+          d.createObjectStore("thumbs", { keyPath: "id" });
+          d.createObjectStore("texts", { keyPath: "id" });
+        }
+      },
+      // a newer version of the app wants to upgrade in another tab: let it
+      blocking(_cur, _next, ev) {
+        (ev.target as IDBDatabase).close();
+        dbp = null;
+      },
+      terminated() {
+        dbp = null;
       },
     });
   }
@@ -56,33 +104,59 @@ export async function saveNotebook(nb: Notebook) {
 export async function getPages(nb: Notebook): Promise<Page[]> {
   const d = await db();
   const pages = await Promise.all(nb.pageIds.map((id) => d.get("pages", id)));
-  return pages.filter((p): p is Page => !!p);
+  return pages.filter((p): p is Page => !!p).map(unpackPage);
 }
 
 export async function getPage(id: string) {
-  return (await db()).get("pages", id);
+  const p = await (await db()).get("pages", id);
+  return p && unpackPage(p);
 }
 
 export async function savePage(p: Page) {
-  await (await db()).put("pages", p);
+  await (await db()).put("pages", packPage(p));
 }
 
 export async function deletePage(id: string) {
   await (await db()).delete("pages", id);
 }
 
+/** Permanently removes a notebook with its pages, PDFs and images. */
 export async function deleteNotebook(nb: Notebook) {
   const d = await db();
-  const tx = d.transaction(["notebooks", "pages", "files"], "readwrite");
+  const tx = d.transaction(["notebooks", "pages", "files", "thumbs", "texts"], "readwrite");
   const fileIds = new Set<string>();
   for (const pid of nb.pageIds) {
     const p = await tx.objectStore("pages").get(pid);
     if (p?.pdf) fileIds.add(p.pdf.fileId);
     for (const it of p?.items ?? []) if (it.type === "image") fileIds.add(it.fileId);
     await tx.objectStore("pages").delete(pid);
+    await tx.objectStore("thumbs").delete(pid);
   }
-  for (const f of fileIds) await tx.objectStore("files").delete(f);
+  for (const f of fileIds) {
+    await tx.objectStore("files").delete(f);
+    await tx.objectStore("texts").delete(f);
+  }
   await tx.objectStore("notebooks").delete(nb.id);
+  await tx.done;
+}
+
+export const TRASH_DAYS = 30;
+
+/** Empties notebooks that have been in the trash for more than TRASH_DAYS. */
+export async function purgeTrash() {
+  const limit = Date.now() - TRASH_DAYS * 86400000;
+  for (const nb of await (await db()).getAll("notebooks")) {
+    if (nb.trashedAt && nb.trashedAt < limit) await deleteNotebook(nb);
+  }
+}
+
+/** Adds pages (and the PDF they come from) to a notebook in one step. */
+export async function addPages(nb: Notebook, pages: Page[], file?: StoredFile) {
+  const d = await db();
+  const tx = d.transaction(["notebooks", "pages", "files"], "readwrite");
+  if (file) void tx.objectStore("files").put(file);
+  for (const p of pages) void tx.objectStore("pages").put(packPage(p));
+  void tx.objectStore("notebooks").put(nb);
   await tx.done;
 }
 
@@ -145,6 +219,8 @@ export async function createNotebook(opts: {
   pages?: Page[];
   folderId?: string | null;
   createdAt?: number;
+  /** the PDF the pages come from; stored together with them or not at all */
+  file?: StoredFile;
 }): Promise<Notebook> {
   const id = uid();
   const pages = opts.pages ?? [newPage(id, opts.template, opts.paper)];
@@ -158,10 +234,6 @@ export async function createNotebook(opts: {
     updatedAt: opts.createdAt ?? Date.now(),
     folderId: opts.folderId ?? null,
   };
-  const d = await db();
-  const tx = d.transaction(["notebooks", "pages"], "readwrite");
-  for (const p of pages) await tx.objectStore("pages").put(p);
-  await tx.objectStore("notebooks").put(nb);
-  await tx.done;
+  await addPages(nb, pages, opts.file);
   return nb;
 }

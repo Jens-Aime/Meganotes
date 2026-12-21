@@ -1,8 +1,11 @@
-import { useRef, useState } from "react";
-import { createBackup, restoreBackup } from "../model/backup";
-import { downloadBytes } from "../pdf/export";
+import { useEffect, useRef, useState } from "react";
+import { createBackup, lastBackup, markBackup, restoreBackup } from "../model/backup";
+import { downloadBlob } from "../pdf/export";
 import { HINT_LEVELS, MODELS, OPEN_MODELS, updateSettings, useSettings } from "../model/settings";
 import { Dialog } from "./Menu";
+
+const size = (n: number) =>
+  n > 1e9 ? `${(n / 1e9).toFixed(1).replace(".", ",")} GB` : n > 1e6 ? `${Math.round(n / 1e6)} MB` : `${Math.max(1, Math.round(n / 1e3))} KB`;
 
 export function SettingsDialog({ onClose }: { onClose: () => void }) {
   const s = useSettings();
@@ -10,6 +13,15 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
   const [orKey, setOrKey] = useState(s.openrouterKey);
   const [show, setShow] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
+  const [backup, setBackup] = useState<Blob | null>(null);
+  const [usage, setUsage] = useState<{ used: number; quota: number } | null>(null);
+  const last = lastBackup();
+  useEffect(() => {
+    navigator.storage?.estimate?.().then(
+      (e) => e.quota && setUsage({ used: e.usage ?? 0, quota: e.quota }),
+      () => {},
+    );
+  }, []);
   const restoreRef = useRef<HTMLInputElement>(null);
 
   const save = () => {
@@ -20,7 +32,8 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
   return (
     <Dialog
       title="Einstellungen"
-      onClose={onClose}
+      cancel={false}
+      onClose={save}
       footer={
         <button className="link strong" onClick={save}>
           Fertig
@@ -207,39 +220,54 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
           Home-Bildschirm“ hinzu, dann bleiben die Daten zuverlässiger erhalten.
         </p>
         <div className="row" style={{ marginTop: 10 }}>
-          <button
-            className="btn"
-            disabled={!!busy}
-            onClick={async () => {
-              setBusy("Sicherung wird erstellt …");
-              try {
-                const blob = await createBackup();
-                const date = new Date().toISOString().slice(0, 10);
-                downloadBytes(new Uint8Array(await blob.arrayBuffer()), `Meganotes-Sicherung-${date}.json`, "application/json");
-              } catch (e) {
-                alert("Sicherung fehlgeschlagen: " + (e instanceof Error ? e.message : e));
-              } finally {
-                setBusy(null);
-              }
-            }}
-          >
-            Sicherung herunterladen
-          </button>
+          {backup ? (
+            // second tap on purpose: the iPad only opens the share sheet right after a tap
+            <button
+              className="btn primary"
+              onClick={() => {
+                downloadBlob(backup, `Meganotes-Sicherung-${new Date().toISOString().slice(0, 10)}.meganotes`);
+                markBackup();
+                setBackup(null);
+              }}
+            >
+              Sicherung speichern ({size(backup.size)})
+            </button>
+          ) : (
+            <button
+              className="btn"
+              disabled={!!busy}
+              onClick={async () => {
+                setBusy("Sicherung wird erstellt …");
+                try {
+                  setBackup(await createBackup());
+                } catch (e) {
+                  alert("Sicherung fehlgeschlagen: " + (e instanceof Error ? e.message : e));
+                } finally {
+                  setBusy(null);
+                }
+              }}
+            >
+              Sicherung erstellen
+            </button>
+          )}
           <button className="btn" disabled={!!busy} onClick={() => restoreRef.current?.click()}>
             Sicherung einspielen
           </button>
           {busy && <span className="hint">{busy}</span>}
         </div>
+        <p className="hint">
+          {last ? `Letzte Sicherung: ${new Date(last).toLocaleDateString("de-DE")}` : "Noch keine Sicherung gespeichert"}
+          {usage && ` · Belegt: ${size(usage.used)} von etwa ${size(usage.quota)}`}
+        </p>
         <input
           ref={restoreRef}
           type="file"
-          accept="application/json,.json"
           hidden
           onChange={async (e) => {
             const f = e.target.files?.[0];
             e.target.value = "";
             if (!f) return;
-            if (!confirm("Sicherung einspielen? Notizbücher aus der Sicherung ersetzen gleichnamige Versionen auf diesem Gerät.")) return;
+            if (!confirm("Sicherung einspielen? Hefte aus der Sicherung ersetzen ihren jetzigen Stand auf diesem Gerät. Alle anderen Hefte bleiben.")) return;
             setBusy("Sicherung wird eingespielt …");
             try {
               const r = await restoreBackup(f);
@@ -254,7 +282,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
           }}
         />
       </section>
-      <p className="version">Meganotes Web · Version 0.2</p>
+      <p className="version">Meganotes Web · Version 0.3</p>
     </Dialog>
   );
 }

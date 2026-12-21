@@ -5,7 +5,7 @@
 
 import type { Page, PageItem, PenKind, Point, Stroke, TextItem, TutorMark } from "../model/types";
 import { uid } from "../model/ids";
-import { drawLiveStroke, drawStrokes, drawTemplate, isDark, strokePath } from "../ink/render";
+import { drawLiveStroke, drawStrokes, drawTemplate, isDark } from "../ink/render";
 import { drawPageContent, renderBase, renderInk } from "../ink/pageRender";
 import { hitStroke, strokeBBox, strokeInLasso, unionBBox, pointInPolygon, type BBox } from "../ink/geometry";
 import { drawItems, hitItem, itemBBox } from "../ink/items";
@@ -235,6 +235,11 @@ export class NoteEngine {
     }
     this.computeLayout();
     this.requestRender();
+  }
+
+  /** Is something being drawn, erased or moved right now? */
+  get active() {
+    return !!(this.live || this.erasing || this.lasso || this.dragSel || this.ephLive);
   }
 
   page(id: string) {
@@ -724,21 +729,26 @@ export class NoteEngine {
     const prev = this.versions.get(page.id) ?? 0;
     this.versions.set(page.id, prev + 1);
     if (incremental && e && e.version === prev) {
-      // fast path: paint the new stroke onto the cached bitmap
+      // fast path: paint the new stroke onto the cached bitmap …
       const ctx = e.ink.getContext("2d")!;
       ctx.setTransform(e.scale, 0, 0, e.scale, 0, 0);
-      if (incremental.kind === "highlighter") {
-        ctx.save();
-        ctx.globalAlpha = 0.38;
-        if (!isDark(np.paper)) ctx.globalCompositeOperation = "multiply";
-        ctx.fillStyle = incremental.color;
-        ctx.fill(strokePath(incremental));
-        ctx.restore();
-      } else {
-        ctx.fillStyle = incremental.color;
-        ctx.fill(strokePath(incremental));
-      }
+      drawStrokes(ctx, [incremental], isDark(np.paper));
       e.version = prev + 1;
+      // … and onto the screen, instead of redrawing everything after each stroke
+      if (!this.raf && !this.interacting && !np.marks?.length) {
+        const r = this.pageScreenRect(np)!;
+        const m = this.mctx;
+        const k = this.dpr * this.zoom;
+        m.save();
+        m.setTransform(k, 0, 0, k, r.x * this.dpr, r.y * this.dpr);
+        m.beginPath();
+        m.rect(0, 0, np.width, np.height);
+        m.clip();
+        drawStrokes(m, [incremental], isDark(np.paper));
+        m.restore();
+        this.cb.onPageChanged(np);
+        return;
+      }
     }
     this.cb.onPageChanged(np);
     this.requestRender();
@@ -1460,8 +1470,7 @@ export class NoteEngine {
         const pts = it.pts.filter((p) => now - p[2] < 800);
         if (!pts.length) continue;
         ctx.save();
-        ctx.lineCap = "round";
-        ctx.lineJoin = "round";
+        ctx.lineCap = "butt"; // round caps would show as dots where segments overlap
         ctx.shadowColor = "rgba(255,40,40,0.9)";
         ctx.shadowBlur = 12 * dpr;
         for (let i = 1; i < pts.length; i++) {

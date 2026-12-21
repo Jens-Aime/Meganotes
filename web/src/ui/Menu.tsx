@@ -73,7 +73,7 @@ export function Popover({
   );
 }
 
-export function Dialog({ title, onClose, children, footer }: { title: string; onClose: () => void; children: ReactNode; footer?: ReactNode }) {
+export function Dialog({ title, onClose, children, footer, cancel = true }: { cancel?: boolean; title: string; onClose: () => void; children: ReactNode; footer?: ReactNode }) {
   useEffect(() => {
     const k = (e: KeyboardEvent) => e.key === "Escape" && onClose();
     window.addEventListener("keydown", k);
@@ -83,9 +83,13 @@ export function Dialog({ title, onClose, children, footer }: { title: string; on
     <div className="dialog-backdrop" onPointerDown={(e) => e.target === e.currentTarget && onClose()}>
       <div className="dialog" role="dialog" aria-label={title}>
         <div className="dialog-head">
-          <button className="link" onClick={onClose}>
-            Abbrechen
-          </button>
+          {cancel ? (
+            <button className="link" onClick={onClose}>
+              Abbrechen
+            </button>
+          ) : (
+            <span />
+          )}
           <h2>{title}</h2>
           <div className="dialog-head-right">{footer}</div>
         </div>

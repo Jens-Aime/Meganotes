@@ -11,7 +11,11 @@ import {
   saveNotebook,
 } from "../model/db";
 import { uid } from "../model/ids";
-import { importPdf } from "../pdf/pdf";
+import { importPdf, pdfTexts } from "../pdf/pdf";
+import { purgeTrash, TRASH_DAYS } from "../model/db";
+import { searchPages, type Hit } from "../model/search";
+import { lastBackup } from "../model/backup";
+import { useSaveError } from "../model/saver";
 import { Icon } from "../ui/icons";
 import { Thumb } from "../ui/Thumb";
 import { NewNotebookDialog } from "./NewNotebookDialog";
@@ -20,7 +24,11 @@ import { Menu, type MenuItem } from "../ui/Menu";
 
 const FOLDER_KEY = "meganotes.folder";
 
-export function Library({ onOpen, onOpenSettings }: { onOpen: (id: string) => void; onOpenSettings: () => void }) {
+const SNOOZE_KEY = "meganotes.backupSnooze";
+const DAY = 86400000;
+const natural = new Intl.Collator("de", { numeric: true });
+
+export function Library({ onOpen, onOpenSettings }: { onOpen: (id: string, page?: number) => void; onOpenSettings: () => void }) {
   const [notebooks, setNotebooks] = useState<Notebook[] | null>(null);
   const [folders, setFolders] = useState<Folder[]>([]);
   const [folderId, setFolderIdState] = useState<string | null>(() => {
@@ -36,6 +44,18 @@ export function Library({ onOpen, onOpenSettings }: { onOpen: (id: string) => vo
   const [menu, setMenu] = useState<{ rect: DOMRect; items: MenuItem[] } | null>(null);
   const [query, setQuery] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [trash, setTrash] = useState(false);
+  const [hits, setHits] = useState<{ q: string; list: Hit[]; done: boolean } | null>(null);
+  const [dragging, setDragging] = useState(false);
+  const saveError = useSaveError();
+  const [snoozed, setSnoozed] = useState(() => {
+    try {
+      return Number(localStorage.getItem(SNOOZE_KEY)) || 0;
+    } catch {
+      return 0;
+    }
+  });
   const fileRef = useRef<HTMLInputElement>(null);
 
   const setFolderId = (id: string | null) => {
@@ -59,6 +79,9 @@ export function Library({ onOpen, onOpenSettings }: { onOpen: (id: string) => vo
 
   useEffect(() => {
     void reload();
+    void purgeTrash()
+      .then(reload)
+      .catch(() => {});
   }, []);
 
   const folder = folders.find((f) => f.id === folderId) ?? null;
@@ -73,29 +96,80 @@ export function Library({ onOpen, onOpenSettings }: { onOpen: (id: string) => vo
     if (path.length > 20) break;
   }
 
-  const onPdf = async (file: File | undefined) => {
-    if (!file) return;
-    setBusy("PDF wird importiert …");
-    try {
-      const { pages } = await importPdf(file);
-      const nb = await createNotebook({
-        title: file.name.replace(/\.pdf$/i, ""),
-        cover: folder?.color ?? "#3a3a3a",
-        template: "blank",
-        paper: "#ffffff",
-        pages,
-        folderId,
-      });
-      onOpen(nb.id);
-    } catch (e) {
-      alert("Die PDF konnte nicht importiert werden: " + (e instanceof Error ? e.message : e));
-    } finally {
-      setBusy(null);
+  /** Import one or many PDFs into the current folder; a broken file doesn't stop the rest. */
+  const onPdfs = async (list: File[]) => {
+    const files = list
+      .filter((f) => f.type === "application/pdf" || /\.pdf$/i.test(f.name))
+      .sort((a, b) => natural.compare(a.name, b.name));
+    if (!files.length) {
+      if (list.length) setNotice("Das sind keine PDF-Dateien.");
+      return;
     }
+    const failed: string[] = [];
+    const created: { id: string; fileId: string }[] = [];
+    const t0 = Date.now() - files.length;
+    for (const [i, f] of files.entries()) {
+      setBusy(files.length > 1 ? `PDF ${i + 1} von ${files.length} wird importiert …` : "PDF wird importiert …");
+      try {
+        const { file, pages } = await importPdf(f);
+        const nb = await createNotebook({
+          title: f.name.replace(/\.pdf$/i, ""),
+          cover: folder?.color ?? "#3a3a3a",
+          template: "blank",
+          paper: "#ffffff",
+          pages,
+          file,
+          folderId,
+          createdAt: t0 + i,
+        });
+        created.push({ id: nb.id, fileId: file.id });
+      } catch (e) {
+        const full = (e as DOMException)?.name === "QuotaExceededError";
+        failed.push(`${f.name}: ${full ? "Der Speicher ist voll." : e instanceof Error ? e.message : e}`);
+        if (full) break;
+      }
+    }
+    setBusy(null);
+    if (failed.length) alert(`${created.length} von ${files.length} PDFs importiert.\n\nNicht importiert:\n${failed.join("\n")}`);
+    else if (files.length > 1) setNotice(`${created.length} PDFs importiert.`);
+    // read the text in the background so the search finds it later
+    void (async () => {
+      for (const c of created) await pdfTexts(c.fileId);
+    })();
+    if (files.length === 1 && created.length) onOpen(created[0].id);
+    else void reload();
   };
+
+  useEffect(() => {
+    if (!notice) return;
+    const t = setTimeout(() => setNotice(null), 4000);
+    return () => clearTimeout(t);
+  }, [notice]);
 
   const q = query.trim().toLowerCase();
   const all = (notebooks ?? []).filter((n) => !n.trashedAt);
+  const trashed = (notebooks ?? []).filter((n) => n.trashedAt).sort((a, b) => b.trashedAt! - a.trashedAt!);
+
+  // search inside PDFs and typed text, once the query is specific enough
+  useEffect(() => {
+    if (q.length < 3 || trash) return setHits(null);
+    let stop = false;
+    const t = setTimeout(async () => {
+      setHits({ q, list: [], done: false });
+      const active = (notebooks ?? []).filter((n) => !n.trashedAt);
+      await searchPages(active, q, (list) => !stop && setHits({ q, list, done: false }), () => stop).catch(() => {});
+      if (!stop) setHits((h) => h && { ...h, done: true });
+    }, 350);
+    return () => {
+      stop = true;
+      clearTimeout(t);
+    };
+  }, [q, notebooks, trash]);
+
+  const oldest = Math.min(Infinity, ...all.map((n) => n.createdAt));
+  const askBackup =
+    !q && !trash && !folderId && all.length > 0 && Date.now() - Math.max(lastBackup(), oldest) > 7 * DAY && Date.now() > snoozed;
+
   // inside a folder keep the order the notebooks were created in (Vorlesung, Übungen, …);
   // at the top level the most recently used come first
   const items = q
@@ -144,7 +218,7 @@ export function Library({ onOpen, onOpenSettings }: { onOpen: (id: string) => vo
     { label: "Notizbuch", icon: <Icon.plus />, onClick: () => setCreating(true) },
     { label: "Modul (Uni-Fach mit Heften)", icon: <Icon.pages />, onClick: () => setCreatingFolder("module") },
     { label: "Ordner", icon: <Icon.folder />, onClick: () => setCreatingFolder("folder") },
-    { label: "PDF importieren", icon: <Icon.file />, onClick: () => fileRef.current?.click() },
+    { label: "PDFs importieren", icon: <Icon.file />, onClick: () => fileRef.current?.click() },
   ];
 
   const cardItems = (nb: Notebook, rect: DOMRect): MenuItem[] => [
@@ -186,14 +260,35 @@ export function Library({ onOpen, onOpenSettings }: { onOpen: (id: string) => vo
         ]
       : []),
     {
-      label: "Löschen",
+      label: "In den Papierkorb",
       danger: true,
       icon: <Icon.trash />,
       onClick: async () => {
-        if (confirm(`„${nb.title}“ wirklich löschen? Das kann nicht rückgängig gemacht werden.`)) {
-          await deleteNotebook(nb);
-          void reload();
-        }
+        await saveNotebook({ ...nb, trashedAt: Date.now() });
+        setNotice(`„${nb.title}“ liegt jetzt im Papierkorb.`);
+        void reload();
+      },
+    },
+  ];
+
+  const trashItems = (nb: Notebook): MenuItem[] => [
+    {
+      label: "Wiederherstellen",
+      icon: <Icon.undo />,
+      onClick: async () => {
+        const home = folders.some((f) => f.id === nb.folderId) ? nb.folderId : null;
+        await saveNotebook({ ...nb, trashedAt: null, folderId: home });
+        void reload();
+      },
+    },
+    {
+      label: "Endgültig löschen",
+      danger: true,
+      icon: <Icon.trash />,
+      onClick: async () => {
+        if (!confirm(`„${nb.title}“ endgültig löschen? Das kann nicht rückgängig gemacht werden.`)) return;
+        await deleteNotebook(nb);
+        void reload();
       },
     },
   ];
@@ -240,9 +335,14 @@ export function Library({ onOpen, onOpenSettings }: { onOpen: (id: string) => vo
 
   const card = (nb: Notebook) => (
     <div key={nb.id} className="nb-card">
-      <button className="nb-cover-btn" onClick={() => onOpen(nb.id)} aria-label={`${nb.title} öffnen`}>
+      <button
+        className="nb-cover-btn"
+        onClick={(e) =>
+          nb.trashedAt ? setMenu({ rect: e.currentTarget.getBoundingClientRect(), items: trashItems(nb) }) : onOpen(nb.id)
+        } aria-label={`${nb.title} öffnen`}
+      >
         {firstPages[nb.id]?.pdf ? (
-          <Thumb page={firstPages[nb.id]!} width={150} className="nb-thumb" />
+          <Thumb page={firstPages[nb.id]!} width={150} className="nb-thumb" persist />
         ) : (
           <div className="nb-cover" style={{ background: nb.cover }}>
             <div className="nb-spine" />
@@ -257,14 +357,16 @@ export function Library({ onOpen, onOpenSettings }: { onOpen: (id: string) => vo
           aria-label="Optionen"
           onClick={(e) => {
             const rect = e.currentTarget.getBoundingClientRect();
-            setMenu({ rect, items: cardItems(nb, rect) });
+            setMenu({ rect, items: nb.trashedAt ? trashItems(nb) : cardItems(nb, rect) });
           }}
         >
           <Icon.more />
         </button>
       </div>
       <div className="nb-date">
-        {nb.folderId && nb.folderId !== folderId ? (
+        {nb.trashedAt ? (
+          `wird in ${Math.max(1, Math.ceil(TRASH_DAYS - (Date.now() - nb.trashedAt) / DAY))} Tagen gelöscht`
+        ) : nb.folderId && nb.folderId !== folderId ? (
           <span className="nb-folder">{folders.find((f) => f.id === nb.folderId)?.name ?? ""}</span>
         ) : (
           <>
@@ -320,14 +422,34 @@ export function Library({ onOpen, onOpenSettings }: { onOpen: (id: string) => vo
   };
 
   const grid = (children: ReactNode) => <div className="nb-grid">{children}</div>;
-  const empty = notebooks !== null && all.length === 0 && folders.length === 0;
-  const title = q ? "Suche" : (folder?.name ?? "Dokumente");
+  const empty = notebooks !== null && all.length === 0 && folders.length === 0 && !trash;
+  const title = trash ? "Papierkorb" : q ? "Suche" : (folder?.name ?? "Dokumente");
 
   return (
-    <div className="library">
+    <div
+      className={"library" + (dragging ? " dragging" : "")}
+      onDragOver={(e) => {
+        if (!e.dataTransfer.types.includes("Files")) return;
+        e.preventDefault();
+        setDragging(true);
+      }}
+      onDragLeave={(e) => e.currentTarget === e.target && setDragging(false)}
+      onDrop={(e) => {
+        e.preventDefault();
+        setDragging(false);
+        void onPdfs([...e.dataTransfer.files]);
+      }}
+    >
       <header className="lib-header">
         <div className="lib-title">
-          {!q && path.length > 0 && (
+          {trash && (
+            <nav className="crumbs">
+              <button className="crumb" onClick={() => setTrash(false)}>
+                <Icon.back /> Dokumente
+              </button>
+            </nav>
+          )}
+          {!q && !trash && path.length > 0 && (
             <nav className="crumbs" aria-label="Pfad">
               <button className="crumb" onClick={() => setFolderId(path.length > 1 ? path[path.length - 2].id : null)}>
                 <Icon.back />
@@ -347,7 +469,7 @@ export function Library({ onOpen, onOpenSettings }: { onOpen: (id: string) => vo
           )}
           <h1>
             {title}
-            {folder?.kind === "module" && !q && <span className="module-badge inline">Modul</span>}
+            {folder?.kind === "module" && !q && !trash && <span className="module-badge inline">Modul</span>}
           </h1>
         </div>
         <div className="lib-actions">
@@ -361,7 +483,7 @@ export function Library({ onOpen, onOpenSettings }: { onOpen: (id: string) => vo
         </div>
       </header>
 
-      {!empty && !q && (
+      {!empty && !q && !trash && (
         <div className="lib-quick">
           <button className="btn primary" onClick={() => setCreating(true)}>
             <Icon.plus /> Notizbuch
@@ -373,13 +495,48 @@ export function Library({ onOpen, onOpenSettings }: { onOpen: (id: string) => vo
             <Icon.folder /> Ordner
           </button>
           <button className="btn" onClick={() => fileRef.current?.click()}>
-            <Icon.file /> PDF
+            <Icon.file /> PDFs importieren
           </button>
+          {!folderId && trashed.length > 0 && (
+            <button className="btn" onClick={() => setTrash(true)}>
+              <Icon.trash /> Papierkorb ({trashed.length})
+            </button>
+          )}
         </div>
       )}
 
       <main className="lib-main">
-        {notebooks === null ? null : empty ? (
+        {askBackup && (
+          <div className="backup-hint">
+            <span>
+              <b>Zeit für eine Sicherung.</b> Deine Hefte liegen nur auf diesem Gerät.
+            </span>
+            <button className="btn primary" onClick={onOpenSettings}>
+              Jetzt sichern
+            </button>
+            <button
+              className="btn"
+              onClick={() => {
+                const until = Date.now() + 3 * DAY;
+                setSnoozed(until);
+                try {
+                  localStorage.setItem(SNOOZE_KEY, String(until));
+                } catch {
+                  /* ignore */
+                }
+              }}
+            >
+              Später
+            </button>
+          </div>
+        )}
+        {notebooks === null ? null : trash ? (
+          trashed.length ? (
+            grid(trashed.map(card))
+          ) : (
+            <p className="hint">Der Papierkorb ist leer.</p>
+          )
+        ) : empty ? (
           <div className="empty">
             <div className="empty-art" />
             <h2>Willkommen bei Meganotes</h2>
@@ -433,7 +590,29 @@ export function Library({ onOpen, onOpenSettings }: { onOpen: (id: string) => vo
                 {items.map(card)}
               </>,
             )}
-            {q && items.length === 0 && shownFolders.length === 0 && <p className="hint">Nichts gefunden.</p>}
+            {hits && hits.list.length > 0 && (
+              <>
+                <h3 className="section">In den Seiten gefunden</h3>
+                <div className="hits">
+                  {hits.list.map((h) => (
+                    <button key={h.notebook.id + h.pageIndex} className="hit" onClick={() => onOpen(h.notebook.id, h.pageIndex)}>
+                      <b>
+                        {h.notebook.title} · Seite {h.pageIndex + 1}
+                      </b>
+                      <span>
+                        {h.before}
+                        <mark>{h.match}</mark>
+                        {h.after}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </>
+            )}
+            {hits && !hits.done && <p className="hint">Seiten werden durchsucht …</p>}
+            {q && items.length === 0 && shownFolders.length === 0 && (!hits || (hits.done && !hits.list.length)) && (
+              <p className="hint">Nichts gefunden. Durchsucht werden Titel, PDF-Text und getippter Text, keine Handschrift.</p>
+            )}
             {!q && folder && items.length === 0 && shownFolders.length === 0 && (
               <p className="hint">Dieser Ordner ist noch leer. Leg oben ein Notizbuch an oder importiere ein PDF (z. B. Vorlesungsfolien).</p>
             )}
@@ -445,9 +624,10 @@ export function Library({ onOpen, onOpenSettings }: { onOpen: (id: string) => vo
         ref={fileRef}
         type="file"
         accept="application/pdf,.pdf"
+        multiple
         hidden
         onChange={(e) => {
-          void onPdf(e.target.files?.[0]);
+          void onPdfs([...(e.target.files ?? [])]);
           e.target.value = "";
         }}
       />
@@ -487,7 +667,12 @@ export function Library({ onOpen, onOpenSettings }: { onOpen: (id: string) => vo
           }}
         />
       )}
-      {busy && <div className="toast">{busy}</div>}
+      {saveError && (
+        <div className="save-error" role="alert">
+          <Icon.warn /> {saveError}
+        </div>
+      )}
+      {(busy ?? notice) && <div className="toast">{busy ?? notice}</div>}
     </div>
   );
 }

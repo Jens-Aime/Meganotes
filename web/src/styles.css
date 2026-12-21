@@ -1598,3 +1598,85 @@ button:disabled {
   color: var(--accent);
   font-weight: 500;
 }
+
+/* ------------------------------------------------------------ safety & search */
+
+.save-error {
+  position: fixed;
+  left: 50%;
+  top: calc(12px + env(safe-area-inset-top));
+  transform: translateX(-50%);
+  width: min(560px, calc(100vw - 24px));
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 16px;
+  border-radius: 12px;
+  background: #b3261e;
+  color: #fff;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.4;
+  box-shadow: var(--shadow);
+  z-index: 120;
+}
+.save-error svg {
+  flex-shrink: 0;
+}
+.toast.action {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+.toast.action button {
+  color: #b9c0ff;
+  font-weight: 600;
+  padding: 6px 4px;
+}
+.backup-hint {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 12px 14px;
+  margin-top: 8px;
+  border-radius: 12px;
+  background: var(--accent-soft);
+  font-size: 14px;
+}
+.backup-hint span {
+  flex: 1;
+  min-width: 220px;
+}
+.hits {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 10px;
+}
+.hit {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  text-align: left;
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+}
+.hit b {
+  font-size: 14px;
+}
+.hit span {
+  font-size: 13px;
+  color: var(--text-2);
+}
+.hit mark {
+  background: #ffe58a;
+  color: #222;
+  border-radius: 3px;
+}
+.library.dragging {
+  outline: 3px dashed var(--accent);
+  outline-offset: -8px;
+}

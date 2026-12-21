@@ -168,8 +168,11 @@ export async function exportPdf(nb: Notebook, pages: Page[]): Promise<Uint8Array
 }
 
 export function downloadBytes(bytes: Uint8Array, name: string, type = "application/pdf") {
-  const blob = new Blob([bytes as BlobPart], { type });
-  const file = new File([blob], name, { type });
+  downloadBlob(new Blob([bytes as BlobPart], { type }), name);
+}
+
+export function downloadBlob(blob: Blob, name: string) {
+  const file = new File([blob], name, { type: blob.type });
   // iPad: the share sheet is the most natural way to save/send a file
   const nav = navigator as Navigator & { canShare?: (d: ShareData) => boolean };
   if (nav.canShare?.({ files: [file] })) {
@@ -188,6 +191,6 @@ export function downloadBytes(bytes: Uint8Array, name: string, type = "applicati
     document.body.appendChild(a);
     a.click();
     a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 10000);
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
   }
 }

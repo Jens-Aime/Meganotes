@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Library } from "./library/Library";
 import { Editor } from "./editor/Editor";
+import { getNotebook, saveNotebook } from "./model/db";
 import { SettingsDialog } from "./ui/SettingsDialog";
 
 function readHash(): string | null {
@@ -18,7 +19,11 @@ export function App() {
     return () => window.removeEventListener("hashchange", on);
   }, []);
 
-  const open = (id: string) => {
+  const open = async (id: string, page?: number) => {
+    if (page !== undefined) {
+      const nb = await getNotebook(id);
+      if (nb) await saveNotebook({ ...nb, lastPage: page });
+    }
     location.hash = `#/nb/${encodeURIComponent(id)}`;
   };
   const close = () => {

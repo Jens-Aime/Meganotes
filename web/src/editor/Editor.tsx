@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Notebook, Page, Template, TextItem, TutorMark } from "../model/types";
-import { deletePage, getNotebook, getPages, newPage, saveNotebook, savePage } from "../model/db";
+import { addPages, deletePage, getNotebook, getPages, newPage, saveNotebook, savePage } from "../model/db";
+import { discardPage, flushAll, guard, pencil, queuePage, useSaveError } from "../model/saver";
 import { uid } from "../model/ids";
 import { getSettings, updateSettings, useSettings } from "../model/settings";
 import { NoteEngine, type Selection, type ToolState } from "./engine";
@@ -16,7 +17,7 @@ import { TutorPanel, pushTutorMessage, type TutorRequest } from "../tutor/TutorP
 import { errorText, hasKey, liveCheck } from "../tutor/ai";
 import { canvasToBase64 } from "../tutor/claude";
 import { renderPageImage } from "../ink/pageRender";
-import { pdfPageText } from "../pdf/pdf";
+import { importPdf, pdfPageText, pdfTexts } from "../pdf/pdf";
 import { exportPdf, downloadBytes } from "../pdf/export";
 import { Icon } from "../ui/icons";
 import { Menu, Popover, type MenuItem } from "../ui/Menu";
@@ -104,59 +105,35 @@ export function Editor({
   const runLiveRef = useRef<() => void>(() => {});
   /** page the tutor last worked on, so follow-up tool calls land there */
   const focusIdx = useRef<number | null>(null);
-  const saveTimers = useRef(new Map<string, number>());
-  const pendingPages = useRef(new Map<string, Page>());
+  const saveError = useSaveError();
+  const [undoPage, setUndoPage] = useState<{ page: Page; index: number } | null>(null);
+  const pdfRef = useRef<HTMLInputElement>(null);
   const thumbTimer = useRef(0);
 
   // ---------------------------------------------------------------- persistence
 
-  const flushPage = useCallback((id: string) => {
-    const p = pendingPages.current.get(id);
-    if (!p) return;
-    pendingPages.current.delete(id);
-    void savePage(p);
+  const queueSave = useCallback((p: Page) => {
+    queuePage(p);
+    const n = nbRef.current;
+    if (n) {
+      const upd = { ...n, updatedAt: Date.now() };
+      nbRef.current = upd;
+      guard(saveNotebook(upd));
+    }
   }, []);
 
-  const queueSave = useCallback(
-    (p: Page) => {
-      pendingPages.current.set(p.id, p);
-      const t = saveTimers.current.get(p.id);
-      if (t) clearTimeout(t);
-      saveTimers.current.set(
-        p.id,
-        window.setTimeout(() => flushPage(p.id), 600),
-      );
-      const n = nbRef.current;
-      if (n) {
-        const upd = { ...n, updatedAt: Date.now() };
-        nbRef.current = upd;
-        void saveNotebook(upd);
-      }
-    },
-    [flushPage],
-  );
-
-  useEffect(() => {
-    const flushAll = () => {
-      for (const id of [...pendingPages.current.keys()]) flushPage(id);
-    };
-    const vis = () => document.visibilityState === "hidden" && flushAll();
-    document.addEventListener("visibilitychange", vis);
-    window.addEventListener("pagehide", flushAll);
-    return () => {
-      flushAll();
-      document.removeEventListener("visibilitychange", vis);
-      window.removeEventListener("pagehide", flushAll);
-    };
-  }, [flushPage]);
+  // closing the editor: write the last strokes right away
+  useEffect(() => () => void flushAll().catch(() => {}), []);
 
   const syncPagesState = useCallback(() => {
-    // thumbnails don't need every stroke; refresh the sidebar at most ~2x/s
-    if (thumbTimer.current) return;
-    thumbTimer.current = window.setTimeout(() => {
-      thumbTimer.current = 0;
-      if (engineRef.current) setPages([...engineRef.current.pages]);
-    }, 500);
+    // previews are expensive on full pages: refresh them once the pen has rested
+    clearTimeout(thumbTimer.current);
+    const refresh = () => {
+      const e = engineRef.current;
+      if (e?.active) thumbTimer.current = window.setTimeout(refresh, 800);
+      else if (e) setPages([...e.pages]);
+    };
+    thumbTimer.current = window.setTimeout(refresh, 2500);
   }, []);
 
   // ---------------------------------------------------------------- engine
@@ -205,6 +182,7 @@ export function Editor({
       },
     });
     engineRef.current = engine;
+    pencil.down = () => engine.active;
     (window as unknown as { __engine?: NoteEngine }).__engine = engine; // for debugging/tests
     engine.setDarkDesk(getSettings().darkDesk);
     (async () => {
@@ -217,7 +195,7 @@ export function Editor({
       const ps = await getPages(n);
       if (!alive) return;
       n.openedAt = Date.now();
-      void saveNotebook(n);
+      guard(saveNotebook(n));
       nbRef.current = n;
       setNb(n);
       setPages(ps);
@@ -229,6 +207,8 @@ export function Editor({
     })();
     return () => {
       alive = false;
+      pencil.down = () => false;
+      clearTimeout(thumbTimer.current);
       engine.destroy();
       engineRef.current = null;
     };
@@ -263,7 +243,7 @@ export function Editor({
     const t = setTimeout(() => {
       const upd = { ...nbRef.current!, lastPage: current };
       nbRef.current = upd;
-      void saveNotebook(upd);
+      guard(saveNotebook(upd));
     }, 800);
     return () => clearTimeout(t);
   }, [current]);
@@ -285,9 +265,11 @@ export function Editor({
     return () => window.removeEventListener("keydown", k);
   }, []);
 
+  const toastTimer = useRef(0);
   const flash = (t: string) => {
     setToast(t);
-    setTimeout(() => setToast(null), 2200);
+    clearTimeout(toastTimer.current);
+    toastTimer.current = window.setTimeout(() => setToast(null), Math.max(2200, t.length * 55));
   };
 
   // ---------------------------------------------------------------- page ops
@@ -297,7 +279,7 @@ export function Editor({
     setNb(n);
     setPages(ps);
     engineRef.current?.setPages(ps);
-    void saveNotebook(n);
+    guard(saveNotebook(n));
   };
 
   const addPage = async (after = current, template?: Template) => {
@@ -340,13 +322,55 @@ export function Editor({
       flash("Ein Notizbuch braucht mindestens eine Seite.");
       return;
     }
-    if (!confirm(`Seite ${i + 1} löschen?`)) return;
     const p = e.pages[i];
     const ps = e.pages.filter((x) => x.id !== p.id);
-    pendingPages.current.delete(p.id);
+    discardPage(p.id);
     await deletePage(p.id);
     e.resetHistory();
     setAllPages(ps, { ...n, pageIds: ps.map((x) => x.id), updatedAt: Date.now() });
+    setUndoPage({ page: p, index: i });
+  };
+
+  // offer to bring a deleted page back for a while
+  useEffect(() => {
+    if (!undoPage) return;
+    const t = setTimeout(() => setUndoPage(null), 12000);
+    return () => clearTimeout(t);
+  }, [undoPage]);
+
+  const restorePage = async () => {
+    const e = engineRef.current!;
+    const n = nbRef.current!;
+    const { page, index } = undoPage!;
+    setUndoPage(null);
+    const ps = [...e.pages];
+    ps.splice(index, 0, page);
+    const nn = { ...n, pageIds: ps.map((x) => x.id), updatedAt: Date.now() };
+    await addPages(nn, [page]);
+    setAllPages(ps, nn);
+    e.scrollToPage(index);
+  };
+
+  /** Insert all pages of a PDF after the current page. */
+  const insertPdf = async (file: File | undefined) => {
+    const e = engineRef.current;
+    if (!file || !e) return;
+    flash("PDF wird eingefügt …");
+    try {
+      const { file: stored, pages: added } = await importPdf(file);
+      const n = nbRef.current!;
+      const at = e.currentIndex() + 1;
+      const ps = [...e.pages];
+      ps.splice(at, 0, ...added.map((p) => ({ ...p, notebookId: n.id })));
+      const nn = { ...n, pageIds: ps.map((x) => x.id), updatedAt: Date.now() };
+      await addPages(nn, ps.slice(at, at + added.length), stored);
+      setAllPages(ps, nn);
+      e.scrollToPage(at);
+      flash(`${added.length} ${added.length === 1 ? "Seite" : "Seiten"} eingefügt.`);
+      void pdfTexts(stored.id);
+    } catch (err) {
+      alert("Das PDF konnte nicht eingefügt werden: " + (err instanceof Error ? err.message : err));
+    }
   };
 
   const movePage = (i: number, dir: -1 | 1) => {
@@ -675,6 +699,7 @@ export function Editor({
 
   const moreItems: MenuItem[] = [
     { label: "Seite danach einfügen", icon: <Icon.plus />, onClick: () => void addPage() },
+    { label: "PDF-Seiten einfügen", icon: <Icon.file />, onClick: () => pdfRef.current?.click() },
     { label: "Seite duplizieren", icon: <Icon.copy />, onClick: () => void duplicatePage(current) },
     {
       label: "Vorlage dieser Seite ändern",
@@ -732,7 +757,7 @@ export function Editor({
                 const n = { ...nbRef.current!, title: t, updatedAt: Date.now() };
                 nbRef.current = n;
                 setNb(n);
-                void saveNotebook(n);
+                guard(saveNotebook(n));
                 setEditingTitle(false);
               }}
               onKeyDown={(e) => e.key === "Enter" && (e.target as HTMLInputElement).blur()}
@@ -782,6 +807,16 @@ export function Editor({
           onInsertImage={() => imageRef.current?.click()}
         />
       )}
+      <input
+        ref={pdfRef}
+        type="file"
+        accept="application/pdf,.pdf"
+        hidden
+        onChange={(e) => {
+          void insertPdf(e.target.files?.[0]);
+          e.target.value = "";
+        }}
+      />
       <input
         ref={imageRef}
         type="file"
@@ -931,6 +966,17 @@ export function Editor({
             )}
           </div>
         </Popover>
+      )}
+      {saveError && (
+        <div className="save-error" role="alert">
+          <Icon.warn /> {saveError}
+        </div>
+      )}
+      {undoPage && (
+        <div className="toast action">
+          Seite {undoPage.index + 1} gelöscht
+          <button onClick={() => void restorePage()}>Rückgängig</button>
+        </div>
       )}
       {toast && <div className="toast">{toast}</div>}
     </div>

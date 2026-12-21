@@ -2,6 +2,7 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App";
 import { requestPersistence } from "./model/db";
+import { workerUrl } from "./pdf/pdf";
 import "./styles.css";
 
 createRoot(document.getElementById("root")!).render(
@@ -13,7 +14,23 @@ createRoot(document.getElementById("root")!).render(
 requestPersistence();
 
 if ("serviceWorker" in navigator && import.meta.env.PROD) {
-  window.addEventListener("load", () => {
-    navigator.serviceWorker.register("./sw.js").catch(() => {});
+  window.addEventListener("load", async () => {
+    try {
+      await navigator.serviceWorker.register("./sw.js");
+      await navigator.serviceWorker.ready;
+      // Keep the running version for offline use right from the first start
+      // (files loaded before the service worker was active are not cached yet)
+      // and drop files of older versions.
+      const cache = await caches.open("meganotes-v2");
+      const here = performance
+        .getEntriesByType("resource")
+        .map((e) => e.name)
+        .filter((u) => u.startsWith(new URL("./assets/", document.baseURI).href));
+      const keep = new Set([...here, new URL(workerUrl, document.baseURI).href]);
+      for (const u of keep) if (!(await cache.match(u, { ignoreVary: true }))) await cache.add(u);
+      for (const r of await cache.keys()) if (r.url.includes("/assets/") && !keep.has(r.url)) await cache.delete(r);
+    } catch {
+      /* offline support is optional */
+    }
   });
 }
