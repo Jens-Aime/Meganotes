@@ -141,7 +141,6 @@ export function Toolbar({
         <div className="tool-hint">Umkreisen zum Auswählen · ziehen zum Verschieben · Punkt unten rechts zum Vergrößern</div>
       )}
       {t === "text" && <div className="tool-hint">Tippe auf die Seite, um zu schreiben</div>}
-      {t === "pen" && tools.shapeHold && <div className="tool-hint">Tipp: Am Ende kurz halten = gerade Form</div>}
       <div className="spacer" />
       <button
         className={"tool" + (tools.fingerDraw ? " active" : "")}

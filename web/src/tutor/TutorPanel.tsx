@@ -58,6 +58,7 @@ export function TutorPanel({
   onOpenSettings,
   host,
   children,
+  live,
 }: {
   notebookId: string;
   getContext: (scope: "page" | "selection") => Promise<{ ctx: PageContext; page: Page; preview: string } | null>;
@@ -69,6 +70,7 @@ export function TutorPanel({
   onOpenSettings: () => void;
   host?: TutorHost;
   children?: React.ReactNode;
+  live?: { on: boolean; checking: boolean; toggle: () => void };
 }) {
   const s = useSettings();
   const [msgs, setMsgs] = useState<Msg[]>(() => conversations.get(notebookId) ?? []);
@@ -219,6 +221,17 @@ export function TutorPanel({
         </div>
       ) : (
         <>
+          {live && (
+            <label className={"live-row" + (live.on ? " on" : "")}>
+              <span className="live-row-text">
+                <b>
+                  Live mitlesen {live.on && <span className={"live-dot" + (live.checking ? " checking" : "")} />}
+                </b>
+                <small>Schaut nach jeder Schreibpause drüber und meldet sich nur bei Fehlern (roter Punkt am Rand).</small>
+              </span>
+              <input type="checkbox" className="switch" checked={live.on} onChange={live.toggle} />
+            </label>
+          )}
           <div className="tutor-actions">
             <button className="btn primary" disabled={busy} onClick={() => void check()}>
               <Icon.check /> Seite prüfen

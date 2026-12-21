@@ -11,7 +11,7 @@ import { hitStroke, strokeBBox, strokeInLasso, unionBBox, pointInPolygon, type B
 import { drawItems, hitItem, itemBBox } from "../ink/items";
 import { recognizeShape } from "../ink/shapes";
 
-export type Tool = "pen" | "highlighter" | "eraser" | "lasso" | "text";
+export type Tool = "pen" | "highlighter" | "eraser" | "lasso" | "text" | "laser" | "fade";
 
 export interface ToolState {
   tool: Tool;
@@ -168,6 +168,11 @@ export class NoteEngine {
   private tap: null | { pointerId: number; x: number; y: number; t: number } = null;
   selection: Selection | null = null;
   private cursor: null | { x: number; y: number; r: number } = null;
+  private lastLiveDraw = 0;
+  /** teacher mode: laser trails and disappearing ink (never saved) */
+  private ephemeral: { pageId: string; kind: "laser" | "fade"; color: string; size: number; pts: [number, number, number][]; end: number }[] = [];
+  private ephLive: null | { pointerId: number; item: NoteEngine["ephemeral"][number] } = null;
+  private ephRaf = 0;
 
   constructor(
     host: HTMLElement,
@@ -186,7 +191,8 @@ export class NoteEngine {
     }
     this.over.style.touchAction = "none";
     this.mctx = this.main.getContext("2d")!;
-    this.octx = this.over.getContext("2d")!;
+    // desynchronized: lower latency where supported (ignored elsewhere)
+    this.octx = (this.over.getContext("2d", { desynchronized: true }) ?? this.over.getContext("2d"))!;
     this.ro = new ResizeObserver(() => this.resize());
     this.ro.observe(host);
     this.bindInput();
@@ -670,6 +676,7 @@ export class NoteEngine {
         ctx.stroke();
       }
     }
+    if (this.ephemeral.length) this.drawEphemeral(ctx);
     if (this.cursor) {
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.strokeStyle = "rgba(60,60,60,0.7)";
@@ -1055,6 +1062,20 @@ export class NoteEngine {
     }
     if (!hit) return;
     if (t === "text") return; // handled on pointer up (tap)
+    if (t === "laser" || t === "fade") {
+      const item = {
+        pageId: hit.page.id,
+        kind: t,
+        color: t === "laser" ? "#ff2d2d" : this.tools.penColor,
+        size: t === "laser" ? 4 : this.tools.penSize,
+        pts: [[hit.x, hit.y, performance.now()]] as [number, number, number][],
+        end: Infinity,
+      };
+      this.ephemeral.push(item);
+      this.ephLive = { pointerId: e.pointerId, item };
+      this.animateEphemeral();
+      return;
+    }
     if (t === "eraser") {
       this.erasing = { pointerId: e.pointerId, page: hit.page, before: snap(hit.page), x: hit.x, y: hit.y, changed: false };
       this.eraseAt(hit.x, hit.y);
@@ -1063,7 +1084,7 @@ export class NoteEngine {
       return;
     }
     const isHl = t === "highlighter";
-    const pressure = e.pointerType === "pen" ? e.pressure || 0.5 : 0.5;
+    const pressure = e.pointerType === "pen" ? Math.max(0.2, e.pressure || 0.4) : 0.5;
     this.live = {
       pointerId: e.pointerId,
       page: hit.page,
@@ -1119,8 +1140,10 @@ export class NoteEngine {
       for (const ev of events) {
         const q = this.local(ev);
         const lp = this.toPage(live.page, q.x, q.y);
-        const pressure = ev.pointerType === "pen" ? ev.pressure || pts[pts.length - 1][2] : 0.5;
         const last = pts[pts.length - 1];
+        // smooth the pencil's pressure a little so the line width doesn't jitter
+        const raw = ev.pointerType === "pen" ? ev.pressure || last[2] : 0.5;
+        const pressure = ev.pointerType === "pen" ? last[2] * 0.55 + raw * 0.45 : 0.5;
         if (Math.abs(last[0] - lp.x) + Math.abs(last[1] - lp.y) < 0.15 / this.zoom) continue;
         pts.push([lp.x, lp.y, pressure] as Point);
       }
@@ -1129,7 +1152,27 @@ export class NoteEngine {
         live.holdY = p.y;
         this.armHold();
       }
-      this.requestOverlay();
+      // draw right away instead of waiting for the next animation frame
+      const now = performance.now();
+      if (now - this.lastLiveDraw > 4) {
+        this.lastLiveDraw = now;
+        cancelAnimationFrame(this.overlayRaf);
+        this.overlayRaf = 0;
+        this.drawOverlay();
+      } else this.requestOverlay();
+      return;
+    }
+    if (this.ephLive && this.ephLive.pointerId === e.pointerId) {
+      const it = this.ephLive.item;
+      const page = this.page(it.pageId);
+      if (page) {
+        const events = (e.getCoalescedEvents?.() ?? []).length ? e.getCoalescedEvents() : [e];
+        for (const ev of events) {
+          const q = this.local(ev);
+          const lp = this.toPage(page, q.x, q.y);
+          it.pts.push([lp.x, lp.y, performance.now()]);
+        }
+      }
       return;
     }
     if (this.erasing && this.erasing.pointerId === e.pointerId) {
@@ -1223,6 +1266,12 @@ export class NoteEngine {
       }
       this.touches.delete(e.pointerId);
       this.requestOverlay();
+      return;
+    }
+    if (this.ephLive && this.ephLive.pointerId === e.pointerId) {
+      this.ephLive.item.end = performance.now();
+      this.ephLive = null;
+      this.touches.delete(e.pointerId);
       return;
     }
     if (this.tools.tool === "text" && wasTap && !this.selection) {
@@ -1381,6 +1430,76 @@ export class NoteEngine {
     er.changed = true;
     this.change(page.id, { strokes }, { record: false });
     er.page = this.page(page.id)!;
+  }
+
+  // ---------------------------------------------------------------- teacher mode
+
+  private animateEphemeral() {
+    if (this.ephRaf) return;
+    const step = () => {
+      this.ephRaf = 0;
+      const now = performance.now();
+      // laser: points fade after 0.8 s; disappearing ink: 2.5 s after lifting the pen
+      this.ephemeral = this.ephemeral.filter((it) =>
+        it.kind === "laser" ? it.end === Infinity || now - it.end < 800 : it.end === Infinity || now - it.end < 3300,
+      );
+      this.drawOverlay();
+      if (this.ephemeral.length) this.ephRaf = requestAnimationFrame(step);
+    };
+    this.ephRaf = requestAnimationFrame(step);
+  }
+
+  private drawEphemeral(ctx: CanvasRenderingContext2D) {
+    const now = performance.now();
+    const dpr = this.dpr;
+    for (const it of this.ephemeral) {
+      const r = this.pageScreenRect(it.pageId);
+      if (!r) continue;
+      ctx.setTransform(dpr * this.zoom, 0, 0, dpr * this.zoom, r.x * dpr, r.y * dpr);
+      if (it.kind === "laser") {
+        const pts = it.pts.filter((p) => now - p[2] < 800);
+        if (!pts.length) continue;
+        ctx.save();
+        ctx.lineCap = "round";
+        ctx.lineJoin = "round";
+        ctx.shadowColor = "rgba(255,40,40,0.9)";
+        ctx.shadowBlur = 12 * dpr;
+        for (let i = 1; i < pts.length; i++) {
+          const age = (now - pts[i][2]) / 800;
+          ctx.globalAlpha = Math.max(0, 1 - age);
+          ctx.strokeStyle = it.color;
+          ctx.lineWidth = it.size / this.zoom + 2 * (1 - age);
+          ctx.beginPath();
+          ctx.moveTo(pts[i - 1][0], pts[i - 1][1]);
+          ctx.lineTo(pts[i][0], pts[i][1]);
+          ctx.stroke();
+        }
+        if (it.end === Infinity) {
+          const h = pts[pts.length - 1];
+          ctx.globalAlpha = 1;
+          ctx.fillStyle = "#ff4d4d";
+          ctx.beginPath();
+          ctx.arc(h[0], h[1], 6 / this.zoom, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.restore();
+      } else {
+        const t = it.end === Infinity ? 0 : now - it.end;
+        const alpha = t < 2300 ? 1 : Math.max(0, 1 - (t - 2300) / 1000);
+        ctx.save();
+        ctx.globalAlpha = alpha;
+        drawLiveStroke(ctx, {
+          id: "",
+          kind: "pen",
+          pen: "ballpoint",
+          color: it.color,
+          size: it.size,
+          sim: true,
+          points: it.pts.map(([x, y]) => [x, y, 0.5] as Point),
+        });
+        ctx.restore();
+      }
+    }
   }
 }
 

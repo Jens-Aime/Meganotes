@@ -175,6 +175,35 @@ export const Icon = {
       <circle cx="12" cy="12" r="2.8" />
     </I>
   ),
+  laser: () => (
+    <I>
+      <circle cx="12" cy="12" r="3" fill="currentColor" />
+      <path d="M12 3v2.5M12 18.5V21M3 12h2.5M18.5 12H21M5.6 5.6l1.8 1.8M16.6 16.6l1.8 1.8M5.6 18.4l1.8-1.8M16.6 7.4l1.8-1.8" />
+    </I>
+  ),
+  fade: () => (
+    <I>
+      <path d="M4 20l1.5-5L16 4.5a2.1 2.1 0 013 3L8.5 18 4 20z" />
+      <path d="M14 20h1M17.5 20h1M21 20h.5" />
+    </I>
+  ),
+  board: () => (
+    <I>
+      <rect x="3" y="4" width="18" height="12" rx="1.5" />
+      <path d="M12 16v4M8 20h8" />
+      <path d="M7 12l3-3 2 2 4-4" />
+    </I>
+  ),
+  chevronLeft: () => (
+    <I>
+      <path d="M14.5 6l-6 6 6 6" />
+    </I>
+  ),
+  chevronRight: () => (
+    <I>
+      <path d="M9.5 6l6 6-6 6" />
+    </I>
+  ),
   zoomFit: () => (
     <I>
       <path d="M4 9V5a1 1 0 011-1h4M15 4h4a1 1 0 011 1v4M20 15v4a1 1 0 01-1 1h-4M9 20H5a1 1 0 01-1-1v-4" />

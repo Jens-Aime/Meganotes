@@ -6,6 +6,7 @@ import { getSettings, updateSettings, useSettings } from "../model/settings";
 import { NoteEngine, type Selection, type ToolState } from "./engine";
 import { Toolbar, PEN_COLORS, PEN_SIZES, HL_COLORS, HL_SIZES, ERASER_SIZES, TEXT_SIZES } from "./Toolbar";
 import { TextEditor } from "./TextEditor";
+import { TeacherBar } from "./TeacherBar";
 import { itemBBox, prepareImage, textHeight } from "../ink/items";
 import { strokeBBox, unionBBox, type BBox } from "../ink/geometry";
 import type { TutorHost } from "../tutor/tools";
@@ -55,7 +56,11 @@ function loadTools(): ToolState {
   };
   try {
     const raw = localStorage.getItem(TOOLS_KEY);
-    if (raw) return { ...base, ...JSON.parse(raw), fingerDraw: getSettings().fingerDraw, shapeHold: getSettings().shapeHold };
+    if (raw) {
+      const t = { ...base, ...JSON.parse(raw), fingerDraw: getSettings().fingerDraw, shapeHold: getSettings().shapeHold };
+      if (t.tool === "laser" || t.tool === "fade") t.tool = "pen"; // teacher tools don't stick
+      return t;
+    }
   } catch {
     /* ignore */
   }
@@ -635,6 +640,20 @@ export function Editor({
     }
   };
 
+  const [teaching, setTeaching] = useState(false);
+  const toolBeforeTeaching = useRef<ToolState["tool"]>("pen");
+  const enterTeaching = () => {
+    toolBeforeTeaching.current = tools.tool;
+    engineRef.current?.clearSelection();
+    setTools((t) => ({ ...t, tool: "laser" }));
+    setTeaching(true);
+    flash("Lehrermodus: Laserpointer, verschwindender Stift und eine aufgeräumte Ansicht zum Bildschirm-Teilen.");
+  };
+  const exitTeaching = () => {
+    setTeaching(false);
+    setTools((t) => ({ ...t, tool: toolBeforeTeaching.current }));
+  };
+
   const toggleLive = () => {
     const st = getSettings();
     if (!hasKey(st)) {
@@ -680,8 +699,8 @@ export function Editor({
   const curPage = pages[current];
 
   return (
-    <div className="editor">
-      <header className="nav">
+    <div className={"editor" + (teaching ? " teaching" : "")}>
+      <header className="nav" style={teaching ? { display: "none" } : undefined}>
         <div className="nav-left">
           <button className="icon-btn" onClick={onClose} aria-label="Zurück zur Bibliothek">
             <Icon.back />
@@ -723,16 +742,9 @@ export function Editor({
           )}
         </div>
         <div className="nav-right">
-          <button
-            className={"live-btn" + (settings.liveTutor ? " on" : "") + (liveState === "checking" ? " checking" : "")}
-            onClick={toggleLive}
-            aria-label="Live-Tutor"
-            aria-pressed={settings.liveTutor}
-            title="Live-Tutor: liest beim Schreiben mit"
-          >
-            <Icon.eye />
-            <span>Live</span>
-            {settings.liveTutor && <span className="live-dot" />}
+          <button className="teacher-btn" onClick={enterTeaching} aria-label="Lehrermodus" title="Lehrermodus: Laserpointer und aufgeräumte Ansicht">
+            <Icon.board />
+            <span>Lehrer</span>
           </button>
           <button
             className={"tutor-btn" + (showTutor ? " active" : "")}
@@ -741,6 +753,12 @@ export function Editor({
           >
             <Icon.tutor />
             <span>Tutor</span>
+            {settings.liveTutor && (
+              <span
+                className={"tutor-live-dot" + (liveState === "checking" ? " checking" : "")}
+                title="Live-Tutor liest mit"
+              />
+            )}
           </button>
           <button
             className="icon-btn"
@@ -755,11 +773,13 @@ export function Editor({
         </div>
       </header>
 
-      <Toolbar
-        tools={tools}
-        onChange={(p) => setTools((t) => ({ ...t, ...p }))}
-        onInsertImage={() => imageRef.current?.click()}
-      />
+      {!teaching && (
+        <Toolbar
+          tools={tools}
+          onChange={(p) => setTools((t) => ({ ...t, ...p }))}
+          onInsertImage={() => imageRef.current?.click()}
+        />
+      )}
       <input
         ref={imageRef}
         type="file"
@@ -772,7 +792,7 @@ export function Editor({
       />
 
       <div className="workspace">
-        {showPages && (
+        {showPages && !teaching && (
           <PageSidebar
             pages={pages}
             current={current}
@@ -847,7 +867,23 @@ export function Editor({
               }}
             />
           )}
-          <div className="page-pill">
+          {teaching && (
+            <TeacherBar
+              tool={tools.tool}
+              color={tools.penColor}
+              page={current}
+              pages={pages.length}
+              onTool={(t) => setTools((x) => ({ ...x, tool: t }))}
+              onColor={(c) => setTools((x) => ({ ...x, penColor: c }))}
+              onPage={(i) => {
+                engineRef.current?.scrollToPage(i);
+                setCurrent(i);
+              }}
+              onAddPage={() => void addPage(pages.length - 1)}
+              onExit={exitTeaching}
+            />
+          )}
+          <div className="page-pill" style={teaching ? { display: "none" } : undefined}>
             <span>
               {pages.length ? current + 1 : 0} / {pages.length}
             </span>
@@ -856,7 +892,7 @@ export function Editor({
             </button>
           </div>
         </div>
-        {showTutor && nb && (
+        {showTutor && nb && !teaching && (
           <TutorPanel
             notebookId={nb.id}
             getContext={getContext}
@@ -867,6 +903,7 @@ export function Editor({
             onClose={() => setShowTutor(false)}
             onOpenSettings={onOpenSettings}
             host={host}
+            live={{ on: settings.liveTutor, checking: liveState === "checking", toggle: toggleLive }}
           />
         )}
       </div>

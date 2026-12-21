@@ -1334,3 +1334,154 @@ button:disabled {
     display: none;
   }
 }
+.tutor-btn {
+  position: relative;
+}
+.tutor-live-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #35c27f;
+  box-shadow: 0 0 0 2px var(--surface);
+}
+.tutor-live-dot.checking,
+.live-dot.checking {
+  animation: blink 1s infinite ease-in-out;
+}
+.live-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 0 12px 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--surface-2);
+}
+.live-row.on {
+  background: rgba(47, 158, 107, 0.1);
+}
+.live-row-text {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.live-row-text b {
+  font-size: 14px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.live-row-text small {
+  font-size: 12px;
+  color: var(--text-2);
+  line-height: 1.35;
+}
+.live-row .live-dot {
+  color: var(--good);
+}
+/* iOS-style switch */
+.switch {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 46px;
+  height: 28px;
+  border-radius: 14px;
+  background: #d5d4cf;
+  position: relative;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: background 0.15s;
+}
+.switch::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
+  transition: transform 0.15s;
+}
+.switch:checked {
+  background: var(--good);
+}
+.switch:checked::after {
+  transform: translateX(18px);
+}
+
+/* ------------------------------------------------------------ teacher mode */
+
+.teacher-bar {
+  position: absolute;
+  left: 50%;
+  bottom: calc(18px + env(safe-area-inset-bottom));
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 6px;
+  background: var(--surface);
+  border-radius: 18px;
+  box-shadow: var(--shadow);
+  z-index: 6;
+  max-width: calc(100% - 24px);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.teacher-bar .tool.active {
+  background: #ffe3e3;
+  color: #d92626;
+}
+.teacher-colors {
+  display: inline-flex;
+  padding: 0 4px;
+}
+.teacher-sep {
+  width: 1px;
+  height: 24px;
+  background: var(--border);
+  margin: 0 4px;
+  flex-shrink: 0;
+}
+.teacher-page {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-2);
+  min-width: 36px;
+  text-align: center;
+}
+.teacher-exit {
+  padding: 8px 12px;
+  border-radius: 12px;
+  font-weight: 600;
+  font-size: 14px;
+  color: var(--accent);
+  white-space: nowrap;
+}
+.teacher-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 36px;
+  padding: 0 10px;
+  border-radius: 18px;
+  font-weight: 600;
+  font-size: 14px;
+  margin-right: 4px;
+  color: var(--text-2);
+}
+.teacher-btn svg {
+  width: 19px;
+  height: 19px;
+}
+@media (max-width: 760px) {
+  .teacher-btn span {
+    display: none;
+  }
+}
+.editor.teaching .canvas-host {
+  inset: 0;
+}
