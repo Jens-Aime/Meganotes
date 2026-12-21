@@ -87,6 +87,7 @@ export function transformStroke(s: Stroke, t: Transform): Stroke {
   return {
     ...s,
     size: s.size * t.s,
+    res: (s.res ?? 0.6) * t.s,
     points: s.points.map(([x, y, p]) => [t.ax + (x - t.ax) * t.s + t.dx, t.ay + (y - t.ay) * t.s + t.dy, p] as Point),
   };
 }
@@ -154,6 +155,7 @@ export class NoteEngine {
     holdX: number;
     holdY: number;
     holdTimer: number;
+    time: number; // timestamp of the newest sample
   } = null;
   private erasing: null | { pointerId: number; page: Page; before: Snap; x: number; y: number; changed: boolean } = null;
   private lasso: null | { pointerId: number; page: Page; poly: [number, number][] } = null;
@@ -1102,6 +1104,7 @@ export class NoteEngine {
       holdX: p.x,
       holdY: p.y,
       holdTimer: 0,
+      time: e.timeStamp,
       stroke: {
         id: uid(),
         kind: isHl ? "highlighter" : "pen",
@@ -1109,11 +1112,28 @@ export class NoteEngine {
         color: isHl ? this.tools.hlColor : this.tools.penColor,
         size: isHl ? this.tools.hlSize : this.tools.penSize,
         sim: e.pointerType !== "pen",
+        res: 1 / this.zoom,
         points: [[hit.x, hit.y, pressure]],
       },
     };
     this.armHold();
     this.requestOverlay();
+  }
+
+  /** Append what the pencil reported since the last event, oldest first. */
+  private addSamples(live: NonNullable<NoteEngine["live"]>, e: PointerEvent) {
+    const list = e.getCoalescedEvents?.() ?? [];
+    const events = list.length ? [...list].sort((a, b) => a.timeStamp - b.timeStamp) : [e];
+    const pts = live.stroke.points;
+    for (const ev of events) {
+      if (ev.timeStamp < live.time) continue; // late sample from the previous packet
+      live.time = ev.timeStamp;
+      const q = this.local(ev);
+      const lp = this.toPage(live.page, q.x, q.y);
+      const last = pts[pts.length - 1];
+      if (Math.abs(last[0] - lp.x) + Math.abs(last[1] - lp.y) < 0.15 / this.zoom) continue;
+      pts.push([lp.x, lp.y, ev.pointerType === "pen" ? ev.pressure || last[2] : 0.5]);
+    }
   }
 
   /** "Draw and hold": if the pen rests for a moment, straighten the stroke into a shape. */
@@ -1126,7 +1146,7 @@ export class NoteEngine {
       const shape = recognizeShape(live.stroke.points);
       if (!shape) return;
       live.shaped = true;
-      live.stroke = { ...live.stroke, points: shape.points, sim: false };
+      live.stroke = { ...live.stroke, points: shape.points, sim: false, shape: true };
       this.requestOverlay();
     }, 550);
   }
@@ -1145,18 +1165,7 @@ export class NoteEngine {
     if (this.live && this.live.pointerId === e.pointerId) {
       const live = this.live;
       if (live.shaped) return; // shape is fixed once recognized
-      const events = (e.getCoalescedEvents?.() ?? []).length ? e.getCoalescedEvents() : [e];
-      const pts = live.stroke.points;
-      for (const ev of events) {
-        const q = this.local(ev);
-        const lp = this.toPage(live.page, q.x, q.y);
-        const last = pts[pts.length - 1];
-        // smooth the pencil's pressure a little so the line width doesn't jitter
-        const raw = ev.pointerType === "pen" ? ev.pressure || last[2] : 0.5;
-        const pressure = ev.pointerType === "pen" ? last[2] * 0.55 + raw * 0.45 : 0.5;
-        if (Math.abs(last[0] - lp.x) + Math.abs(last[1] - lp.y) < 0.15 / this.zoom) continue;
-        pts.push([lp.x, lp.y, pressure] as Point);
-      }
+      this.addSamples(live, e);
       if (Math.hypot(p.x - live.holdX, p.y - live.holdY) > 3) {
         live.holdX = p.x;
         live.holdY = p.y;
@@ -1263,13 +1272,15 @@ export class NoteEngine {
     this.tap = null;
 
     if (this.live && this.live.pointerId === e.pointerId) {
+      if (!this.live.shaped && !cancelled) this.addSamples(this.live, e);
       const { page, stroke } = this.live;
       clearTimeout(this.live.holdTimer);
       this.live = null;
       const tapped = wasTap ? this.markAt(p.x, p.y) : null;
       if (tapped && stroke.points.length < 4) {
         this.cb.onMarkTap(tapped.page, tapped.mark);
-      } else if (!cancelled && stroke.points.length) {
+      } else if (!cancelled || (e.pointerType === "pen" && stroke.points.length > 2)) {
+        // (the system may cancel the pencil, e.g. for a palm: keep what was written)
         const cur = this.page(page.id)!;
         this.change(page.id, { strokes: [...cur.strokes, stroke] }, { incremental: stroke });
         this.cb.onStrokeDone?.(this.page(page.id)!, stroke);

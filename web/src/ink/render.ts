@@ -1,72 +1,16 @@
-import { getStroke, type StrokeOptions } from "perfect-freehand";
 import type { Page, Stroke, Template } from "../model/types";
+import { polygonsToPath, polygonsToSvg, strokePolygons } from "./stroke";
 
 const pathCache = new WeakMap<Stroke, Path2D>();
-const svgCache = new WeakMap<Stroke, string>();
-
-export function strokeOptions(s: Pick<Stroke, "kind" | "pen" | "size" | "sim">, last = true): StrokeOptions {
-  if (s.kind === "highlighter") {
-    return {
-      size: s.size,
-      thinning: 0,
-      smoothing: 0.55,
-      streamline: 0.25,
-      simulatePressure: false,
-      start: { cap: false },
-      end: { cap: false },
-      last,
-    };
-  }
-  const thinning = s.pen === "ballpoint" ? 0.15 : s.pen === "brush" ? 0.85 : 0.55;
-  return {
-    size: s.size,
-    thinning,
-    // low streamline = the line stays right under the pencil tip (less "lag")
-    smoothing: 0.5,
-    streamline: 0.16,
-    simulatePressure: !!s.sim,
-    easing: (t) => t,
-    last,
-  };
-}
-
-export function outline(s: Stroke, last = true): number[][] {
-  return getStroke(s.points, strokeOptions(s, last));
-}
-
-export function svgPathFromOutline(points: number[][]): string {
-  const len = points.length;
-  if (len < 4) {
-    if (len === 0) return "";
-    // tiny dot
-    const [x, y] = points[0];
-    return `M ${x} ${y} m -0.5 0 a 0.5 0.5 0 1 0 1 0 a 0.5 0.5 0 1 0 -1 0 Z`;
-  }
-  // Explicit quadratic curves only. The shorthand "T" would be shorter, but
-  // pdf-lib computes its control points wrongly and shreds the ink on export.
-  const f = (n: number) => n.toFixed(2);
-  let d = `M${f(points[0][0])},${f(points[0][1])}`;
-  for (let i = 1; i < len - 1; i++) {
-    const p = points[i],
-      q = points[i + 1];
-    d += ` Q${f(p[0])},${f(p[1])} ${f((p[0] + q[0]) / 2)},${f((p[1] + q[1]) / 2)}`;
-  }
-  return d + " Z";
-}
 
 export function strokeSvg(s: Stroke): string {
-  let p = svgCache.get(s);
-  if (!p) {
-    p = svgPathFromOutline(outline(s));
-    svgCache.set(s, p);
-  }
-  return p;
+  return polygonsToSvg(strokePolygons(s));
 }
 
 export function strokePath(s: Stroke): Path2D {
   let p = pathCache.get(s);
   if (!p) {
-    p = new Path2D(strokeSvg(s));
+    p = polygonsToPath(strokePolygons(s));
     pathCache.set(s, p);
   }
   return p;
@@ -96,7 +40,7 @@ export function drawStrokes(ctx: CanvasRenderingContext2D, strokes: Stroke[], da
 }
 
 export function drawLiveStroke(ctx: CanvasRenderingContext2D, s: Stroke) {
-  const path = new Path2D(svgPathFromOutline(outline(s, false)));
+  const path = polygonsToPath(strokePolygons(s));
   ctx.save();
   if (s.kind === "highlighter") ctx.globalAlpha = HIGHLIGHT_ALPHA;
   ctx.fillStyle = s.color;

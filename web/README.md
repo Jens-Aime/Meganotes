@@ -42,7 +42,7 @@ im Browser getestet und nur bei Erfolg auf fly.io veröffentlicht.
 | Ordner | Inhalt |
 |---|---|
 | `src/editor/engine.ts` | Zeichenfläche: Zoom/Scrollen, Stift, Radierer, Lasso, Rückgängig |
-| `src/ink/` | Strichform (perfect-freehand), Vorlagen, Seiten-Rendering |
+| `src/ink/` | Strichform (`stroke.ts`), Vorlagen, Seiten-Rendering |
 | `src/model/` | Datenmodell, IndexedDB, Einstellungen |
 | `src/pdf/` | PDF-Import (pdf.js) und -Export (pdf-lib) |
 | `src/tutor/` | Claude-Anbindung und Tutor-Seitenleiste |

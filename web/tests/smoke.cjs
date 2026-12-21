@@ -191,6 +191,50 @@ const tests = {
     }
   },
 
+  async "Striche ohne Lücken, auch wenn Stiftpunkte durcheinander ankommen"(p) {
+    await newNotebook(p);
+    await p.waitForTimeout(500);
+    const res = await p.evaluate(async () => {
+      const e = window.__engine;
+      const [main, el] = document.querySelectorAll(".canvas-host canvas");
+      const box = el.getBoundingClientRect();
+      e.zoomBy(3, 300, 200);
+      await new Promise((r) => setTimeout(r, 400));
+      const ev = (t, q) =>
+        el.dispatchEvent(new PointerEvent(t, { pointerId: 3, pointerType: "pen", pressure: 0.4, clientX: box.left + q[0], clientY: box.top + q[1], bubbles: true, cancelable: true }));
+      const lines = [];
+      let row = 0;
+      for (const mode of ["back", "swapped"])
+        for (const penKind of ["ballpoint", "fountain", "brush"]) {
+          e.tools = { ...e.tools, tool: "pen", penKind, penSize: 1.9, shapeHold: false };
+          const pts = Array.from({ length: 25 }, (_, i) => [60 + i * 27, 200 + row * 85 - i * 7 + 40 * Math.sin(i / 11)]);
+          const seq = [pts[0]];
+          for (let i = 1; i < pts.length; i += 2) {
+            if (mode === "swapped") seq.push(pts[i + 1], pts[i]);
+            else seq.push([seq.at(-1)[0] - 5, seq.at(-1)[1] + 1.5], pts[i], pts[i + 1]);
+          }
+          ev("pointerdown", seq[0]);
+          seq.slice(1).forEach((q) => ev("pointermove", q));
+          ev("pointerup", seq.at(-1));
+          lines.push([mode + "/" + penKind, pts]);
+          row++;
+        }
+      await new Promise((r) => setTimeout(r, 700));
+      const k = main.width / box.width;
+      const d = main.getContext("2d").getImageData(0, 0, main.width, main.height).data;
+      return lines.map(([name, pts]) => {
+        let miss = 0;
+        for (let i = 1; i < pts.length; i++)
+          for (let j = 0; j < 30; j++) {
+            const at = (c) => Math.round((pts[i - 1][c] + ((pts[i][c] - pts[i - 1][c]) * j) / 30) * k);
+            if (d[(at(1) * main.width + at(0)) * 4] > 140) miss++;
+          }
+        return [name, miss];
+      });
+    });
+    for (const [name, miss] of res) ok(miss === 0, `${name}: ${miss} Lücken`);
+  },
+
   async "Neue Striche erscheinen genauso wie nach dem Neuzeichnen"(p) {
     await newNotebook(p, "Test", "Kariert");
     await p.waitForTimeout(600);

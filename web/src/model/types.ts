@@ -16,6 +16,10 @@ export interface Stroke {
   points: Point[];
   /** input had no real pressure (mouse/finger): simulate it from speed */
   sim?: boolean;
+  /** size of a screen pixel in points while drawing (decides how much to smooth) */
+  res?: number;
+  /** clean geometric shape: keep it exactly as it is */
+  shape?: boolean;
 }
 
 export interface PdfBackground {
