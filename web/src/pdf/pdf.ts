@@ -108,6 +108,23 @@ export function renderPdfPage(fileId: string, pageIndex: number, scale: number):
   });
 }
 
+/** Render only a part of a page (in points), e.g. what is visible when zoomed in. */
+export function renderPdfRegion(
+  fileId: string,
+  pageIndex: number,
+  scale: number,
+  r: { x: number; y: number; w: number; h: number },
+): Promise<HTMLCanvasElement> {
+  return withDoc(fileId, async (doc) => {
+    const pg = await doc.getPage(pageIndex + 1);
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.ceil(r.w * scale));
+    canvas.height = Math.max(1, Math.ceil(r.h * scale));
+    await pg.render({ canvas, viewport: pg.getViewport({ scale, offsetX: -r.x * scale, offsetY: -r.y * scale }) }).promise;
+    return canvas;
+  });
+}
+
 async function readText(doc: PDFDocumentProxy, pageIndex: number) {
   const tc = await (await doc.getPage(pageIndex + 1)).getTextContent();
   return tc.items

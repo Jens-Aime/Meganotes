@@ -1,6 +1,7 @@
 // Core data model. All page coordinates are in PDF points (1/72 inch).
 
-export type Template = "blank" | "lined" | "grid" | "dotted" | "cornell";
+/** id of a template in ink/templates.ts */
+export type Template = string;
 
 export type PenKind = "fountain" | "ballpoint" | "brush";
 
@@ -59,7 +60,19 @@ export interface ImageItem {
   fileId: string;
 }
 
-export type PageItem = TextItem | ImageItem;
+/** Covering tape for learning: tap to look underneath. */
+export interface TapeItem {
+  id: string;
+  type: "tape";
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  color: string;
+  open?: boolean;
+}
+
+export type PageItem = TextItem | ImageItem | TapeItem;
 
 export interface Folder {
   id: string;
@@ -85,6 +98,8 @@ export interface Page {
   strokes: Stroke[];
   items?: PageItem[];
   marks?: TutorMark[];
+  /** bookmark with its name ("" = no name) */
+  bookmark?: string;
   updatedAt: number;
 }
 

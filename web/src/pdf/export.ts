@@ -3,15 +3,23 @@ import {
   rgb,
   BlendMode,
   StandardFonts,
+  LineCapStyle,
   concatTransformationMatrix,
+  lineTo,
+  moveTo,
   popGraphicsState,
   pushGraphicsState,
+  setLineCap,
+  setLineWidth,
+  setStrokingRgbColor,
+  stroke,
   type PDFFont,
   type PDFPage,
 } from "pdf-lib";
 import { getFile } from "../model/db";
 import type { Notebook, Page } from "../model/types";
-import { HIGHLIGHT_ALPHA, isDark, strokeSvg, templateShapes } from "../ink/render";
+import { HIGHLIGHT_ALPHA, isDark, strokeSvg } from "../ink/render";
+import { templateShapes } from "../ink/templates";
 import { LINE_HEIGHT, TEXT_PAD, drawTextItem, itemBBox, wrapText } from "../ink/items";
 import { pdfPageTransform, renderPdfPage } from "./pdf";
 
@@ -55,6 +63,7 @@ async function drawItemsPdf(doc: PDFDocument, out: PDFPage, page: Page, font: PD
   const h = page.height;
   const ordered = [...(page.items ?? [])].sort((a, b) => (a.type === "image" ? 0 : 1) - (b.type === "image" ? 0 : 1));
   for (const it of ordered) {
+    if (it.type === "tape") continue; // on top of the ink, see drawTapes
     if (it.type === "image") {
       const f = await getFile(it.fileId);
       if (!f) continue;
@@ -98,6 +107,12 @@ function drawInk(out: PDFPage, page: Page) {
     const { color, alpha } = parseColor(s.color);
     out.drawSvgPath(strokeSvg(s), { x: 0, y: h, color, opacity: alpha, borderWidth: 0 });
   }
+}
+
+function push(groups: Map<string, number[][]>, key: string, seg: number[]) {
+  const g = groups.get(key);
+  if (g) g.push(seg);
+  else groups.set(key, [seg]);
 }
 
 /** Inverse of a PDF matrix [a b c d e f] */
@@ -144,24 +159,32 @@ export async function exportPdf(nb: Notebook, pages: Page[]): Promise<Uint8Array
       target = out.addPage([page.width, page.height]);
       const paper = parseColor(page.paper);
       target.drawRectangle({ x: 0, y: 0, width: page.width, height: page.height, color: paper.color });
-      const { lines, dots } = templateShapes(page.template, page.width, page.height, isDark(page.paper));
-      for (const l of lines) {
-        const c = parseColor(l.color);
-        target.drawLine({
-          start: { x: l.x1, y: page.height - l.y1 },
-          end: { x: l.x2, y: page.height - l.y2 },
-          thickness: l.width,
-          color: c.color,
-          opacity: c.alpha,
-        });
+      const { lines, dots, labels } = templateShapes(page.template, page.width, page.height, isDark(page.paper));
+      // plain PDF operators, grouped by look, keep even millimetre paper small
+      const groups = new Map<string, number[][]>();
+      for (const l of lines) push(groups, `${l.color}|${l.width}`, [l.x1, l.y1, l.x2, l.y2]);
+      for (const d of dots) push(groups, `${d.color}|${d.r * 2}|dot`, [d.x, d.y, d.x, d.y]);
+      for (const [key, segs] of groups) {
+        const [hex, width, dot] = key.split("|");
+        const { red, green, blue } = parseColor(hex).color;
+        target.pushOperators(
+          pushGraphicsState(),
+          setStrokingRgbColor(red, green, blue),
+          setLineWidth(+width),
+          setLineCap(dot ? LineCapStyle.Round : LineCapStyle.Butt), // a dot is a line of length 0
+          ...segs.flatMap(([x1, y1, x2, y2]) => [moveTo(x1, page.height - y1), lineTo(x2, page.height - y2)]),
+          stroke(),
+          popGraphicsState(),
+        );
       }
-      for (const d of dots) {
-        const c = parseColor(d.color);
-        target.drawCircle({ x: d.x, y: page.height - d.y, size: d.r, color: c.color, opacity: c.alpha });
-      }
+      for (const t of labels) target.drawText(t.text, { x: t.x, y: page.height - t.y, size: t.size, font, color: parseColor(t.color).color });
     }
     await drawItemsPdf(out, target, page, font);
     drawInk(target, page);
+    for (const it of page.items ?? []) {
+      if (it.type !== "tape" || it.open) continue;
+      target.drawRectangle({ x: it.x, y: page.height - it.y - it.h, width: it.w, height: it.h, color: parseColor(it.color).color });
+    }
     if (mapped) target.pushOperators(popGraphicsState());
   }
   return out.save();

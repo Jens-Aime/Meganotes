@@ -207,6 +207,13 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
           <input type="checkbox" checked={s.shapeHold} onChange={(e) => updateSettings({ shapeHold: e.target.checked })} />
         </label>
         <label className="toggle-row">
+          <span>
+            Finger-Tipp
+            <small>Mit zwei Fingern tippen: rückgängig. Mit drei Fingern: wiederholen.</small>
+          </span>
+          <input type="checkbox" checked={s.fingerTaps} onChange={(e) => updateSettings({ fingerTaps: e.target.checked })} />
+        </label>
+        <label className="toggle-row">
           <span>Dunkler Hintergrund im Editor</span>
           <input type="checkbox" checked={s.darkDesk} onChange={(e) => updateSettings({ darkDesk: e.target.checked })} />
         </label>
@@ -282,7 +289,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
           }}
         />
       </section>
-      <p className="version">Meganotes Web · Version 0.3</p>
+      <p className="version">Meganotes Web · Version 0.4</p>
     </Dialog>
   );
 }

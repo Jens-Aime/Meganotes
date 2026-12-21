@@ -1680,3 +1680,169 @@ button:disabled {
   outline: 3px dashed var(--accent);
   outline-offset: -8px;
 }
+
+/* ------------------------------------------------------------ template picker */
+
+.seg.tpl-groups {
+  display: flex;
+  overflow-x: auto;
+  scrollbar-width: none;
+  margin: 0 0 10px;
+}
+.tpl-groups .seg-btn {
+  flex: 1;
+  white-space: nowrap;
+}
+.tpl {
+  width: 100px;
+}
+.tpl-box {
+  height: 96px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.tpl-canvas {
+  width: auto;
+}
+.tpl > span:last-child {
+  min-height: 2.6em;
+  line-height: 1.3;
+  text-align: center;
+}
+.tpl-more {
+  margin-top: 12px;
+}
+.row .seg {
+  margin: 0;
+}
+/* dark colours stay visible on a dark toolbar */
+.color-dot::after {
+  box-shadow:
+    inset 0 0 0 1px rgba(0, 0, 0, 0.12),
+    0 0 0 1px rgba(255, 255, 255, 0.28);
+}
+
+/* ------------------------------------------------------------ tool options */
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+  height: 32px;
+  padding: 0 12px;
+  border-radius: 16px;
+  border: 1px solid var(--border);
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-2);
+  white-space: nowrap;
+}
+.chip svg {
+  width: 16px;
+  height: 16px;
+}
+.chip.on {
+  background: var(--accent-soft);
+  border-color: transparent;
+  color: var(--accent);
+}
+.palette {
+  display: grid;
+  grid-template-columns: repeat(6, 1fr);
+  justify-items: center;
+  gap: 6px;
+  padding: 14px 12px 6px;
+}
+.palette-foot {
+  display: flex;
+  gap: 8px;
+  padding: 8px 12px 12px;
+}
+.palette-foot label {
+  position: relative;
+  overflow: hidden;
+}
+.palette-foot input {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  width: 100%;
+  height: 100%;
+}
+.size-edit {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 14px 16px;
+}
+.size-line {
+  height: 66px;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  background: #fff;
+  border-radius: 10px;
+}
+.size-line span {
+  width: 80%;
+  margin: 0 auto;
+  border-radius: 40px;
+}
+.size-edit input {
+  width: 100%;
+  accent-color: var(--accent);
+}
+.seg.side-tabs {
+  margin: 10px 10px 0;
+}
+.side-tabs .seg-btn {
+  flex: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+}
+.side-tabs svg {
+  width: 14px;
+  height: 14px;
+}
+.page-flag {
+  position: absolute;
+  top: -3px;
+  left: 8px;
+  color: var(--danger);
+}
+.page-flag svg {
+  width: 20px;
+  height: 20px;
+  fill: currentColor;
+}
+.page-num {
+  text-align: center;
+}
+.page-mark-name {
+  display: block;
+  max-width: 116px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sel-menu {
+  max-width: calc(100% - 16px);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.size-dot span {
+  flex: none;
+}
+@media (prefers-color-scheme: dark) {
+  .swatch:not(.active) {
+    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.28);
+  }
+  .seg-btn.active {
+    background: #45474d;
+  }
+}

@@ -1,7 +1,7 @@
 import { useState } from "react";
-import { COVER_COLORS, PAPER_COLORS, type Template } from "../model/types";
+import { COVER_COLORS, PAPER_COLORS } from "../model/types";
 import { Dialog } from "../ui/Menu";
-import { TemplatePicker } from "../ui/TemplatePicker";
+import { SizePicker, TemplatePicker, lastPaper, rememberPaper, type Paper } from "../ui/TemplatePicker";
 
 export function NewNotebookDialog({
   onClose,
@@ -10,15 +10,16 @@ export function NewNotebookDialog({
 }: {
   initialCover?: string;
   onClose: () => void;
-  onCreate: (o: { title: string; cover: string; template: Template; paper: string }) => void;
+  onCreate: (o: { title: string; cover: string } & Paper) => void;
 }) {
   const [title, setTitle] = useState("");
   const [cover, setCover] = useState(initialCover ?? COVER_COLORS[0]);
-  const [template, setTemplate] = useState<Template>("lined");
-  const [paper, setPaper] = useState(PAPER_COLORS[0]);
+  const [paper, setPaper] = useState<Paper>(lastPaper);
 
-  const create = () =>
-    onCreate({ title: title.trim() || "Unbenanntes Notizbuch", cover, template, paper });
+  const create = () => {
+    rememberPaper(paper);
+    onCreate({ title: title.trim() || "Unbenanntes Notizbuch", cover, ...paper });
+  };
 
   return (
     <Dialog
@@ -59,15 +60,17 @@ export function NewNotebookDialog({
             ))}
           </div>
           <div className="field-label">Papier</div>
-          <TemplatePicker template={template} paper={paper} onTemplate={setTemplate} />
+          <TemplatePicker value={paper} onChange={setPaper} />
+          <div className="field-label">Format</div>
+          <SizePicker value={paper} onChange={setPaper} />
           <div className="field-label">Papierfarbe</div>
           <div className="swatches">
             {PAPER_COLORS.map((c) => (
               <button
                 key={c}
-                className={"swatch paper" + (c === paper ? " active" : "")}
+                className={"swatch paper" + (c === paper.paper ? " active" : "")}
                 style={{ background: c }}
-                onClick={() => setPaper(c)}
+                onClick={() => setPaper({ ...paper, paper: c })}
                 aria-label={`Papierfarbe ${c}`}
               />
             ))}

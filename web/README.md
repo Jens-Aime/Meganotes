@@ -2,11 +2,16 @@
 
 Die Web-Version von Meganotes: Notizbücher mit Apple-Pencil-Schrift, PDF-Import/-Export und KI-Tutor (Claude).
 
-## Funktionen (Version 0.3)
+## Funktionen (Version 0.4)
 
 - Bibliothek mit Ordnern, Favoriten, Suche, Deckblättern, PDF-Import
 - Stifte (Füller, Kuli, Pinsel), Textmarker, Radierer (ganz/teilweise),
   Lasso (verschieben, skalieren, färben, duplizieren), Textfelder, Bilder
+- 32 Vorlagen (kariert mit Rand, Millimeterpapier, Stundenplan …), Formate
+  von A5 bis A3, hoch und quer
+- Eigene Farben und Strichstärken, gerader Marker, Abdeckband zum Abfragen
+- Kopieren und Einsetzen zwischen Seiten und Heften, Lesezeichen,
+  Finger-Tipps für rückgängig/wiederholen
 - Zeichnen und halten → gerade Linie, Kreis, Rechteck, Dreieck …
 - Seiten: Vorlagen, einfügen, duplizieren, verschieben, löschen
 - Mehrere PDFs auf einmal importieren, PDF-Seiten in ein Heft einfügen
@@ -42,7 +47,7 @@ im Browser getestet und nur bei Erfolg auf fly.io veröffentlicht.
 | Ordner | Inhalt |
 |---|---|
 | `src/editor/engine.ts` | Zeichenfläche: Zoom/Scrollen, Stift, Radierer, Lasso, Rückgängig |
-| `src/ink/` | Strichform (`stroke.ts`), Vorlagen, Seiten-Rendering |
+| `src/ink/` | Strichform (`stroke.ts`), Vorlagen (`templates.ts`), Seiten-Rendering |
 | `src/model/` | Datenmodell, IndexedDB, Einstellungen |
 | `src/pdf/` | PDF-Import (pdf.js) und -Export (pdf-lib) |
 | `src/tutor/` | Claude-Anbindung und Tutor-Seitenleiste |

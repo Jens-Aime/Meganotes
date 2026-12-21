@@ -1,5 +1,5 @@
 // Text boxes and images on a page: layout, drawing and hit testing.
-import type { ImageItem, PageItem, TextItem } from "../model/types";
+import type { ImageItem, PageItem, TapeItem, TextItem } from "../model/types";
 import { getFile } from "../model/db";
 import type { BBox } from "./geometry";
 
@@ -51,7 +51,7 @@ export function textHeight(t: TextItem) {
 }
 
 export function itemBBox(it: PageItem): BBox {
-  if (it.type === "image") return { x: it.x, y: it.y, w: it.w, h: it.h };
+  if (it.type !== "text") return { x: it.x, y: it.y, w: it.w, h: it.h };
   return { x: it.x, y: it.y, w: it.w, h: textHeight(it) };
 }
 
@@ -112,6 +112,37 @@ export function drawItems(
   for (const it of items) {
     if (it.type === "text" && !opts.exclude?.has(it.id)) drawTextItem(ctx, it);
   }
+}
+
+/** Tape lies on top of everything, also the ink. */
+export function drawTapes(ctx: CanvasRenderingContext2D, items: PageItem[] | undefined, exclude?: Set<string>) {
+  for (const it of items ?? []) if (it.type === "tape" && !exclude?.has(it.id)) drawTape(ctx, it);
+}
+
+export function drawTape(ctx: CanvasRenderingContext2D, it: Omit<TapeItem, "id" | "type">) {
+  ctx.save();
+  ctx.beginPath();
+  ctx.roundRect(it.x, it.y, it.w, it.h, Math.min(3, it.h / 4));
+  if (it.open) {
+    ctx.globalAlpha = 0.8;
+    ctx.strokeStyle = it.color;
+    ctx.lineWidth = 1;
+    ctx.setLineDash([4, 3]);
+    ctx.stroke();
+  } else {
+    ctx.fillStyle = it.color;
+    ctx.fill();
+    ctx.clip();
+    ctx.strokeStyle = "rgba(255,255,255,0.28)";
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    for (let x = it.x - it.h; x < it.x + it.w; x += 11) {
+      ctx.moveTo(x, it.y + it.h);
+      ctx.lineTo(x + it.h, it.y);
+    }
+    ctx.stroke();
+  }
+  ctx.restore();
 }
 
 function drawImageItem(ctx: CanvasRenderingContext2D, it: ImageItem, onReady?: () => void) {

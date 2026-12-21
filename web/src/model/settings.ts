@@ -15,6 +15,7 @@ export interface Settings {
   fingerDraw: boolean;
   darkDesk: boolean;
   shapeHold: boolean;
+  fingerTaps: boolean;
   liveTutor: boolean;
   liveModel: ModelId;
 }
@@ -30,6 +31,7 @@ const defaults: Settings = {
   fingerDraw: false,
   darkDesk: false,
   shapeHold: true,
+  fingerTaps: true,
   liveTutor: false,
   liveModel: "claude-haiku-5-5",
 };

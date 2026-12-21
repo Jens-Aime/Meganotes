@@ -1,7 +1,7 @@
 import type { Page } from "../model/types";
 import { renderPdfPage } from "../pdf/pdf";
 import { drawStrokes, drawTemplate, isDark } from "./render";
-import { drawItems, loadImage } from "./items";
+import { drawItems, drawTapes, loadImage } from "./items";
 import type { BBox } from "./geometry";
 
 /** Background (paper + template + PDF) for a page at `scale` px/pt. */
@@ -51,6 +51,7 @@ export function drawPageContent(ctx: CanvasRenderingContext2D, page: Page, exclu
   drawItems(ctx, page.items, { exclude, onImage });
   const strokes = exclude?.size ? page.strokes.filter((s) => !exclude.has(s.id)) : page.strokes;
   drawStrokes(ctx, strokes, isDark(page.paper));
+  drawTapes(ctx, page.items, exclude);
 }
 
 /** Full page image, e.g. for the tutor or thumbnails. */

@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { Notebook, Page, Template, TextItem, TutorMark } from "../model/types";
+import type { Notebook, Page, TextItem, TutorMark } from "../model/types";
 import { addPages, deletePage, getNotebook, getPages, newPage, saveNotebook, savePage } from "../model/db";
 import { discardPage, flushAll, guard, pencil, queuePage, useSaveError } from "../model/saver";
 import { uid } from "../model/ids";
 import { getSettings, updateSettings, useSettings } from "../model/settings";
 import { NoteEngine, type Selection, type ToolState } from "./engine";
-import { Toolbar, PEN_COLORS, PEN_SIZES, HL_COLORS, HL_SIZES, ERASER_SIZES, TEXT_SIZES } from "./Toolbar";
+import { Toolbar, PEN_COLORS, PEN_SIZES, HL_COLORS, HL_SIZES, ERASER_SIZES, TAPE_COLORS, TEXT_SIZES, loadPresets, savePresets, type Presets } from "./Toolbar";
+import { ownImages, setClip, useClip } from "./clipboard";
 import { TextEditor } from "./TextEditor";
 import { TeacherBar } from "./TeacherBar";
 import { itemBBox, prepareImage, textHeight } from "../ink/items";
@@ -21,7 +22,9 @@ import { importPdf, pdfPageText, pdfTexts } from "../pdf/pdf";
 import { exportPdf, downloadBytes } from "../pdf/export";
 import { Icon } from "../ui/icons";
 import { Menu, Popover, type MenuItem } from "../ui/Menu";
-import { TemplatePicker } from "../ui/TemplatePicker";
+import { SizePicker, TemplatePicker, lastPaper, rememberPaper, type Paper } from "../ui/TemplatePicker";
+import { templateLeft } from "../ink/templates";
+import { PAPER_COLORS } from "../model/types";
 
 const TOOLS_KEY = "meganotes.tools.v1";
 const LIVE_USAGE_KEY = "meganotes.live.usage";
@@ -51,6 +54,10 @@ function loadTools(): ToolState {
     hlSize: HL_SIZES[1],
     eraserSize: ERASER_SIZES[1],
     eraserMode: "stroke",
+    eraserHl: false,
+    eraserBack: false,
+    hlStraight: false,
+    tapeColor: TAPE_COLORS[0],
     textSize: TEXT_SIZES[1],
     fingerDraw: getSettings().fingerDraw,
     shapeHold: getSettings().shapeHold,
@@ -59,7 +66,7 @@ function loadTools(): ToolState {
     const raw = localStorage.getItem(TOOLS_KEY);
     if (raw) {
       const t = { ...base, ...JSON.parse(raw), fingerDraw: getSettings().fingerDraw, shapeHold: getSettings().shapeHold };
-      if (t.tool === "laser" || t.tool === "fade") t.tool = "pen"; // teacher tools don't stick
+      if (["laser", "fade", "tape"].includes(t.tool)) t.tool = "pen"; // special tools don't stick
       return t;
     }
   } catch {
@@ -100,6 +107,16 @@ export function Editor({
   const [editingTitle, setEditingTitle] = useState(false);
   const [editingText, setEditingText] = useState<{ pageId: string; item: TextItem; isNew: boolean } | null>(null);
   const imageRef = useRef<HTMLInputElement>(null);
+  const cameraRef = useRef<HTMLInputElement>(null);
+  const [insertMenu, setInsertMenu] = useState<DOMRect | null>(null);
+  const [presets, setPresetState] = useState<Presets>(loadPresets);
+  const setPresets = (p: Presets) => {
+    setPresetState(p);
+    savePresets(p);
+  };
+  const clip = useClip();
+  /** the pen to return to after erasing */
+  const lastPen = useRef<ToolState["tool"]>("pen");
   const [liveState, setLiveState] = useState<"idle" | "checking">("idle");
   const live = useRef({ pending: new Map<string, Set<string>>(), timer: 0, busy: false });
   const runLiveRef = useRef<() => void>(() => {});
@@ -163,6 +180,12 @@ export function Editor({
         engine.setEditing(item.id);
         setEditingText({ pageId: page.id, item, isNew });
       },
+      onEraserDone: () => setTools((t) => ({ ...t, tool: lastPen.current })),
+      onFingerTap: (n) => {
+        if (!getSettings().fingerTaps) return;
+        if (n === 2) engine.undo();
+        else engine.redo();
+      },
       onStrokeDone: (page, stroke) => {
         const st = getSettings();
         if (!st.liveTutor || !hasKey(st)) return;
@@ -217,6 +240,7 @@ export function Editor({
 
   useEffect(() => {
     if (engineRef.current) engineRef.current.tools = tools;
+    if (tools.tool === "pen" || tools.tool === "highlighter") lastPen.current = tools.tool;
     try {
       const { fingerDraw: _f, shapeHold: _s, ...rest } = tools;
       localStorage.setItem(TOOLS_KEY, JSON.stringify(rest));
@@ -248,6 +272,7 @@ export function Editor({
     return () => clearTimeout(t);
   }, [current]);
 
+  const clipKeys = useRef({ copy: (_cut?: boolean) => {}, paste: () => {} });
   // keyboard shortcuts (iPad keyboard / desktop)
   useEffect(() => {
     const k = (e: KeyboardEvent) => {
@@ -257,6 +282,11 @@ export function Editor({
         e.preventDefault();
         if (e.shiftKey) engineRef.current?.redo();
         else engineRef.current?.undo();
+      } else if (mod && (e.key === "c" || e.key === "x") && engineRef.current?.selection) {
+        e.preventDefault();
+        clipKeys.current.copy(e.key === "x");
+      } else if (mod && e.key === "v") {
+        clipKeys.current.paste();
       } else if ((e.key === "Backspace" || e.key === "Delete") && engineRef.current?.selection) {
         engineRef.current.deleteSelection();
       }
@@ -282,11 +312,13 @@ export function Editor({
     guard(saveNotebook(n));
   };
 
-  const addPage = async (after = current, template?: Template) => {
+  const addPage = async (after = current, paper?: Paper) => {
     const e = engineRef.current!;
     const n = nbRef.current!;
-    const ref = e.pages[after] ?? e.pages[e.pages.length - 1];
-    const p = newPage(n.id, template ?? (ref?.pdf ? "blank" : (ref?.template ?? "lined")), ref?.paper ?? "#ffffff", ref && !ref.pdf ? ref : undefined);
+    // same paper as the page before; after a PDF page the nearest own page or the last choice
+    const own = e.pages.slice(0, after + 1).reverse().find((x) => !x.pdf);
+    const ref: Paper = paper ?? own ?? lastPaper();
+    const p = newPage(n.id, ref.template, ref.paper, { width: ref.width, height: ref.height });
     await savePage(p);
     const ps = [...e.pages];
     ps.splice(after + 1, 0, p);
@@ -373,13 +405,12 @@ export function Editor({
     }
   };
 
-  const movePage = (i: number, dir: -1 | 1) => {
+  const movePage = (i: number, j: number) => {
     const e = engineRef.current!;
     const n = nbRef.current!;
-    const j = i + dir;
-    if (j < 0 || j >= e.pages.length) return;
+    if (j < 0 || j >= e.pages.length || i === j) return;
     const ps = [...e.pages];
-    [ps[i], ps[j]] = [ps[j], ps[i]];
+    ps.splice(j, 0, ...ps.splice(i, 1));
     setAllPages(ps, { ...n, pageIds: ps.map((x) => x.id), updatedAt: Date.now() });
     setTimeout(() => {
       e.scrollToPage(j);
@@ -387,13 +418,26 @@ export function Editor({
     }, 30);
   };
 
-  const changeTemplate = (t: Template) => {
+  /** Change the paper of this page, or of all own pages in the notebook. */
+  const setBookmark = (i: number, name: string | undefined) => {
     const e = engineRef.current!;
-    const p = e.pages[current];
-    if (!p || p.pdf) return;
-    const np = { ...p, template: t, updatedAt: Date.now() };
-    e.pageUpdated(np);
+    const { bookmark: _old, ...rest } = e.pages[i];
+    const np: Page = name === undefined ? rest : { ...rest, bookmark: name };
+    e.pageUpdated(np, false);
     queueSave(np);
+    setPages([...e.pages]);
+  };
+
+  const changePaper = (paper: Paper, all = false) => {
+    const e = engineRef.current!;
+    rememberPaper(paper);
+    for (const [i, p] of e.pages.entries()) {
+      if (p.pdf || (!all && i !== current)) continue;
+      const { template, width, height } = paper;
+      const np = { ...p, template, width, height, paper: paper.paper, updatedAt: Date.now() };
+      e.pageUpdated(np);
+      queueSave(np);
+    }
     setPages([...e.pages]);
   };
 
@@ -411,6 +455,24 @@ export function Editor({
     } catch (err) {
       alert("Export fehlgeschlagen: " + (err instanceof Error ? err.message : err));
     }
+  };
+
+  const copySelection = (cut = false) => {
+    const e = engineRef.current;
+    const c = e?.selectionContent();
+    if (!e || !c) return;
+    setClip(c);
+    if (cut) e.deleteSelection();
+    else e.clearSelection();
+    flash("Kopiert. Mit dem Lasso-Werkzeug auf jeder Seite über „Einsetzen“ einfügen.");
+  };
+
+  const pasteClip = async () => {
+    const e = engineRef.current;
+    if (!e || !clip) return;
+    setTools((t) => ({ ...t, tool: "lasso" }));
+    const own = await ownImages(clip);
+    setTimeout(() => e.paste(own), 0);
   };
 
   const insertImage = async (file: File | undefined) => {
@@ -444,6 +506,8 @@ export function Editor({
   // ---------------------------------------------------------------- tutor
 
   /** Image + text of a page (or a region of it) for the AI. */
+  clipKeys.current = { copy: copySelection, paste: () => void pasteClip() };
+
   const pageContext = async (page: Page, region?: BBox, liveSnippet = false) => {
     const e = engineRef.current!;
     const index = e.pages.findIndex((p) => p.id === page.id);
@@ -516,7 +580,7 @@ export function Editor({
         idx = e.pages.length - 1;
       }
       let page = e.pages[idx];
-      const x = page.template === "lined" ? 68 : 44;
+      const x = templateLeft(page.template);
       const w = page.width - x - 40;
       const draft: TextItem = { id: uid(), type: "text", x, y: 0, w, text, size: 14, color: TUTOR_INK };
       const h = textHeight(draft);
@@ -545,7 +609,7 @@ export function Editor({
             {
               id: uid(),
               type: "text",
-              x: page.template === "lined" ? 68 : 44,
+              x: templateLeft(page.template),
               y: 36,
               w: page.width - 110,
               text: title.trim(),
@@ -697,12 +761,20 @@ export function Editor({
 
   // ---------------------------------------------------------------- render
 
+  const curPageMarked = pages[current]?.bookmark;
+  const askBookmark = (i: number) => {
+    const name = prompt("Name des Lesezeichens (darf leer bleiben)", "");
+    if (name !== null) setBookmark(i, name.trim());
+  };
   const moreItems: MenuItem[] = [
     { label: "Seite danach einfügen", icon: <Icon.plus />, onClick: () => void addPage() },
     { label: "PDF-Seiten einfügen", icon: <Icon.file />, onClick: () => pdfRef.current?.click() },
     { label: "Seite duplizieren", icon: <Icon.copy />, onClick: () => void duplicatePage(current) },
+    curPageMarked === undefined
+      ? { label: "Lesezeichen setzen", icon: <Icon.bookmark />, onClick: () => askBookmark(current) }
+      : { label: "Lesezeichen entfernen", icon: <Icon.bookmark />, onClick: () => setBookmark(current, undefined) },
     {
-      label: "Vorlage dieser Seite ändern",
+      label: "Papier & Vorlage",
       onClick: () => setTplPopover(new DOMRect(window.innerWidth - 300, 60, 280, 0)),
     },
     { label: "Notizbuch als PDF teilen", icon: <Icon.share />, onClick: () => void doExport() },
@@ -804,7 +876,10 @@ export function Editor({
         <Toolbar
           tools={tools}
           onChange={(p) => setTools((t) => ({ ...t, ...p }))}
-          onInsertImage={() => imageRef.current?.click()}
+          presets={presets}
+          onPresets={setPresets}
+          onInsert={setInsertMenu}
+          onPaste={clip && !selection ? () => void pasteClip() : undefined}
         />
       )}
       <input
@@ -814,6 +889,17 @@ export function Editor({
         hidden
         onChange={(e) => {
           void insertPdf(e.target.files?.[0]);
+          e.target.value = "";
+        }}
+      />
+      <input
+        ref={cameraRef}
+        type="file"
+        accept="image/*"
+        capture="environment"
+        hidden
+        onChange={(e) => {
+          void insertImage(e.target.files?.[0]);
           e.target.value = "";
         }}
       />
@@ -842,6 +928,7 @@ export function Editor({
               duplicate: (i) => void duplicatePage(i),
               remove: (i) => void removePage(i),
               move: movePage,
+              bookmark: setBookmark,
             }}
           />
         )}
@@ -851,7 +938,8 @@ export function Editor({
             <div
               className="sel-menu"
               style={{
-                left: Math.max(8, selRect.x + selRect.w / 2),
+                // keep the whole menu on screen
+                left: Math.max(290, Math.min((hostRef.current?.clientWidth ?? 1000) - 290, selRect.x + selRect.w / 2)),
                 top: Math.max(8, selRect.y - 52),
               }}
             >
@@ -870,9 +958,11 @@ export function Editor({
                 </button>
               )}
               <button onClick={() => engineRef.current?.deleteSelection()}>Löschen</button>
+              <button onClick={() => copySelection()}>Kopieren</button>
+              <button onClick={() => copySelection(true)}>Ausschneiden</button>
               <button onClick={() => engineRef.current?.duplicateSelection()}>Duplizieren</button>
               <span className="sel-colors">
-                {PEN_COLORS.map((c) => (
+                {presets.penColors.slice(0, 5).map((c) => (
                   <button
                     key={c}
                     className="color-dot tiny"
@@ -946,6 +1036,18 @@ export function Editor({
       </div>
 
       {moreMenu && <Menu anchor={moreMenu} items={moreItems} onClose={() => setMoreMenu(null)} />}
+      {insertMenu && (
+        <Menu
+          anchor={insertMenu}
+          onClose={() => setInsertMenu(null)}
+          items={[
+            { label: "Bild", icon: <Icon.image />, onClick: () => imageRef.current?.click() },
+            { label: "Foto aufnehmen", icon: <Icon.camera />, onClick: () => cameraRef.current?.click() },
+            { label: "PDF-Seiten", icon: <Icon.file />, onClick: () => pdfRef.current?.click() },
+            { label: "Abdeckband zum Abfragen", icon: <Icon.tape />, onClick: () => setTools((t) => ({ ...t, tool: "tape" })) },
+          ]}
+        />
+      )}
       {shareMenu && (
         <Menu
           anchor={shareMenu}
@@ -957,12 +1059,46 @@ export function Editor({
         />
       )}
       {tplPopover && curPage && (
-        <Popover anchor={tplPopover} onClose={() => setTplPopover(null)} width={460}>
+        <Popover anchor={tplPopover} onClose={() => setTplPopover(null)} width={Math.min(560, window.innerWidth - 24)}>
           <div className="tpl-pop">
             {curPage.pdf ? (
-              <p className="hint">Diese Seite ist eine PDF-Seite. Die Vorlage gilt nur für leere Seiten.</p>
+              <>
+                <p className="hint">Das ist eine PDF-Seite, ihr Papier bleibt. Du kannst danach eine leere Seite einfügen:</p>
+                <TemplatePicker
+                  value={lastPaper()}
+                  onChange={(p) => {
+                    rememberPaper(p);
+                    setTplPopover(null);
+                    void addPage(current, p);
+                  }}
+                />
+              </>
             ) : (
-              <TemplatePicker template={curPage.template} paper={curPage.paper} onTemplate={(t) => changeTemplate(t)} />
+              <>
+                <TemplatePicker value={curPage} onChange={(p) => changePaper(p)} />
+                <div className="row tpl-more">
+                  <SizePicker value={curPage} onChange={(p) => changePaper(p)} />
+                  <div className="swatches">
+                    {PAPER_COLORS.map((c) => (
+                      <button
+                        key={c}
+                        className={"swatch paper" + (c === curPage.paper ? " active" : "")}
+                        style={{ background: c }}
+                        onClick={() => changePaper({ ...curPage, paper: c })}
+                        aria-label={`Papierfarbe ${c}`}
+                      />
+                    ))}
+                  </div>
+                </div>
+                <div className="row tpl-more">
+                  <button className="btn" onClick={() => (changePaper(curPage, true), flash("Papier für alle Seiten übernommen."))}>
+                    Für alle Seiten übernehmen
+                  </button>
+                  <button className="btn" onClick={() => (setTplPopover(null), void addPage(current, curPage))}>
+                    <Icon.plus /> Neue Seite damit
+                  </button>
+                </div>
+              </>
             )}
           </div>
         </Popover>

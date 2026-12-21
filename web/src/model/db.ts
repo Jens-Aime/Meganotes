@@ -216,6 +216,8 @@ export async function createNotebook(opts: {
   cover: string;
   template: Template;
   paper: string;
+  width?: number;
+  height?: number;
   pages?: Page[];
   folderId?: string | null;
   createdAt?: number;
@@ -223,7 +225,7 @@ export async function createNotebook(opts: {
   file?: StoredFile;
 }): Promise<Notebook> {
   const id = uid();
-  const pages = opts.pages ?? [newPage(id, opts.template, opts.paper)];
+  const pages = opts.pages ?? [newPage(id, opts.template, opts.paper, opts.width && opts.height ? { width: opts.width, height: opts.height } : A4)];
   for (const p of pages) p.notebookId = id;
   const nb: Notebook = {
     id,

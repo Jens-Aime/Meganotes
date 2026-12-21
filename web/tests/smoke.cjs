@@ -44,10 +44,11 @@ const pick = async (p, click, files) => {
 };
 const importPdfs = (p, files) => pick(p, () => p.locator("button:has-text('PDF')").last().click(), files);
 const inEditor = (p) => p.waitForFunction(() => window.__engine?.pages.length > 0);
-const newNotebook = async (p, title = "Test", template = "Leer") => {
+const newNotebook = async (p, title = "Test", template = "Leer", group = "Schreiben") => {
   await p.click("text=Neues Notizbuch");
   await p.fill("input[placeholder=Titel]", title);
-  await p.click(`.tpl >> text=${template}`);
+  await p.click(`.tpl-groups >> text=${group}`);
+  await p.click(`.tpl >> text="${template}"`);
   await p.click("text=Erstellen");
   await inEditor(p);
 };
@@ -62,6 +63,23 @@ const exportAll = async (p, name) => {
   const [dl] = await Promise.all([p.waitForEvent("download"), p.click(".menu >> text=Ganzes Notizbuch als PDF")]);
   await dl.saveAs(file(name));
 };
+
+/** Pointer input. steps: ["down"|"move"|"up", pointerId, x, y] relative to the canvas */
+const input = (p, type, steps, size = 20) =>
+  p.evaluate(
+    ({ type, steps, size }) => {
+      const el = document.querySelectorAll(".canvas-host canvas")[1];
+      const box = el.getBoundingClientRect();
+      for (const [t, id, x, y] of steps)
+        el.dispatchEvent(
+          new PointerEvent("pointer" + t, { pointerId: id, pointerType: type, pressure: t === "up" ? 0 : 0.5, buttons: t === "up" ? 0 : 1, width: size, height: size, clientX: box.left + x, clientY: box.top + y, bubbles: true, cancelable: true }),
+        );
+    },
+    { type, steps, size },
+  );
+const drag = (p, pts, type = "pen", id = 3) => input(p, type, [["down", id, ...pts[0]], ...pts.slice(1).map((q) => ["move", id, ...q]), ["up", id, ...pts.at(-1)]]);
+const line = (x1, y1, x2, y2, n = 20) => Array.from({ length: n + 1 }, (_, i) => [x1 + ((x2 - x1) * i) / n, y1 + ((y2 - y1) * i) / n]);
+const page0 = (p) => p.evaluate(() => JSON.parse(JSON.stringify({ s: window.__engine.pages[0].strokes, i: window.__engine.pages[0].items ?? [] })));
 
 /** Renders a PDF with pdf.js, independent of the app. Returns PNG-free pixel helpers' results. */
 async function onPdf(browser, name, fn, arg) {
@@ -236,7 +254,7 @@ const tests = {
   },
 
   async "Neue Striche erscheinen genauso wie nach dem Neuzeichnen"(p) {
-    await newNotebook(p, "Test", "Kariert");
+    await newNotebook(p, "Test", "Kariert mit Rand", "Kariert");
     await p.waitForTimeout(600);
     const diff = await p.evaluate(async () => {
       const [main, el] = document.querySelectorAll(".canvas-host canvas");
@@ -267,6 +285,199 @@ const tests = {
     });
     ok(diff.strokes >= 3, "Striche fehlen");
     ok(diff.n < 150, `${diff.n} Pixel unterscheiden sich`);
+  },
+
+  async "Handballen verschiebt nichts, Finger-Tipps machen rückgängig"(p) {
+    await newNotebook(p);
+    await p.waitForTimeout(300);
+    const off = () => p.evaluate(() => [window.__engine.offX, window.__engine.offY, window.__engine.zoom].join());
+    const before = await off();
+    await input(p, "touch", [["down", 50, 600, 600]]); // palm rests first
+    await input(p, "pen", [["down", 3, 200, 200], ["move", 3, 260, 210]]);
+    await input(p, "touch", [["move", 50, 600, 520], ["down", 51, 700, 640], ["move", 51, 650, 500]]);
+    await input(p, "pen", [["move", 3, 330, 220], ["up", 3, 330, 220]]);
+    await input(p, "touch", [["up", 50, 600, 520], ["up", 51, 650, 500]]);
+    ok((await off()) === before, "Seite hat sich beim Schreiben bewegt");
+    ok((await page0(p)).s.length === 1, "Strich fehlt");
+    const taps = (n) => input(p, "touch", [...Array.from({ length: n }, (_, i) => ["down", 60 + i, 300 + i * 90, 400]), ...Array.from({ length: n }, (_, i) => ["up", 60 + i, 300 + i * 90, 400])]);
+    await taps(2);
+    ok((await page0(p)).s.length === 1, "Tipp direkt nach dem Schreiben (Handballen) darf nichts löschen");
+    await p.waitForTimeout(400);
+    await taps(2);
+    ok((await page0(p)).s.length === 0, "2 Finger: nicht rückgängig gemacht");
+    await p.waitForTimeout(100);
+    await taps(3);
+    ok((await page0(p)).s.length === 1, "3 Finger: nicht wiederholt");
+  },
+
+  async "Gerader Marker, Radierer nur für Marker, eigene Stärke und Farbe"(p) {
+    await newNotebook(p);
+    await drag(p, line(200, 300, 500, 300));
+    await p.click("[aria-label=Textmarker]");
+    await p.click("text=Gerade");
+    await drag(p, [[200, 298], [260, 320], [380, 280], [500, 305]]);
+    let c = await page0(p);
+    const m = c.s[1];
+    ok(m.kind === "highlighter" && m.points.length === 2 && m.points[0][1] === m.points[1][1], "Marker nicht gerade");
+    await p.click("[aria-label=Radierer]");
+    await p.click("text=Nur Marker");
+    await p.click("text=Danach zurück zum Stift");
+    await drag(p, line(350, 250, 350, 350));
+    c = await page0(p);
+    ok(c.s.length === 1 && c.s[0].kind === "pen", "falscher Strich radiert");
+    ok(await p.locator("[aria-label=Textmarker].active").count(), "nicht zum vorherigen Stift zurückgekehrt");
+    await p.click("[aria-label=Stift]");
+    const active = p.locator(".size-dot.active");
+    await active.click();
+    await p.locator("[aria-label=Strichstärke]").fill("100");
+    await p.keyboard.press("Escape");
+    await p.locator(".color-dot.active").click();
+    await p.click(".palette [aria-label='Farbe #f2751a']");
+    await drag(p, line(200, 400, 500, 400));
+    c = await page0(p);
+    ok(c.s[1].size === 8 && c.s[1].color === "#f2751a", "Stärke/Farbe: " + c.s[1].size + c.s[1].color);
+    await p.reload();
+    await inEditor(p);
+    ok(await p.locator(".color-dot.active[aria-label='Farbe #f2751a']").count(), "eigene Farbe vergessen");
+  },
+
+  async "Abdeckband verdeckt und zeigt"(p) {
+    await newNotebook(p);
+    await drag(p, line(300, 300, 500, 300));
+    await p.click("[aria-label=Einfügen]");
+    await p.click(".menu >> text=Abdeckband");
+    await drag(p, line(280, 298, 520, 302));
+    await p.waitForTimeout(500);
+    const dark = () =>
+      p.evaluate(() => {
+        const c = document.querySelector(".canvas-host canvas");
+        const k = c.width / c.getBoundingClientRect().width;
+        return c.getContext("2d").getImageData(400 * k, 300 * k, 1, 1).data[0] < 90;
+      });
+    ok(!(await dark()), "Schrift nicht verdeckt");
+    const tap = () => input(p, "touch", [["down", 9, 400, 300], ["up", 9, 400, 300]]);
+    await tap();
+    await p.waitForTimeout(500);
+    ok(await dark(), "Schrift nach dem Antippen nicht sichtbar");
+    await tap();
+    await p.waitForTimeout(500);
+    ok(!(await dark()), "Band schließt nicht wieder");
+    ok((await page0(p)).s.length === 1, "Tipp hat etwas geschrieben");
+  },
+
+  async "Kopieren in ein anderes Heft, Bild überlebt das Löschen des Originals"(p) {
+    p.on("dialog", (d) => d.accept());
+    const files = () =>
+      p.evaluate(() => new Promise((res) => (indexedDB.open("meganotes").onsuccess = (e) => (e.target.result.transaction("files").objectStore("files").getAllKeys().onsuccess = (x) => res(x.target.result)))));
+    await newNotebook(p, "Quelle");
+    fs.copyFileSync(path.join(__dirname, "../public/icon-192.png"), file("bild.png"));
+    await drag(p, line(250, 120, 700, 130));
+    await p.click("[aria-label=Einfügen]");
+    await pick(p, () => p.click('.menu >> text="Bild"'), "bild.png");
+    await p.waitForSelector(".sel-menu");
+    await p.evaluate(() => {
+      const e = window.__engine;
+      const g = e.pages[0];
+      e.selectIds(g.id, new Set([...g.strokes, ...g.items].map((x) => x.id)));
+    });
+    await p.click(".sel-menu >> text=Kopieren");
+    await p.waitForTimeout(900);
+    await library(p);
+    await p.click(".nb-new");
+    await p.click(".menu >> text=Notizbuch");
+    await p.fill("input[placeholder=Titel]", "Ziel");
+    await p.click("text=Erstellen");
+    await inEditor(p);
+    await p.click("[aria-label=Lasso]");
+    await p.click("text=Einsetzen");
+    await p.waitForFunction(() => window.__engine.pages[0].items?.length === 1 && window.__engine.pages[0].strokes.length === 1);
+    ok((await files()).length === 2, "Bild nicht eigenständig kopiert");
+    await p.waitForTimeout(900);
+    await library(p);
+    await p.locator(".nb-card", { hasText: "Quelle" }).first().locator("[aria-label=Optionen]").click();
+    await p.click(".menu >> text=In den Papierkorb");
+    await p.click("text=Papierkorb (1)");
+    await p.click("[aria-label=Optionen]");
+    await p.click(".menu >> text=Endgültig löschen");
+    await p.waitForSelector("text=Der Papierkorb ist leer.");
+    await p.click(".crumb");
+    await p.locator("[aria-label='Ziel öffnen']").first().click();
+    await inEditor(p);
+    const id = (await page0(p)).i[0].fileId;
+    ok((await files()).join() === id, "Bilddatei im Ziel fehlt");
+  },
+
+  async "PDF bleibt beim Hineinzoomen scharf"(p) {
+    await importPdfs(p, "Blatt 1.pdf");
+    await inEditor(p);
+    await p.waitForTimeout(700);
+    await p.evaluate(() => window.__engine.zoomBy(4, 230, 230));
+    await p.waitForFunction(() => window.__engine.detail, null, { timeout: 6000 });
+    await p.waitForTimeout(200);
+    // sharp text has hard edges: share of grey among the dark pixels, with and without
+    const soft = () =>
+      p.evaluate(() => {
+        const c = document.querySelector(".canvas-host canvas");
+        const d = c.getContext("2d").getImageData(0, 0, c.width, c.height).data;
+        let black = 0,
+          grey = 0;
+        for (let i = 0; i < d.length; i += 4) {
+          if (d[i] < 40) black++;
+          else if (d[i] < 200) grey++;
+        }
+        return black > 3000 ? grey / black : 9;
+      });
+    const sharp = await soft();
+    await p.evaluate(() => {
+      window.__engine.pdfDetail = () => null;
+      window.__engine.requestRender();
+    });
+    await p.waitForTimeout(200);
+    const before = await soft();
+    ok(sharp < before * 0.8, `nicht schärfer: ${sharp.toFixed(3)} statt ${before.toFixed(3)}`);
+  },
+
+  async "Eingerastete Formen folgen dem Stift"(p) {
+    await newNotebook(p);
+    await p.waitForTimeout(300);
+    const hold = async (pts, then) => {
+      await input(p, "pen", [["down", 3, ...pts[0]], ...pts.slice(1).map((q) => ["move", 3, ...q])]);
+      await p.waitForTimeout(750);
+      await input(p, "pen", [...then.map((q) => ["move", 3, ...q]), ["up", 3, ...then.at(-1)]]);
+      const c = await page0(p);
+      const xy = c.s.at(-1).points;
+      const k = await p.evaluate(() => ({ z: window.__engine.zoom, x: window.__engine.offX, y: window.__engine.offY }));
+      const X = xy.map((q) => q[0] * k.z + k.x),
+        Y = xy.map((q) => q[1] * k.z + k.y);
+      return { x: X.at(-1), y: Y.at(-1), w: Math.max(...X) - Math.min(...X), h: Math.max(...Y) - Math.min(...Y), y0: Y[0] };
+    };
+    const wobbly = line(200, 200, 500, 260).map(([x, y], i) => [x, y + (i % 2) * 2]);
+    let r = await hold(wobbly, [[520, 300], [600, 420]]);
+    ok(Math.abs(r.x - 600) < 2 && Math.abs(r.y - 420) < 2, `Linienende bei ${r.x},${r.y}`);
+    r = await hold(wobbly, [[520, 230], [600, 206]]);
+    ok(Math.abs(r.y - r.y0) < 0.5, "fast waagerechte Linie rastet nicht ein");
+    const circle = Array.from({ length: 50 }, (_, i) => [400 + 60 * Math.cos((i / 49) * 6.28), 450 + 60 * Math.sin((i / 49) * 6.28)]);
+    r = await hold(circle, [[480, 450], [520, 450]]);
+    ok(Math.abs(r.w - 240) < 12 && Math.abs(r.h - 240) < 12, `Kreis: ${r.w} x ${r.h}`);
+  },
+
+  async "Lesezeichen und Seiten verschieben"(p) {
+    const answers = [];
+    p.on("dialog", (d) => d.accept(answers.shift()));
+    await importPdfs(p, "gedreht.pdf");
+    await inEditor(p);
+    const ids = await p.evaluate(() => window.__engine.pages.map((x) => x.id));
+    answers.push("Klausurthema", "5");
+    await p.click(".page-more");
+    await p.click(".menu >> text=Lesezeichen setzen");
+    await p.click(".page-more");
+    await p.click(".menu >> text=Verschieben zu Seite");
+    await p.waitForFunction((id) => window.__engine.pages[4].id === id, ids[0]);
+    await p.waitForTimeout(1000);
+    await p.reload();
+    await inEditor(p);
+    await p.click("[aria-label='Nur Lesezeichen']");
+    ok((await p.locator(".page-item").count()) === 1 && (await p.locator(".page-mark-name").textContent()) === "Klausurthema", "Lesezeichen fehlt");
   },
 
   async "Voller Speicher wird gemeldet und nichts geht verloren"(p) {

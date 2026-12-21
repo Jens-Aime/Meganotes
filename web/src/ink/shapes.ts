@@ -147,3 +147,39 @@ export function recognizeShape(points: Point[]): { kind: ShapeKind; points: Poin
   if (simple.length <= 5) return { kind: "polyline", points: densify(simple, 4) };
   return null;
 }
+
+/**
+ * Keep adjusting a recognised shape while the pen stays down: the end of a line
+ * follows the pen, closed shapes grow and shrink around their centre.
+ * `grab` is where the pen was when the shape snapped, `pen` where it is now.
+ */
+export function adjustShape(kind: ShapeKind, points: Point[], grab: P, pen: P): Point[] {
+  const start: P = [points[0][0], points[0][1]];
+  if (kind === "line") {
+    let [x, y] = pen;
+    const dx = Math.abs(x - start[0]),
+      dy = Math.abs(y - start[1]);
+    // snaps to exactly level or upright when it is close (about 2.5°)
+    if (dy < dx * 0.045) y = start[1];
+    else if (dx < dy * 0.045) x = start[0];
+    return densify([start, [x, y]], 4);
+  }
+  const xs = points.map((p) => p[0]),
+    ys = points.map((p) => p[1]);
+  const w = Math.max(...xs) - Math.min(...xs),
+    h = Math.max(...ys) - Math.min(...ys);
+  const cx = kind === "polyline" ? start[0] : Math.min(...xs) + w / 2,
+    cy = kind === "polyline" ? start[1] : Math.min(...ys) + h / 2;
+  const limit = (s: number) => Math.max(0.1, Math.min(12, s));
+  const even = limit(Math.hypot(pen[0] - cx, pen[1] - cy) / Math.max(1, Math.hypot(grab[0] - cx, grab[1] - cy)));
+  let sx = even,
+    sy = even;
+  if (kind === "rectangle" || kind === "ellipse") {
+    // width and height separately, as far as the pen is off-centre in that direction
+    const gx = grab[0] - cx,
+      gy = grab[1] - cy;
+    sx = Math.abs(gx) > w * 0.2 ? limit((pen[0] - cx) / gx) : 1;
+    sy = Math.abs(gy) > h * 0.2 ? limit((pen[1] - cy) / gy) : 1;
+  }
+  return points.map(([x, y, p]) => [cx + (x - cx) * sx, cy + (y - cy) * sy, p]);
+}

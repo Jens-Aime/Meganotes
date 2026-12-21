@@ -3,15 +3,16 @@
 // Framework-free on purpose so the hot path (Apple Pencil input) never
 // waits for React.
 
-import type { Page, PageItem, PenKind, Point, Stroke, TextItem, TutorMark } from "../model/types";
+import type { Page, PageItem, PenKind, Point, Stroke, TapeItem, TextItem, TutorMark } from "../model/types";
 import { uid } from "../model/ids";
 import { drawLiveStroke, drawStrokes, drawTemplate, isDark } from "../ink/render";
 import { drawPageContent, renderBase, renderInk } from "../ink/pageRender";
 import { hitStroke, strokeBBox, strokeInLasso, unionBBox, pointInPolygon, type BBox } from "../ink/geometry";
-import { drawItems, hitItem, itemBBox } from "../ink/items";
-import { recognizeShape } from "../ink/shapes";
+import { drawItems, drawTape, drawTapes, hitItem, itemBBox } from "../ink/items";
+import { renderPdfRegion } from "../pdf/pdf";
+import { adjustShape, recognizeShape, type ShapeKind } from "../ink/shapes";
 
-export type Tool = "pen" | "highlighter" | "eraser" | "lasso" | "text" | "laser" | "fade";
+export type Tool = "pen" | "highlighter" | "eraser" | "lasso" | "text" | "tape" | "laser" | "fade";
 
 export interface ToolState {
   tool: Tool;
@@ -22,6 +23,13 @@ export interface ToolState {
   hlSize: number;
   eraserSize: number;
   eraserMode: "stroke" | "partial";
+  /** erase only highlighter, leave the ink alone */
+  eraserHl: boolean;
+  /** switch back to the previous pen after erasing */
+  eraserBack: boolean;
+  /** highlighter draws straight lines */
+  hlStraight: boolean;
+  tapeColor: string;
   textSize: number;
   fingerDraw: boolean;
   shapeHold: boolean;
@@ -52,6 +60,9 @@ export interface EngineCallbacks {
   onMarkTap(page: Page, mark: TutorMark): void;
   onPenDetected(): void;
   onEditText(page: Page, item: TextItem, isNew: boolean): void;
+  onEraserDone?(): void;
+  /** two- or three-finger tap */
+  onFingerTap?(fingers: 2 | 3): void;
   /** a stroke was finished (used by the live tutor) */
   onStrokeDone?(page: Page, stroke: Stroke): void;
 }
@@ -95,7 +106,7 @@ export function transformStroke(s: Stroke, t: Transform): Stroke {
 export function transformItem(it: PageItem, t: Transform): PageItem {
   const x = t.ax + (it.x - t.ax) * t.s + t.dx;
   const y = t.ay + (it.y - t.ay) * t.s + t.dy;
-  if (it.type === "image") return { ...it, x, y, w: it.w * t.s, h: it.h * t.s };
+  if (it.type !== "text") return { ...it, x, y, w: it.w * t.s, h: it.h * t.s };
   return { ...it, x, y, w: it.w * t.s, size: it.size * t.s };
 }
 
@@ -155,6 +166,8 @@ export class NoteEngine {
     holdX: number;
     holdY: number;
     holdTimer: number;
+    /** the recognised shape and where the pen was when it snapped */
+    snapped?: { kind: ShapeKind; points: Point[]; grab: [number, number]; moving: boolean };
     time: number; // timestamp of the newest sample
   } = null;
   private erasing: null | { pointerId: number; page: Page; before: Snap; x: number; y: number; changed: boolean } = null;
@@ -171,6 +184,13 @@ export class NoteEngine {
   selection: Selection | null = null;
   private cursor: null | { x: number; y: number; r: number } = null;
   private lastLiveDraw = 0;
+  private taping: null | { pointerId: number; pageId: string; x: number; y: number; x2: number; y2: number } = null;
+  /** time of the last pencil contact, to tell a resting palm from a gesture */
+  private penAt = -1e9;
+  private multi: null | { fingers: number; t: number } = null;
+  /** sharp rendering of the visible part of a PDF page while zoomed in */
+  private detail: null | { pageId: string; zoom: number; region: BBox; canvas: HTMLCanvasElement } = null;
+  private detailJob = "";
   /** teacher mode: laser trails and disappearing ink (never saved) */
   private ephemeral: { pageId: string; kind: "laser" | "fade"; color: string; size: number; pts: [number, number, number][]; end: number }[] = [];
   private ephLive: null | { pointerId: number; item: NoteEngine["ephemeral"][number] } = null;
@@ -241,7 +261,7 @@ export class NoteEngine {
 
   /** Is something being drawn, erased or moved right now? */
   get active() {
-    return !!(this.live || this.erasing || this.lasso || this.dragSel || this.ephLive);
+    return !!(this.live || this.taping || this.erasing || this.lasso || this.dragSel || this.ephLive);
   }
 
   page(id: string) {
@@ -518,7 +538,8 @@ export class NoteEngine {
         void this.build(page, want);
       }
       const highZoom = this.zoom * dpr > want * 1.15;
-      if (visible && highZoom && !this.interacting && !page.pdf) {
+      const detail = page.pdf && highZoom && visible && !this.interacting ? this.pdfDetail(page) : null;
+      if (visible && highZoom && !this.interacting && (!page.pdf || detail)) {
         // zoomed in beyond the cache: draw vectors directly for crisp ink
         ctx.save();
         ctx.beginPath();
@@ -526,6 +547,7 @@ export class NoteEngine {
         ctx.clip();
         ctx.setTransform(dpr * this.zoom, 0, 0, dpr * this.zoom, sx * dpr, sy * dpr);
         drawTemplate(ctx, page);
+        if (detail) ctx.drawImage(detail.canvas, detail.region.x, detail.region.y, detail.region.w, detail.region.h);
         drawPageContent(ctx, page, this.excluded(page.id));
         ctx.restore();
       } else if (entry) {
@@ -536,6 +558,30 @@ export class NoteEngine {
       if (page.marks?.length) this.drawMarks(ctx, page, sx, sy);
     }
     this.frameListeners.forEach((f) => f());
+  }
+
+  /** The sharp cut-out for the current view, or null while it is being rendered. */
+  private pdfDetail(page: Page) {
+    const v = this.visibleRegion(page);
+    const d = this.detail;
+    if (d && d.pageId === page.id && d.zoom === this.zoom) {
+      const r = d.region;
+      if (v.x >= r.x - 0.5 && v.y >= r.y - 0.5 && v.x + v.w <= r.x + r.w + 0.5 && v.y + v.h <= r.y + r.h + 0.5) return d;
+    }
+    const zoom = this.zoom;
+    const job = [page.id, zoom, v.x, v.y, v.w, v.h].join();
+    if (job !== this.detailJob) {
+      this.detailJob = job;
+      const scale = zoom * this.dpr;
+      renderPdfRegion(page.pdf!.fileId, page.pdf!.pageIndex, scale, v)
+        .then((canvas) => {
+          if (this.detailJob !== job) return;
+          this.detail = { pageId: page.id, zoom, region: { x: v.x, y: v.y, w: canvas.width / scale, h: canvas.height / scale }, canvas };
+          this.requestRender();
+        })
+        .catch(() => {});
+    }
+    return null;
   }
 
   private drawMarks(ctx: CanvasRenderingContext2D, page: Page, sx: number, sy: number) {
@@ -662,6 +708,10 @@ export class NoteEngine {
             page.strokes.filter((s) => ids.has(s.id)),
             isDark(page.paper),
           );
+          drawTapes(
+            ctx,
+            (page.items ?? []).filter((i) => ids.has(i.id)),
+          );
           ctx.restore();
         }
         const b = this.selection.bbox;
@@ -681,6 +731,16 @@ export class NoteEngine {
         ctx.arc(x + w, y + h, 9 / this.zoom, 0, Math.PI * 2);
         ctx.fill();
         ctx.stroke();
+      }
+    }
+    if (this.taping) {
+      const t = this.tapeRect();
+      const page = this.page(this.taping.pageId);
+      if (page) {
+        pageTransform(page);
+        ctx.globalAlpha = 0.75;
+        drawTape(ctx, { ...t, color: this.tools.tapeColor });
+        ctx.globalAlpha = 1;
       }
     }
     if (this.ephemeral.length) this.drawEphemeral(ctx);
@@ -730,7 +790,8 @@ export class NoteEngine {
     const e = this.cache.get(page.id);
     const prev = this.versions.get(page.id) ?? 0;
     this.versions.set(page.id, prev + 1);
-    if (incremental && e && e.version === prev) {
+    // (tape lies above the ink, so pages with tape are drawn completely)
+    if (incremental && e && e.version === prev && !np.items?.some((i) => i.type === "tape")) {
       // fast path: paint the new stroke onto the cached bitmap …
       const ctx = e.ink.getContext("2d")!;
       ctx.setTransform(e.scale, 0, 0, e.scale, 0, 0);
@@ -891,9 +952,34 @@ export class NoteEngine {
     const ids = this.selection.ids;
     this.change(page.id, {
       strokes: page.strokes.map((s) => (ids.has(s.id) ? { ...s, color } : s)),
-      items: (page.items ?? []).map((i) => (ids.has(i.id) && i.type === "text" ? { ...i, color } : i)),
+      items: (page.items ?? []).map((i) => (ids.has(i.id) && i.type !== "image" ? { ...i, color } : i)),
     });
     this.requestOverlay();
+  }
+
+  /** The selected strokes and items, for copying. */
+  selectionContent(): { strokes: Stroke[]; items: PageItem[]; bbox: BBox } | null {
+    const page = this.selectionPage();
+    if (!page || !this.selection) return null;
+    const { ids, bbox } = this.selection;
+    return { strokes: page.strokes.filter((s) => ids.has(s.id)), items: (page.items ?? []).filter((i) => ids.has(i.id)), bbox };
+  }
+
+  /** Paste into the middle of what is visible of the current page and select it. */
+  paste(c: { strokes: Stroke[]; items: PageItem[]; bbox: BBox }) {
+    const page = this.pages[this.currentIndex()];
+    if (!page) return;
+    const v = this.visibleRegion(page);
+    const fit = (want: number, size: number, max: number) => Math.max(0, Math.min(want, max - size));
+    // small random offset, so pasting twice doesn't hide the first copy
+    const nudge = (Math.random() - 0.5) * 24;
+    const dx = fit(v.x + (v.w - c.bbox.w) / 2 + nudge, c.bbox.w, page.width) - c.bbox.x;
+    const dy = fit(v.y + (v.h - c.bbox.h) / 2 + nudge, c.bbox.h, page.height) - c.bbox.y;
+    const t = { dx, dy, s: 1, ax: 0, ay: 0 };
+    const strokes = c.strokes.map((s) => ({ ...transformStroke(s, t), id: uid() }));
+    const items = c.items.map((i) => ({ ...transformItem(i, t), id: uid() }));
+    this.addContent(page.id, { strokes, items });
+    this.selectIds(page.id, new Set([...strokes, ...items].map((x) => x.id)));
   }
 
   duplicateSelection() {
@@ -972,10 +1058,22 @@ export class NoteEngine {
     e.preventDefault();
     cancelAnimationFrame(this.inertiaRaf);
     const p = this.local(e);
-    if (e.pointerType === "pen") this.cb.onPenDetected();
-
-    // palm rejection: while the pen is down, ignore touches
-    if (e.pointerType === "touch" && this.live && this.live.pointerId !== e.pointerId) return;
+    const now = performance.now();
+    if (e.pointerType === "pen") {
+      this.cb.onPenDetected();
+      this.penAt = now;
+      // a palm that was already resting must not move the page while writing
+      this.touches.clear();
+      this.gesture = this.multi = null;
+      this.interacting = false;
+    }
+    if (e.pointerType === "touch") {
+      // palm: pencil in use, or a contact much larger than a fingertip
+      if (this.active && !this.tools.fingerDraw) return;
+      if (now - this.penAt < 250 || Math.max(e.width, e.height) > 80) return;
+      if (!this.touches.size || !this.multi) this.multi = { fingers: 1, t: now };
+      else this.multi.fingers = Math.max(this.multi.fingers, this.touches.size + 1);
+    }
 
     if (e.pointerType === "mouse" && e.button !== 0) {
       this.startGesture(e, p);
@@ -1074,6 +1172,10 @@ export class NoteEngine {
     }
     if (!hit) return;
     if (t === "text") return; // handled on pointer up (tap)
+    if (t === "tape") {
+      this.taping = { pointerId: e.pointerId, pageId: hit.page.id, x: hit.x, y: hit.y, x2: hit.x, y2: hit.y };
+      return;
+    }
     if (t === "laser" || t === "fade") {
       const item = {
         pageId: hit.page.id,
@@ -1130,6 +1232,15 @@ export class NoteEngine {
       live.time = ev.timeStamp;
       const q = this.local(ev);
       const lp = this.toPage(live.page, q.x, q.y);
+      if (live.stroke.kind === "highlighter" && this.tools.hlStraight) {
+        // straight marker: only start and end count, nearly level lines snap to level
+        const [x0, y0] = pts[0];
+        const level = Math.abs(lp.y - y0) < Math.abs(lp.x - x0) * 0.12;
+        pts.length = 1;
+        pts.push([lp.x, level ? y0 : lp.y, 0.5]);
+        live.stroke.shape = true;
+        continue;
+      }
       const last = pts[pts.length - 1];
       if (Math.abs(last[0] - lp.x) + Math.abs(last[1] - lp.y) < 0.15 / this.zoom) continue;
       pts.push([lp.x, lp.y, ev.pointerType === "pen" ? ev.pressure || last[2] : 0.5]);
@@ -1139,20 +1250,48 @@ export class NoteEngine {
   /** "Draw and hold": if the pen rests for a moment, straighten the stroke into a shape. */
   private armHold() {
     const live = this.live;
-    if (!live || live.shaped || !this.tools.shapeHold) return;
+    if (!live || live.shaped || live.stroke.shape || !this.tools.shapeHold) return;
     clearTimeout(live.holdTimer);
     live.holdTimer = window.setTimeout(() => {
       if (this.live !== live || live.shaped || live.stroke.points.length < 6) return;
       const shape = recognizeShape(live.stroke.points);
       if (!shape) return;
       live.shaped = true;
+      const [gx, gy] = live.stroke.points[live.stroke.points.length - 1];
+      live.snapped = { kind: shape.kind, points: shape.points, grab: [gx, gy], moving: false };
       live.stroke = { ...live.stroke, points: shape.points, sim: false, shape: true };
       this.requestOverlay();
     }, 550);
   }
 
+  private tapeRect() {
+    const t = this.taping!;
+    return { x: Math.min(t.x, t.x2), y: Math.min(t.y, t.y2), w: Math.abs(t.x2 - t.x), h: Math.abs(t.y2 - t.y) };
+  }
+
+  private tapeAt(sx: number, sy: number): { page: Page; tape: TapeItem } | null {
+    const hit = this.hitPage(sx, sy);
+    const tape = [...(hit?.page.items ?? [])].reverse().find((i): i is TapeItem => i.type === "tape" && hitItem(i, hit!.x, hit!.y));
+    return hit && tape ? { page: hit.page, tape } : null;
+  }
+
+  private toggleTape({ page, tape }: { page: Page; tape: TapeItem }) {
+    this.change(page.id, { items: page.items!.map((i) => (i.id === tape.id ? { ...tape, open: !tape.open } : i)) }, { record: false });
+  }
+
   private onMove(e: PointerEvent) {
     const p = this.local(e);
+    if (e.pointerType === "pen" && e.buttons) this.penAt = performance.now();
+    if (this.taping?.pointerId === e.pointerId) {
+      const page = this.page(this.taping.pageId);
+      if (page) {
+        const q = this.toPage(page, p.x, p.y);
+        this.taping.x2 = Math.max(0, Math.min(page.width, q.x));
+        this.taping.y2 = Math.max(0, Math.min(page.height, q.y));
+      }
+      this.requestOverlay();
+      return;
+    }
     if (this.tap && this.tap.pointerId === e.pointerId && Math.hypot(p.x - this.tap.x, p.y - this.tap.y) > 8) {
       this.tap = null;
     }
@@ -1164,7 +1303,16 @@ export class NoteEngine {
 
     if (this.live && this.live.pointerId === e.pointerId) {
       const live = this.live;
-      if (live.shaped) return; // shape is fixed once recognized
+      if (live.shaped) {
+        const s = live.snapped!;
+        const q = this.toPage(live.page, p.x, p.y);
+        // a trembling hand shouldn't undo the clean shape
+        if (!s.moving && Math.hypot(q.x - s.grab[0], q.y - s.grab[1]) * this.zoom < 5) return;
+        s.moving = true;
+        live.stroke = { ...live.stroke, points: adjustShape(s.kind, s.points, s.grab, [q.x, q.y]) };
+        this.requestOverlay();
+        return;
+      }
       this.addSamples(live, e);
       if (Math.hypot(p.x - live.holdX, p.y - live.holdY) > 3) {
         live.holdX = p.x;
@@ -1270,6 +1418,23 @@ export class NoteEngine {
     const wasTap =
       !cancelled && !!this.tap && this.tap.pointerId === e.pointerId && performance.now() - this.tap.t < 400;
     this.tap = null;
+    if (e.pointerType === "pen") this.penAt = performance.now();
+
+    if (this.taping?.pointerId === e.pointerId) {
+      const { pageId } = this.taping;
+      const r = this.tapeRect();
+      this.taping = null;
+      this.touches.delete(e.pointerId);
+      const under = wasTap ? this.tapeAt(p.x, p.y) : null;
+      if (under) this.toggleTape(under);
+      else if (!cancelled && r.w > 6) {
+        // a quick horizontal swipe covers one line
+        const h = Math.max(r.h, 16);
+        this.upsertItem(pageId, { id: uid(), type: "tape", x: r.x, y: r.y - (h - r.h) / 2, w: r.w, h, color: this.tools.tapeColor });
+      }
+      this.requestOverlay();
+      return;
+    }
 
     if (this.live && this.live.pointerId === e.pointerId) {
       if (!this.live.shaped && !cancelled) this.addSamples(this.live, e);
@@ -1277,7 +1442,9 @@ export class NoteEngine {
       clearTimeout(this.live.holdTimer);
       this.live = null;
       const tapped = wasTap ? this.markAt(p.x, p.y) : null;
-      if (tapped && stroke.points.length < 4) {
+      const tape = wasTap && stroke.points.length < 4 ? this.tapeAt(p.x, p.y) : null;
+      if (tape) this.toggleTape(tape);
+      else if (tapped && stroke.points.length < 4) {
         this.cb.onMarkTap(tapped.page, tapped.mark);
       } else if (!cancelled || (e.pointerType === "pen" && stroke.points.length > 2)) {
         // (the system may cancel the pencil, e.g. for a palm: keep what was written)
@@ -1319,6 +1486,7 @@ export class NoteEngine {
       if (er.changed) {
         const cur = this.page(er.page.id)!;
         this.pushOp({ pageId: cur.id, before: er.before, after: snap(cur) });
+        if (this.tools.eraserBack) this.cb.onEraserDone?.();
       }
       if (e.pointerType !== "mouse") this.cursor = null;
       this.touches.delete(e.pointerId);
@@ -1380,8 +1548,16 @@ export class NoteEngine {
       this.touches.delete(e.pointerId);
       if (wasTap && g && g.moved < 10) {
         const m = this.markAt(p.x, p.y);
+        const tape = m ? null : this.tapeAt(p.x, p.y);
         if (m) this.cb.onMarkTap(m.page, m.mark);
+        else if (tape) this.toggleTape(tape);
         else if (this.selection) this.clearSelection();
+      }
+      if (cancelled) this.multi = null;
+      if (!this.touches.size && this.multi) {
+        const { fingers, t } = this.multi;
+        this.multi = null;
+        if ((fingers === 2 || fingers === 3) && performance.now() - t < 320 && g && g.moved < 16) this.cb.onFingerTap?.(fingers);
       }
       if (this.touches.size > 0) {
         this.beginGesture();
@@ -1437,7 +1613,7 @@ export class NoteEngine {
     const er = this.erasing!;
     const page = this.page(er.page.id)!;
     const r = this.tools.eraserSize / this.zoom;
-    const hits = page.strokes.filter((s) => hitStroke(s, x, y, r));
+    const hits = page.strokes.filter((s) => (!this.tools.eraserHl || s.kind === "highlighter") && hitStroke(s, x, y, r));
     if (!hits.length) return;
     let strokes: Stroke[];
     if (this.tools.eraserMode === "partial") {

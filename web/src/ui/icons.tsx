@@ -204,6 +204,30 @@ export const Icon = {
       <path d="M9.5 6l6 6-6 6" />
     </I>
   ),
+  bookmark: () => (
+    <I>
+      <path d="M7 4h10a1 1 0 011 1v15l-6-4-6 4V5a1 1 0 011-1z" />
+    </I>
+  ),
+  camera: () => (
+    <I>
+      <path d="M4 8h3.5L9 5.5h6L16.5 8H20a1 1 0 011 1v9a1 1 0 01-1 1H4a1 1 0 01-1-1V9a1 1 0 011-1z" />
+      <circle cx="12" cy="13" r="3.3" />
+    </I>
+  ),
+  tape: () => (
+    <I>
+      <rect x="3" y="8.5" width="18" height="7" rx="1.5" />
+      <path d="M7 15.5l4-7M12 15.5l4-7" />
+    </I>
+  ),
+  paste: () => (
+    <I>
+      <path d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2" />
+      <rect x="9" y="3" width="6" height="4" rx="1" />
+      <path d="M12 11v6M9.5 14.5L12 17l2.5-2.5" />
+    </I>
+  ),
   zoomFit: () => (
     <I>
       <path d="M4 9V5a1 1 0 011-1h4M15 4h4a1 1 0 011 1v4M20 15v4a1 1 0 01-1 1h-4M9 20H5a1 1 0 01-1-1v-4" />

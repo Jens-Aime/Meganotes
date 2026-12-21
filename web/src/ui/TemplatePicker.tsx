@@ -1,48 +1,116 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { Template } from "../model/types";
-import { A4 } from "../model/types";
 import { drawTemplate } from "../ink/render";
+import { PAPER_SIZES, TEMPLATES, TEMPLATE_GROUPS } from "../ink/templates";
 
-export const TEMPLATES: { id: Template; name: string }[] = [
-  { id: "blank", name: "Leer" },
-  { id: "lined", name: "Liniert" },
-  { id: "grid", name: "Kariert" },
-  { id: "dotted", name: "Gepunktet" },
-  { id: "cornell", name: "Cornell" },
-];
-
-function Preview({ template, paper }: { template: Template; paper: string }) {
-  const ref = useRef<HTMLCanvasElement>(null);
-  useEffect(() => {
-    const c = ref.current!;
-    const w = 72;
-    const s = (w * 2) / A4.width;
-    c.width = Math.round(A4.width * s);
-    c.height = Math.round(A4.height * s);
-    const ctx = c.getContext("2d")!;
-    ctx.setTransform(s, 0, 0, s, 0, 0);
-    drawTemplate(ctx, { id: "", notebookId: "", width: A4.width, height: A4.height, template, paper, strokes: [], updatedAt: 0 });
-  }, [template, paper]);
-  return <canvas ref={ref} className="tpl-canvas" />;
-}
-
-export function TemplatePicker({
-  template,
-  paper,
-  onTemplate,
-}: {
+export interface Paper {
   template: Template;
   paper: string;
-  onTemplate: (t: Template) => void;
-}) {
+  width: number;
+  height: number;
+}
+
+const LAST_KEY = "meganotes.paper.v1";
+
+/** What was used last; the starting point for new notebooks and pages. */
+export function lastPaper(): Paper {
+  const base = { template: "lined", paper: "#ffffff", width: PAPER_SIZES[0].width, height: PAPER_SIZES[0].height };
+  try {
+    return { ...base, ...JSON.parse(localStorage.getItem(LAST_KEY) ?? "{}") };
+  } catch {
+    return base;
+  }
+}
+
+export function rememberPaper({ template, paper, width, height }: Paper) {
+  try {
+    localStorage.setItem(LAST_KEY, JSON.stringify({ template, paper, width, height }));
+  } catch {
+    /* ignore */
+  }
+}
+
+const BOX = 92;
+
+function Preview({ value, template }: { value: Paper; template: Template }) {
+  const ref = useRef<HTMLCanvasElement>(null);
+  const { paper, width, height } = value;
+  const s = BOX / Math.max(width, height);
+  useEffect(() => {
+    const c = ref.current!;
+    const k = s * 2;
+    c.width = Math.round(width * k);
+    c.height = Math.round(height * k);
+    const ctx = c.getContext("2d")!;
+    ctx.setTransform(k, 0, 0, k, 0, 0);
+    // fine patterns are drawn as if the page were smaller, otherwise squares blur into grey
+    const part = template === "millimeter" ? 0.25 : TEMPLATES.find((t) => t.id === template)?.group === "Planen" ? 1 : 0.5;
+    ctx.scale(1 / part, 1 / part);
+    const size = { width: width * part, height: height * part };
+    drawTemplate(ctx, { id: "", notebookId: "", ...size, template, paper, strokes: [], updatedAt: 0 }, template === "millimeter" ? 0.1 : 1.5 * part);
+  }, [template, paper, width, height, s]);
+  return <canvas ref={ref} className="tpl-canvas" style={{ width: width * s, height: height * s }} />;
+}
+
+export function TemplatePicker({ value, onChange }: { value: Paper; onChange: (p: Paper) => void }) {
+  const [group, setGroup] = useState(() => TEMPLATES.find((t) => t.id === value.template)?.group ?? TEMPLATE_GROUPS[0]);
   return (
-    <div className="tpl-row">
-      {TEMPLATES.map((t) => (
-        <button key={t.id} className={"tpl" + (t.id === template ? " active" : "")} onClick={() => onTemplate(t.id)}>
-          <Preview template={t.id} paper={paper} />
-          <span>{t.name}</span>
-        </button>
-      ))}
+    <div>
+      <div className="seg tpl-groups">
+        {TEMPLATE_GROUPS.map((g) => (
+          <button key={g} className={"seg-btn" + (g === group ? " active" : "")} onClick={() => setGroup(g)}>
+            {g}
+          </button>
+        ))}
+      </div>
+      <div className="tpl-row">
+        {TEMPLATES.filter((t) => t.group === group).map((t) => (
+          <button
+            key={t.id}
+            className={"tpl" + (t.id === value.template ? " active" : "")}
+            onClick={() => onChange({ ...value, template: t.id })}
+          >
+            <span className="tpl-box">
+              <Preview value={value} template={t.id} />
+            </span>
+            <span>{t.name}</span>
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/** Paper size and orientation. */
+export function SizePicker({ value, onChange }: { value: Paper; onChange: (p: Paper) => void }) {
+  const short = Math.min(value.width, value.height),
+    long = Math.max(value.width, value.height);
+  const wide = value.width > value.height;
+  const same = (a: number, b: number) => Math.abs(a - b) < 1;
+  return (
+    <div className="row">
+      <div className="seg">
+        {PAPER_SIZES.map((s) => (
+          <button
+            key={s.id}
+            className={"seg-btn" + (same(s.width, short) && same(s.height, long) ? " active" : "")}
+            onClick={() => onChange({ ...value, width: wide ? s.height : s.width, height: wide ? s.width : s.height })}
+          >
+            {s.name}
+          </button>
+        ))}
+      </div>
+      <div className="seg">
+        {[false, true].map((w) => (
+          <button
+            key={String(w)}
+            className={"seg-btn" + (w === wide ? " active" : "")}
+            onClick={() => onChange({ ...value, width: w ? long : short, height: w ? short : long })}
+          >
+            {w ? "Quer" : "Hoch"}
+          </button>
+        ))}
+      </div>
     </div>
   );
 }
