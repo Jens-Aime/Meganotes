@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import type { Card } from "../model/types";
 import { addCards, deleteCard, intervalText, listCards, review, saveCard, type Grade } from "../model/cards";
+import { onRemoteChanges } from "../model/db";
 import { Dialog } from "./Menu";
 import { Icon } from "./icons";
 
@@ -37,8 +38,11 @@ export function CardsDialog({ notebookId, title, onClose }: { notebookId?: strin
   const [open, setOpen] = useState(false);
   const [edit, setEdit] = useState<Card | "new" | null>(null);
   const reload = () => listCards(notebookId).then(setCards);
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  useEffect(() => void reload(), [notebookId]);
+  useEffect(() => {
+    void reload();
+    return onRemoteChanges((c) => c.some((x) => x.store === "cards") && void reload());
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [notebookId]);
 
   const due = useMemo(() => (cards ?? []).filter((c) => c.due <= Date.now()), [cards]);
   const card = queue?.length ? cards?.find((c) => c.id === queue[0]) : undefined;

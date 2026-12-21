@@ -20,6 +20,18 @@ function I({ children, size = 22 }: { children: ReactNode; size?: number }) {
 }
 
 export const Icon = {
+  cloud: () => (
+    <I>
+      <path d="M7 18.5a4.2 4.2 0 0 1-.5-8.4 5.8 5.8 0 0 1 11.1 1.1A3.7 3.7 0 0 1 17 18.5z" />
+      <path d="m9.4 14 1.9 1.9 3.4-3.6" />
+    </I>
+  ),
+  cloudOff: () => (
+    <I>
+      <path d="M7 18.5a4.2 4.2 0 0 1-.5-8.4 5.8 5.8 0 0 1 11.1 1.1A3.7 3.7 0 0 1 17 18.5z" />
+      <path d="M12 11v2.6M12 15.9v.1" />
+    </I>
+  ),
   back: () => (
     <I>
       <path d="M15 5l-7 7 7 7" />

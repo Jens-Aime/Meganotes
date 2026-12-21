@@ -291,6 +291,18 @@ export class NoteEngine {
     this.requestRender();
   }
 
+  /** Other pages or another order, without moving what someone is looking at. */
+  setPagesInPlace(pages: Page[]) {
+    const i = this.currentIndex();
+    const id = this.pages[i]?.id;
+    const y = this.layout[i]?.y ?? 0;
+    this.setPages(pages);
+    const k = pages.findIndex((p) => p.id === id);
+    if (k >= 0) this.offY += (y - this.layout[k].y) * this.zoom;
+    this.clampView();
+    this.requestRender();
+  }
+
   /** Call after a page's content changed outside the engine (e.g. tutor marks, template). */
   pageUpdated(page: Page, contentChanged = true) {
     const i = this.pages.findIndex((p) => p.id === page.id);
@@ -302,6 +314,22 @@ export class NoteEngine {
     }
     this.computeLayout();
     this.requestRender();
+  }
+
+  /** The page as it is after another device changed it. */
+  pageFromElsewhere(page: Page) {
+    const old = this.page(page.id);
+    if (!old) return;
+    // undoing would bring back a state without the other device's changes
+    const mine = (op: Op) => op.pageId !== page.id;
+    this.undoStack = this.undoStack.filter(mine);
+    this.redoStack = this.redoStack.filter(mine);
+    this.cb.onHistory(this.undoStack.length > 0, this.redoStack.length > 0);
+    this.pageUpdated(page);
+    if (this.selection?.pageId === page.id) {
+      const there = new Set([...page.strokes, ...(page.items ?? [])].map((x) => x.id));
+      this.setSelection(page, new Set([...this.selection.ids].filter((id) => there.has(id))));
+    }
   }
 
   /** Is something being drawn, erased or moved right now? */

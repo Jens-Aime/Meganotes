@@ -1,7 +1,8 @@
 // Saves pages shortly after they change. Lives outside React so nothing is lost
 // when the editor closes, and keeps retrying (visibly) if the device refuses to save.
 import { useSyncExternalStore } from "react";
-import { savePage } from "./db";
+import { onRemoteChanges, savePage } from "./db";
+import { merge, type Rec } from "../sync/merge";
 import type { Page } from "./types";
 
 const DELAY = 800;
@@ -82,6 +83,14 @@ export function useSaveError() {
     () => error,
   );
 }
+
+// another device changed a page that still has unsaved strokes here: keep both
+onRemoteChanges((changes) => {
+  for (const c of changes) {
+    const mine = c.store === "pages" && pending.get(c.id);
+    if (mine && c.after) queuePage(merge("pages", c.before ?? null, mine as unknown as Rec, c.after) as unknown as Page);
+  }
+});
 
 const quiet = () => void flushAll().catch(() => {});
 document.addEventListener("visibilitychange", () => document.visibilityState === "hidden" && quiet());

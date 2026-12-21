@@ -5,6 +5,7 @@ import { HINT_LEVELS, MODELS, OPEN_MODELS, updateSettings, useSettings } from ".
 import { refreshAccount, signOut, useAccount } from "../tutor/account";
 import { SignIn } from "../tutor/SignIn";
 import { Dialog } from "./Menu";
+import { SyncSettings } from "./SyncSettings";
 
 const size = (n: number) =>
   n > 1e9 ? `${(n / 1e9).toFixed(1).replace(".", ",")} GB` : n > 1e6 ? `${Math.round(n / 1e6)} MB` : `${Math.max(1, Math.round(n / 1e3))} KB`;
@@ -44,10 +45,12 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
         </button>
       }
     >
+      <SyncSettings />
+
       <section className="settings-section">
         <h3>KI-Tutor</h3>
         {s.provider === "builtin" &&
-          (account.signedIn ? (
+          (account.signedIn && account.available ? (
             <div className="row ai-status">
               <span>Freigeschaltet. Claude ist fest eingebaut.</span>
               <button className="btn" onClick={async () => (await signOut()) || alert("Abmelden klappt nur mit Internet.")}>
@@ -251,10 +254,10 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
       </section>
 
       <section className="settings-section">
-        <h3>Daten</h3>
+        <h3>Sicherung</h3>
         <p className="hint">
-          Alle Notizbücher liegen nur auf diesem Gerät (im Browser-Speicher). Es gibt noch keinen Sync. Lade ab und zu eine
-          Sicherung herunter (z. B. in „Dateien“ oder iCloud Drive). Tipp: Füge Meganotes über „Teilen → Zum
+          Lade ab und zu eine Sicherung herunter (z. B. in „Dateien“ oder iCloud Drive), auch wenn du den Geräte-Abgleich
+          nutzt: Was du löschst, verschwindet auf allen Geräten. Tipp: Füge Meganotes über „Teilen → Zum
           Home-Bildschirm“ hinzu, dann bleiben die Daten zuverlässiger erhalten.
         </p>
         <div className="row" style={{ marginTop: 10 }}>
@@ -320,7 +323,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
           }}
         />
       </section>
-      <p className="version">Meganotes Web · Version 0.5</p>
+      <p className="version">Meganotes Web · Version 0.6</p>
     </Dialog>
   );
 }

@@ -6,12 +6,16 @@ export interface Account {
   /** the server has AI access set up */
   available: boolean;
   signedIn: boolean;
+  /** the server can keep devices in step */
+  sync: boolean;
+  /** how many syncs exist there already (known once signed in) */
+  vaults?: number;
 }
 
 const KEY = "meganotes.account.v1";
 export const AI_BASE = new URL("api/ai", document.baseURI).href;
 
-let current: Account = { available: false, signedIn: false };
+let current: Account = { available: false, signedIn: false, sync: false };
 try {
   // so the tutor is ready at once and also after an offline start
   current = { ...current, ...JSON.parse(localStorage.getItem(KEY) ?? "{}") };
@@ -47,7 +51,7 @@ export async function refreshAccount() {
     const r = await fetch("./api/status", { cache: "no-store" });
     if (!r.ok || !r.headers.get("content-type")?.includes("json")) return;
     const s = await r.json();
-    setAccount({ available: !!s.ai, signedIn: !!s.signedIn });
+    setAccount({ available: !!s.ai, signedIn: !!s.signedIn, sync: !!s.sync, vaults: s.vaults });
   } catch {
     /* offline: keep what we know */
   }
@@ -62,7 +66,8 @@ export async function signIn(code: string): Promise<string | null> {
       body: JSON.stringify({ code }),
     });
     if (r.ok) {
-      setAccount({ available: true, signedIn: true });
+      setAccount({ signedIn: true });
+      await refreshAccount();
       return null;
     }
     return (await r.json().catch(() => null))?.error ?? "Das hat nicht geklappt. Bitte versuch es noch einmal.";

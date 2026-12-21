@@ -9,9 +9,10 @@ RUN npm run build
 FROM node:22-alpine
 ENV NODE_ENV=production
 WORKDIR /srv
-COPY server/server.mjs .
+COPY server/server.mjs server/sync.mjs ./
 COPY --from=build /app/dist ./public
-USER node
+# starts as root only to take over the volume, then runs as "node" (1000)
+ENV RUN_AS=1000
 EXPOSE 8080
 # the machine has 256 MB in total
-CMD ["node", "--max-old-space-size=96", "server.mjs"]
+CMD ["node", "--max-old-space-size=96", "--disable-warning=ExperimentalWarning", "server.mjs"]

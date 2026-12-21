@@ -7,26 +7,58 @@
 // Environment:
 //   ANTHROPIC_API_KEY   key used for all requests          } without both, the built-in
 //   APP_CODE            access code, at least 12 characters } AI is simply switched off
+//   DATA_DIR            where synced data goes (a volume). Without it or without APP_CODE
+//                       there is no syncing between devices.
 //   AI_DAILY_LIMIT_USD  spending brake per day (default 3). It is kept in memory and starts
 //                       again when the machine restarts, so the hard limit belongs in the
 //                       Claude Console (monthly spend limit).
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { readFileSync, readdirSync } from "node:fs";
+import { chownSync, mkdirSync, readFileSync, readdirSync } from "node:fs";
 import { createServer } from "node:http";
 import { extname, join, relative, sep } from "node:path";
 import { Readable } from "node:stream";
 import { gzipSync } from "node:zlib";
+import { openStore } from "./sync.mjs";
 
 const env = process.env;
 const ROOT = env.STATIC_DIR ?? new URL("./public", import.meta.url).pathname;
 const UPSTREAM = env.ANTHROPIC_BASE_URL ?? "https://api.anthropic.com";
 const KEY = env.ANTHROPIC_API_KEY ?? "";
 const CODE = env.APP_CODE ?? "";
-const AI = KEY.length > 0 && CODE.length >= 12;
+const LOGIN = CODE.length >= 12;
+const AI = KEY.length > 0 && LOGIN;
 const DAILY_USD = Number(env.AI_DAILY_LIMIT_USD ?? 3);
 const SECURE = env.INSECURE_COOKIE !== "1"; // only for tests over plain http
 
-if (KEY && !AI) console.warn("AI is off: APP_CODE is missing or shorter than 12 characters.");
+if ((KEY || CODE) && !LOGIN) console.warn("AI and syncing are off: APP_CODE is missing or shorter than 12 characters.");
+
+// A new volume belongs to root. Take it over, then give up all privileges for good.
+const ROOT_USER = process.getuid?.() === 0;
+if (ROOT_USER && env.RUN_AS) {
+  const id = Number(env.RUN_AS);
+  if (!(id > 0)) throw new Error("RUN_AS must be a user id");
+  if (env.DATA_DIR) {
+    try {
+      mkdirSync(env.DATA_DIR, { recursive: true });
+      chownSync(env.DATA_DIR, id, id);
+    } catch (e) {
+      console.error("DATA_DIR:", e.code);
+    }
+  }
+  process.setgroups([]);
+  process.setgid(id);
+  process.setuid(id);
+}
+
+let store = null;
+if (LOGIN && env.DATA_DIR) {
+  try {
+    store = await openStore(env.DATA_DIR, env.KEEP_FREE_MB ? { keepFree: Number(env.KEEP_FREE_MB) * 1024 * 1024 } : {});
+  } catch (e) {
+    // the app itself has to work without it
+    console.error("Syncing is off:", e?.message);
+  }
+}
 
 const MINUTE = 60_000;
 const DAY = 24 * 60 * MINUTE;
@@ -154,8 +186,8 @@ async function readBody(req, max) {
 
 // ------------------------------------------------------------------ sign-in
 
-// derived from both secrets: changing the code signs every device out
-const signKey = createHash("sha256").update(`meganotes-session|${KEY}|${CODE}`).digest();
+// derived from the code: changing it signs every device out
+const signKey = createHash("sha256").update(`meganotes-session|${CODE}`).digest();
 const sign = (s) => createHmac("sha256", signKey).update(s).digest("base64url");
 const digest = (s) => createHash("sha256").update(String(s)).digest();
 const COOKIE = SECURE ? "__Host-mega" : "mega";
@@ -166,7 +198,7 @@ function newSession() {
 }
 
 function session(req) {
-  if (!AI) return null;
+  if (!LOGIN) return null;
   const raw = (req.headers.cookie ?? "").split(/;\s*/).find((c) => c.startsWith(COOKIE + "="));
   const [id, exp, mac] = (raw?.slice(COOKIE.length + 1) ?? "").split(".");
   if (!id || !exp || !mac) return null;
@@ -182,7 +214,7 @@ const loginPerIp = limiter(8, 15 * MINUTE);
 const loginTotal = limiter(100, 15 * MINUTE);
 
 async function login(req, res) {
-  if (!AI) return send(res, 503, { error: "Die eingebaute KI ist noch nicht eingerichtet." });
+  if (!LOGIN) return send(res, 503, { error: "Auf dem Server ist noch kein Zugangscode eingerichtet." });
   // Fly sets this header itself and overwrites whatever a client sends
   const ip = req.headers["fly-client-ip"] ?? req.socket.remoteAddress;
   if (!loginPerIp(ip) || !loginTotal("all")) return send(res, 429, { error: "Zu viele Versuche. Bitte warte eine Viertelstunde." });
@@ -260,6 +292,7 @@ function cleanRequest(b) {
 
 async function ai(req, res) {
   const id = session(req);
+  if (id && !AI) return fail(res, 503, "api_error", "Die eingebaute KI ist noch nicht eingerichtet.");
   if (!id) return fail(res, 401, "authentication_error", "Bitte melde dich mit deinem Zugangscode an.");
   if (!budgetLeft()) return fail(res, 429, "rate_limit_error", "Das Tagesbudget für die KI ist aufgebraucht. Morgen geht es weiter.");
   if ((running.get(id) ?? 0) >= 4 || !perMinute(id)) return fail(res, 429, "rate_limit_error", "Zu viele Anfragen auf einmal. Bitte kurz warten.");
@@ -335,6 +368,22 @@ async function forward(req, res) {
   }
 }
 
+// ------------------------------------------------------------------ syncing
+
+let syncing = 0;
+
+async function sync(req, res, url) {
+  if (!store) return send(res, 503, { error: "Der Abgleich ist auf dem Server nicht eingerichtet." });
+  if (!session(req)) return send(res, 401, { error: "Bitte melde dich mit deinem Zugangscode an." });
+  if (syncing >= 24) return res.setHeader("retry-after", "2"), send(res, 429, { error: "Der Server ist gerade beschäftigt." });
+  syncing++;
+  try {
+    await store.handle(req, res, url, send);
+  } finally {
+    syncing--;
+  }
+}
+
 // ------------------------------------------------------------------ routes
 
 /** Requests that change something must come from our own page. */
@@ -351,12 +400,20 @@ function sameOrigin(req) {
 const server = createServer(async (req, res) => {
   for (const [k, v] of Object.entries(SECURITY)) res.setHeader(k, v);
   try {
-    const path = new URL(req.url, "http://x").pathname;
+    const url = new URL(req.url, "http://x");
+    const path = url.pathname;
     if (!path.startsWith("/api/")) {
       if (req.method !== "GET" && req.method !== "HEAD") return send(res, 405, { error: "Nicht erlaubt" });
       return serveFile(req, res, path);
     }
-    if (req.method === "GET" && path === "/api/status") return send(res, 200, { ai: AI, signedIn: !!session(req) });
+    if (req.method === "GET" && path === "/api/status") {
+      const signedIn = !!session(req);
+      return send(res, 200, { ai: AI, sync: !!store, signedIn, ...(store && signedIn ? { vaults: store.count() } : {}) });
+    }
+    if (path.startsWith("/api/sync/")) {
+      if (req.method !== "GET" && !sameOrigin(req)) return send(res, 403, { error: "Nicht erlaubt" });
+      return await sync(req, res, url);
+    }
     if (req.method !== "POST") return send(res, 405, { error: "Nicht erlaubt" });
     if (!sameOrigin(req)) return send(res, 403, { error: "Nicht erlaubt" });
     if (path === "/api/login") return await login(req, res);
@@ -374,5 +431,5 @@ const server = createServer(async (req, res) => {
 });
 server.requestTimeout = 5 * MINUTE;
 server.headersTimeout = 20_000;
-server.listen(Number(env.PORT ?? 8080), () => console.log(`Meganotes on port ${server.address().port}, AI ${AI ? "on" : "off"}`));
-for (const s of ["SIGTERM", "SIGINT"]) process.on(s, () => (server.close(() => process.exit(0)), setTimeout(() => process.exit(0), 8000).unref()));
+server.listen(Number(env.PORT ?? 8080), () => console.log(`Meganotes on port ${server.address().port}, AI ${AI ? "on" : "off"}, syncing ${store ? "on" : "off"}`));
+for (const s of ["SIGTERM", "SIGINT"]) process.on(s, () => (server.close(() => (store?.close(), process.exit(0))), setTimeout(() => process.exit(0), 8000).unref()));

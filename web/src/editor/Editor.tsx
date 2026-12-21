@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Notebook, Page, Recording, TextItem, TutorMark } from "../model/types";
-import { addPages, deletePage, getNotebook, getPages, newPage, saveNotebook, savePage } from "../model/db";
+import { addPages, deletePage, getNotebook, getPage, getPages, newPage, onRemoteChanges, saveNotebook, savePage } from "../model/db";
+import { merge, type Rec } from "../sync/merge";
 import { discardPage, flushAll, guard, pencil, queuePage, useSaveError } from "../model/saver";
 import { uid } from "../model/ids";
 import { getSettings, updateSettings, useSettings } from "../model/settings";
@@ -301,6 +302,53 @@ export function Editor({
     );
     engineRef.current?.setDarkDesk(settings.darkDesk);
   }, [settings.fingerDraw, settings.darkDesk, settings.shapeHold]);
+
+  // changes from another device while the notebook is open
+  useEffect(
+    () =>
+      onRemoteChanges((changes) => {
+        const e = engineRef.current;
+        const n = nbRef.current;
+        if (!e || !n) return;
+        let ps = e.pages;
+        for (const c of changes) {
+          const cur = c.store === "pages" && c.after && e.page(c.id);
+          if (!cur) continue;
+          const next = merge("pages", c.before ?? null, cur as unknown as Rec, c.after!) as unknown as Page;
+          e.pageFromElsewhere(next);
+          if (next !== (c.after as unknown)) queuePage(next);
+          ps = e.pages;
+        }
+        const c = changes.find((x) => x.store === "notebooks" && x.id === n.id);
+        if (c && !c.after) {
+          nbRef.current = null; // deleted for good: nothing may write it back
+          e.pages.forEach((p) => discardPage(p.id));
+          setMissing(true);
+          return;
+        }
+        if (!c) {
+          if (changes.some((x) => x.store === "pages")) setPages([...ps]);
+          return;
+        }
+        const next = merge("notebooks", c.before ?? null, n as unknown as Rec, c.after!) as unknown as Notebook;
+        nbRef.current = next;
+        setNb(next);
+        openTab(next.id, next.title);
+        void (async () => {
+          const have = new Map(e.pages.map((p) => [p.id, p]));
+          const missing = next.pageIds.filter((id) => !have.has(id));
+          for (const p of await Promise.all(missing.map(getPage))) if (p) have.set(p.id, p);
+          if (engineRef.current !== e || nbRef.current?.pageIds !== next.pageIds) return;
+          for (const p of e.pages) if (have.has(p.id)) have.set(p.id, p); // written on in the meantime
+          const list = next.pageIds.flatMap((id) => have.get(id) ?? []);
+          if (list.map((p) => p.id).join() !== e.pages.map((p) => p.id).join()) {
+            e.setPagesInPlace(list);
+          }
+          setPages([...e.pages]);
+        })();
+      }),
+    [],
+  );
 
   // remember the last page
   useEffect(() => {

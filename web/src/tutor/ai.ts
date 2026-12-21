@@ -7,7 +7,7 @@ import { orChat, orCheckPage, orRead, openRouterError } from "./openrouter";
 import type { TutorHost } from "./tools";
 
 export function hasKey(s: Settings) {
-  if (s.provider === "builtin") return getAccount().signedIn;
+  if (s.provider === "builtin") return getAccount().signedIn && getAccount().available;
   return s.provider === "openrouter" ? !!s.openrouterKey : !!s.apiKey;
 }
 

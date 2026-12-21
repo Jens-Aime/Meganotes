@@ -12,7 +12,8 @@ import {
 } from "../model/db";
 import { uid } from "../model/ids";
 import { importPdf, pdfTexts } from "../pdf/pdf";
-import { purgeTrash, TRASH_DAYS } from "../model/db";
+import { onRemoteChanges, purgeTrash, reachable, TRASH_DAYS } from "../model/db";
+import { problemText, useSync } from "../sync/sync";
 import { readPages, searchPages, unreadPages, type Hit } from "../model/search";
 import { getSettings } from "../model/settings";
 import { errorText, hasKey } from "../tutor/ai";
@@ -40,6 +41,7 @@ const natural = new Intl.Collator("de", { numeric: true });
 export function Library({ onOpen, onOpenSettings }: { onOpen: (id: string, page?: number) => void; onOpenSettings: () => void }) {
   const [notebooks, setNotebooks] = useState<Notebook[] | null>(null);
   const [folders, setFolders] = useState<Folder[]>([]);
+  const sync = useSync();
   const [folderId, setFolderIdState] = useState<string | null>(() => {
     try {
       return sessionStorage.getItem(FOLDER_KEY);
@@ -102,7 +104,8 @@ export function Library({ onOpen, onOpenSettings }: { onOpen: (id: string, page?
 
   const reload = async () => {
     void countCards();
-    const [list, fl] = await Promise.all([listNotebooks(), listFolders()]);
+    const [all, found] = await Promise.all([listNotebooks(), listFolders()]);
+    const { notebooks: list, folders: fl } = reachable(all, found);
     setNotebooks(list);
     setFolders(fl);
     const fp: Record<string, Page | undefined> = {};
@@ -115,6 +118,13 @@ export function Library({ onOpen, onOpenSettings }: { onOpen: (id: string, page?
     void purgeTrash()
       .then(reload)
       .catch(() => {});
+    // something arrived from another device
+    let t = 0;
+    const off = onRemoteChanges(() => {
+      clearTimeout(t);
+      t = window.setTimeout(() => void reload(), 250);
+    });
+    return () => (off(), clearTimeout(t));
   }, []);
 
   const folder = folders.find((f) => f.id === folderId) ?? null;
@@ -533,6 +543,16 @@ export function Library({ onOpen, onOpenSettings }: { onOpen: (id: string, page?
             <Icon.search />
             <input placeholder="Suchen" value={query} onChange={(e) => setQuery(e.target.value)} />
           </label>
+          {sync.code && (
+            <button
+              className={"icon-btn sync-state" + (sync.busy ? " busy" : sync.problem ? " problem" : "")}
+              aria-label="Geräte-Abgleich"
+              title={sync.busy ? "Wird abgeglichen …" : sync.problem ? problemText(sync.problem) : "Alles abgeglichen"}
+              onClick={onOpenSettings}
+            >
+              {sync.problem && !sync.busy ? <Icon.cloudOff /> : <Icon.cloud />}
+            </button>
+          )}
           <button className="icon-btn" aria-label="Einstellungen" onClick={onOpenSettings}>
             <Icon.settings />
           </button>

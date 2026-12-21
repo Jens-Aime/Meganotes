@@ -2,7 +2,7 @@
 //   node --test server/server.test.mjs
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { createServer, request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -15,11 +15,12 @@ const children = [];
 
 const dir = mkdtempSync(join(tmpdir(), "mega-srv-"));
 writeFileSync(join(dir, "index.html"), "<!doctype html>Meganotes");
+chmodSync(dir, 0o755); // one test runs the server as another user
 writeFileSync(join(tmpdir(), "mega-secret.txt"), "geheim");
 
 const start = (env = {}) =>
   new Promise((resolve, reject) => {
-    const c = spawn(process.execPath, ["--max-old-space-size=96", new URL("./server.mjs", import.meta.url).pathname], {
+    const c = spawn(process.execPath, ["--max-old-space-size=96", "--disable-warning=ExperimentalWarning", new URL("./server.mjs", import.meta.url).pathname], {
       env: { PATH: process.env.PATH, PORT: "0", STATIC_DIR: dir, ANTHROPIC_BASE_URL: upUrl, INSECURE_COOKIE: "1", ANTHROPIC_API_KEY: KEY, APP_CODE: CODE, ...env },
     });
     children.push(c);
@@ -173,9 +174,9 @@ test("keine Dateien außerhalb der App, Schutz-Header überall", async () => {
 });
 
 test("ohne Einrichtung oder mit zu kurzem Code bleibt die KI aus", async () => {
-  for (const env of [{ ANTHROPIC_API_KEY: "" }, { APP_CODE: "" }, { APP_CODE: "kurz" }]) {
+  for (const env of [{ APP_CODE: "" }, { APP_CODE: "kurz" }]) {
     const s = await start(env);
-    assert.deepEqual(await (await fetch(s.url + "/api/status")).json(), { ai: false, signedIn: false });
+    assert.deepEqual(await (await fetch(s.url + "/api/status")).json(), { ai: false, sync: false, signedIn: false });
     assert.equal((await post(s, "/api/login", { code: env.APP_CODE ?? "" })).status, 503);
     assert.equal((await post(s, "/api/ai/v1/messages", ask)).status, 401);
   }
@@ -197,4 +198,99 @@ test("vier große Seitenbilder gleichzeitig passen in den kleinen Server", async
   const peak = +/VmHWM:\s+(\d+)/.exec(readFileSync(`/proc/${s.c.pid}/status`, "utf8"))[1] / 1024;
   console.log(`# Spitze ${Math.round(peak)} MB`);
   assert.ok(peak < 200, `zu viel Speicher: ${Math.round(peak)} MB`); // the machine has 256
+});
+
+const V = "0123456789abcdef0123456789abcdef";
+const R = (n) => "r" + String(n).padStart(32, "0");
+const syncServer = async (env = {}) => {
+  const data = mkdtempSync(join(tmpdir(), "mega-data-"));
+  const s = await start({ DATA_DIR: data, ANTHROPIC_API_KEY: "", ...env });
+  const cookie = await login(s);
+  const go = (method, path, { base, body, ...h } = {}) => fetch(`${s.url}/api/sync/${path}`, { method, headers: { "sec-fetch-site": "same-origin", cookie, ...(base === undefined ? {} : { "x-base": String(base) }), ...h }, body });
+  return { s, data, cookie, go };
+};
+
+test("Abgleich: speichern, Konflikte melden, löschen, Neustart überstehen", async () => {
+  const { s, data, go } = await syncServer();
+  assert.deepEqual(await (await fetch(s.url + "/api/status")).json(), { ai: false, sync: true, signedIn: false });
+  assert.equal((await go("GET", V)).status, 404);
+  assert.equal((await go("PUT", `${V}/${R(1)}`, { base: 0, body: "x" })).status, 404);
+  assert.equal((await go("POST", V)).status, 200);
+  assert.deepEqual(await (await go("PUT", `${V}/${R(1)}`, { base: 0, body: "eins" })).json(), { rev: 1 });
+  assert.deepEqual(await (await go("PUT", `${V}/${R(2)}`, { base: 0, body: "zwei" })).json(), { rev: 2 });
+  // a device that doesn't know about the change must not overwrite it
+  const late = await go("PUT", `${V}/${R(1)}`, { base: 0, body: "alt" });
+  assert.equal(late.status, 409);
+  assert.equal((await late.json()).rev, 1);
+  assert.equal(await (await go("GET", `${V}/${R(1)}`)).text(), "eins");
+  assert.deepEqual(await (await go("PUT", `${V}/${R(1)}`, { base: 1, body: "neu!!" })).json(), { rev: 3 });
+  // two devices at the same moment: exactly one wins
+  const both = await Promise.all(["a", "b", "c"].map((body) => go("PUT", `${V}/${R(2)}`, { base: 2, body })));
+  assert.deepEqual(both.map((r) => r.status).sort(), [200, 409, 409]);
+  assert.equal((await go("PUT", `${V}/${R(2)}`, { base: 4, "x-deleted": "1" })).status, 200);
+  assert.equal((await go("GET", `${V}/${R(2)}`)).status, 404);
+  const want = { rev: 5, items: [{ n: R(1), r: 3, s: 5, d: 0 }, { n: R(2), r: 5, s: 0, d: 1 }] };
+  assert.deepEqual(await (await go("GET", V)).json(), want);
+  assert.equal((await (await go("GET", V + "?since=3")).json()).items.length, 1);
+  assert.equal(readdirSync(join(data, "packets")).length, 1, "alte Fassungen bleiben liegen");
+  writeFileSync(join(data, "packets", "rest"), "abgebrochen");
+  const s2 = await start({ DATA_DIR: data });
+  const cookie = await login(s2);
+  assert.deepEqual(await (await fetch(`${s2.url}/api/sync/${V}`, { headers: { cookie } })).json(), want);
+  assert.equal(readdirSync(join(data, "packets")).length, 1);
+  assert.equal((await go("DELETE", V)).status, 200);
+  assert.equal((await go("GET", V)).status, 404);
+  assert.equal(readdirSync(join(data, "packets")).length, 0);
+});
+
+test("Abgleich: nur angemeldet, nur aus der App, nichts außerhalb des Speichers", async () => {
+  const { s, go } = await syncServer();
+  await go("POST", V);
+  for (const [m, p] of [["GET", V], ["POST", V], ["DELETE", V], ["GET", `${V}/${R(1)}`], ["PUT", `${V}/${R(1)}`]]) {
+    assert.equal((await fetch(`${s.url}/api/sync/${p}`, { method: m, headers: { "sec-fetch-site": "same-origin", "x-base": "0" } })).status, 401, m);
+    if (m !== "GET") assert.equal((await go(m, p, { base: 0, "sec-fetch-site": "cross-site" })).status, 403, m);
+  }
+  for (const p of ["..%2f..%2findex.db", V.toUpperCase(), V + "/../x", `${V}/x${"0".repeat(32)}`, `${V}/r..%2f${"0".repeat(28)}`, "", V + "/"]) assert.equal((await go("GET", p)).status, 404, p);
+  for (const base of ["", "-1", "abc", "1e3"]) assert.equal((await go("PUT", `${V}/${R(1)}`, { base, body: "x" })).status, 400, base);
+  assert.equal((await go("GET", V + "?since=1;DROP")).status, 400);
+  assert.equal((await go("PUT", `${V}/${R(1)}`, { base: 0, body: Buffer.alloc(9.5 * 1024 * 1024) }).catch(() => ({ status: 413 }))).status, 413);
+  assert.equal((await (await go("GET", V)).json()).rev, 0);
+  // no more than 20 of them
+  const codes = [];
+  for (let i = 0; i < 21; i++) codes.push((await go("POST", String(i).padStart(32, "a"))).status);
+  assert.equal(codes.at(-1), 507);
+});
+
+test("Abgleich: voller Speicher und fehlendes Verzeichnis", async () => {
+  const { go } = await syncServer({ KEEP_FREE_MB: "1e9" });
+  await go("POST", V);
+  assert.equal((await go("PUT", `${V}/${R(1)}`, { base: 0, body: "x" })).status, 507);
+  const s = await start({ DATA_DIR: "/dev/null/x" });
+  assert.equal((await (await fetch(s.url + "/api/status")).json()).sync, false);
+  assert.equal((await fetch(s.url + "/")).status, 200);
+});
+
+test("Abgleich: viele große Pakete gleichzeitig bleiben sparsam im Speicher", async () => {
+  const { s, go } = await syncServer();
+  await go("POST", V);
+  const body = Buffer.alloc(8 * 1024 * 1024, 7);
+  for (let k = 0; k < 3; k++) {
+    const put = await Promise.all(Array.from({ length: 6 }, (_, i) => go("PUT", `${V}/${R(k * 10 + i)}`, { base: 0, body })));
+    assert.ok(put.every((r) => r.status === 200));
+    const got = await Promise.all(Array.from({ length: 6 }, (_, i) => go("GET", `${V}/${R(k * 10 + i)}`).then((r) => r.arrayBuffer())));
+    assert.ok(got.every((b) => Buffer.from(b).equals(body)));
+  }
+  const peak = +/VmHWM:\s+(\d+)/.exec(readFileSync(`/proc/${s.c.pid}/status`, "utf8"))[1] / 1024;
+  console.log(`# Abgleich Spitze ${Math.round(peak)} MB`);
+  assert.ok(peak < 170, `zu viel Speicher: ${Math.round(peak)} MB`);
+});
+
+test("gibt als root gestartet alle Rechte ab", { skip: process.getuid?.() !== 0 }, async () => {
+  const data = mkdtempSync(join(tmpdir(), "mega-root-"));
+  const s = await start({ DATA_DIR: data, RUN_AS: "1000" });
+  const status = readFileSync(`/proc/${s.c.pid}/status`, "utf8");
+  assert.match(status, /Uid:\s+1000\s+1000\s+1000\s+1000/);
+  assert.match(status, /Gid:\s+1000\s+1000\s+1000\s+1000/);
+  assert.match(status, /CapEff:\s+0+\n/);
+  assert.equal((await (await fetch(s.url + "/api/status")).json()).sync, true);
 });

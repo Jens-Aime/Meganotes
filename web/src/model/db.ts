@@ -1,7 +1,9 @@
-import { openDB, type DBSchema, type IDBPDatabase } from "idb";
+import { openDB, unwrap, type DBSchema, type IDBPDatabase } from "idb";
 import type { Card, Folder, Notebook, Page, Point, Recording, SavedElement, StoredFile, Stroke, Template } from "./types";
 import { A4 } from "./types";
 import { uid } from "./ids";
+import { trackChanges } from "../sync/track";
+import { merge, type Rec } from "../sync/merge";
 
 interface MegaDB extends DBSchema {
   notebooks: { key: string; value: Notebook };
@@ -21,7 +23,26 @@ interface MegaDB extends DBSchema {
   ink: { key: string; value: { id: string; stamp: string; text: string } };
   /** text of each PDF page, for searching (key = file id) */
   texts: { key: string; value: { id: string; pages: string[] } };
+  /** syncing, see sync/track.ts and sync/sync.ts */
+  outbox: { key: string; value: { key: string; v: string } };
+  bases: { key: string; value: { key: string; base: Rec | null } };
+  syncState: { key: string; value: SyncState };
 }
+
+/** What this device knows about a packet on the server. */
+export interface SyncState {
+  name: string;
+  /** "store/id" */
+  key: string;
+  rev: number;
+  /** fingerprint of the content that was sent last */
+  hash?: string;
+  gone?: boolean;
+  /** pieces of a file and its size */
+  parts?: number;
+  size?: number;
+}
+export type MegaDatabase = IDBPDatabase<MegaDB>;
 
 // Strokes are stored with their points packed into a Float32Array. Writing a full
 // page is many times faster that way, so saving doesn't interrupt the pencil.
@@ -59,7 +80,7 @@ let dbp: Promise<IDBPDatabase<MegaDB>> | null = null;
 
 export function db() {
   if (!dbp) {
-    dbp = openDB<MegaDB>("meganotes", 4, {
+    dbp = openDB<MegaDB>("meganotes", 5, {
       upgrade(d, oldVersion) {
         if (oldVersion < 1) {
           d.createObjectStore("notebooks", { keyPath: "id" });
@@ -79,6 +100,11 @@ export function db() {
           d.createObjectStore("cards", { keyPath: "id" }).createIndex("byNotebook", "notebookId");
           d.createObjectStore("ink", { keyPath: "id" });
         }
+        if (oldVersion < 5) {
+          d.createObjectStore("outbox", { keyPath: "key" });
+          d.createObjectStore("bases", { keyPath: "key" });
+          d.createObjectStore("syncState", { keyPath: "name" });
+        }
       },
       // a newer version of the app wants to upgrade in another tab: let it
       blocking(_cur, _next, ev) {
@@ -88,9 +114,55 @@ export function db() {
       terminated() {
         dbp = null;
       },
+    }).then((d) => {
+      trackChanges(unwrap(d));
+      return d;
     });
+    dbp.catch(() => (dbp = null));
   }
   return dbp;
+}
+
+/** One record as another device changed it. Pages are unpacked. */
+export interface RemoteChange {
+  store: string;
+  id: string;
+  before?: Rec;
+  after?: Rec;
+}
+
+const remoteListeners = new Set<(c: RemoteChange[]) => void>();
+export function onRemoteChanges(fn: (c: RemoteChange[]) => void) {
+  remoteListeners.add(fn);
+  return () => void remoteListeners.delete(fn);
+}
+
+let applying: Promise<RemoteChange[]> | null = null;
+
+/**
+ * While changes from another device are being written, saving waits. What was about to be
+ * saved was made from the old version, so afterwards it is merged instead of overwriting.
+ */
+export async function applyRemote(write: () => Promise<RemoteChange[]>) {
+  while (applying) await applying.catch(() => {});
+  const run = write();
+  applying = run;
+  try {
+    const changes = await run;
+    if (changes.length) remoteListeners.forEach((l) => l(changes));
+  } finally {
+    applying = null;
+  }
+}
+
+async function rebased<T extends { id: string }>(store: string, value: T): Promise<T> {
+  while (applying) {
+    const changes = await applying.catch(() => [] as RemoteChange[]);
+    const c = changes.find((x) => x.store === store && x.id === value.id);
+    if (c?.after) value = merge(store, c.before ?? null, value as unknown as Rec, c.after) as unknown as T;
+    await null;
+  }
+  return value;
 }
 
 /** Ask the browser not to evict our data (important on iPad Safari). */
@@ -114,7 +186,7 @@ export async function getNotebook(id: string) {
 }
 
 export async function saveNotebook(nb: Notebook) {
-  await (await db()).put("notebooks", nb);
+  await (await db()).put("notebooks", await rebased("notebooks", nb));
 }
 
 export async function getPages(nb: Notebook): Promise<Page[]> {
@@ -129,7 +201,7 @@ export async function getPage(id: string) {
 }
 
 export async function savePage(p: Page) {
-  await (await db()).put("pages", packPage(p));
+  await (await db()).put("pages", packPage(await rebased("pages", p)));
 }
 
 export async function deletePage(id: string) {
@@ -178,6 +250,7 @@ export async function purgeTrash() {
 /** Adds pages (and the PDF they come from) to a notebook in one step. */
 export async function addPages(nb: Notebook, pages: Page[], file?: StoredFile) {
   const d = await db();
+  nb = await rebased("notebooks", nb);
   const tx = d.transaction(["notebooks", "pages", "files"], "readwrite");
   if (file) void tx.objectStore("files").put(file);
   for (const p of pages) void tx.objectStore("pages").put(packPage(p));
@@ -188,6 +261,28 @@ export async function addPages(nb: Notebook, pages: Page[], file?: StoredFile) {
 export async function listFolders(): Promise<Folder[]> {
   const all = await (await db()).getAll("folders");
   return all.sort((a, b) => a.name.localeCompare(b.name, "de"));
+}
+
+/**
+ * Two devices can move and delete folders at the same time. Whatever would end up in a
+ * folder that no longer exists, or in a circle, is shown at the top level.
+ */
+export function reachable(notebooks: Notebook[], folders: Folder[]) {
+  const by = new Map(folders.map((f) => [f.id, { ...f }]));
+  for (const f of by.values()) {
+    const seen = new Set([f.id]);
+    for (let p = f.parentId; p; p = by.get(p)?.parentId) {
+      if (seen.has(p) || !by.has(p)) {
+        if (p === f.parentId || seen.has(p)) f.parentId = null;
+        break;
+      }
+      seen.add(p);
+    }
+  }
+  return {
+    folders: [...by.values()],
+    notebooks: notebooks.map((n) => (n.folderId && !by.has(n.folderId) ? { ...n, folderId: null } : n)),
+  };
 }
 
 export async function saveFolder(f: Folder) {

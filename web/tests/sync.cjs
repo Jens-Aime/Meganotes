@@ -1,0 +1,437 @@
+// Several devices against a real server: do they end up the same, and is nothing lost?
+//   npm run build   then   node tests/sync.cjs [part of a test name]
+//   BROWSER=webkit uses the engine of Safari
+const playwright = require("playwright");
+const { spawn } = require("child_process");
+const fs = require("fs");
+const os = require("os");
+const path = require("path");
+
+const CODE = "test-zugangscode-123";
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "mega-sync-"));
+const ok = (cond, msg) => {
+  if (!cond) throw new Error(msg);
+};
+const eq = (a, b, msg) => ok(JSON.stringify(a) === JSON.stringify(b), `${msg}: ${JSON.stringify(a).slice(0, 300)} statt ${JSON.stringify(b).slice(0, 300)}`);
+
+const children = [];
+const errors = [];
+function server(data) {
+  return new Promise((resolve, reject) => {
+    const c = spawn(process.execPath, [path.join(__dirname, "../../server/server.mjs")], {
+      env: { PATH: process.env.PATH, PORT: "0", STATIC_DIR: path.join(__dirname, "../dist"), DATA_DIR: data, APP_CODE: CODE, INSECURE_COOKIE: "1" },
+    });
+    children.push(c);
+    let log = "";
+    const read = (d) => {
+      log += d;
+      const port = /port (\d+)/.exec(log)?.[1];
+      if (port) resolve({ url: `http://localhost:${port}/`, c, data });
+    };
+    c.stdout.on("data", read);
+    c.stderr.on("data", read);
+    c.on("exit", () => reject(new Error(log)));
+  });
+}
+
+/** A device: its own browser storage, already signed in. */
+async function device(b, s, sync) {
+  s.cookie ??= (await fetch(s.url + "api/login", { method: "POST", headers: { "content-type": "application/json", "sec-fetch-site": "same-origin" }, body: JSON.stringify({ code: CODE }) })).headers.get("set-cookie").split(";")[0].slice(5);
+  const ctx = await b.newContext({ viewport: { width: 1100, height: 760 } });
+  await ctx.addCookies([{ name: "mega", value: s.cookie, url: s.url }]);
+  const p = await ctx.newPage();
+  p.on("pageerror", (e) => errors.push(e.message));
+  p.on("dialog", (d) => d.accept());
+  if (sync) await p.addInitScript((code) => localStorage.getItem("meganotes.sync.v1") ?? localStorage.setItem("meganotes.sync.v1", JSON.stringify({ code })), sync);
+  await p.goto(s.url);
+  await p.waitForSelector(".library");
+  return p;
+}
+/** Two devices sharing a sync that already exists. */
+async function pair(b, s, n = 2) {
+  const first = await device(b, s);
+  await settings(first);
+  await first.locator("button", { hasText: /^(Abgleich einschalten|Neu anfangen)$/ }).click();
+  const code = (await first.locator("output").textContent()).replace(/-/g, "");
+  await first.click("text=Fertig");
+  const all = [first];
+  while (all.length < n) all.push(await device(b, s, code));
+  await settle(...all);
+  return all;
+}
+const settings = (p) => p.click(".lib-actions [aria-label=Einstellungen]");
+const sync = (p) =>
+  p.evaluate(async () => {
+    const w = window.__sync;
+    while (w.get().busy) await new Promise((r) => setTimeout(r, 20));
+    await w.now();
+    return w.get().problem;
+  });
+/** Everyone in turn until nothing is left to exchange. */
+async function settle(...devices) {
+  for (let i = 0; i < 3; i++) for (const p of devices) eq(await sync(p), null, "Abgleich meldet ein Problem");
+}
+const dump = (p) =>
+  p.evaluate(async () => {
+    const d = await window.__sync.db();
+    const sorted = (l) => l.sort((a, b) => (a.id < b.id ? -1 : 1));
+    return {
+      notebooks: sorted(await d.getAll("notebooks")).map((n) => ({ id: n.id, title: n.title, pageIds: n.pageIds, folderId: n.folderId ?? null, trashed: !!n.trashedAt })),
+      pages: sorted(await d.getAll("pages")).map((x) => ({ id: x.id, strokes: x.strokes.map((s) => s.id + ":" + s.color + ":" + [...s.points].flat().map(Math.fround).join()).sort(), items: (x.items ?? []).map((i) => i.id + (i.text ?? "")).sort() })),
+      files: sorted(await d.getAll("files")).map((f) => f.id + ":" + f.data.size),
+      cards: sorted(await d.getAll("cards")).map((c) => [c.id, c.front, c.reps]),
+      folders: sorted(await d.getAll("folders")).map((f) => [f.id, f.name, f.parentId ?? null]),
+      waiting: await d.count("outbox"),
+    };
+  });
+async function equal(...devices) {
+  const [first, ...rest] = await Promise.all(devices.map(dump));
+  eq(first.waiting, 0, "es wartet noch etwas");
+  for (const o of rest) for (const k of Object.keys(first)) eq(o[k], first[k], `Geräte sind verschieden (${k})`);
+  return first;
+}
+const create = async (p, title) => {
+  await p.click("text=Neues Notizbuch");
+  await p.fill("input[placeholder=Titel]", title);
+  await p.click("text=Erstellen");
+  await p.waitForFunction(() => window.__engine?.pages.length > 0);
+};
+const openNb = async (p, title) => {
+  await p.click(`[aria-label="${title} öffnen"] >> nth=0`);
+  await p.waitForFunction(() => window.__engine?.pages.length > 0);
+};
+const library = async (p) => {
+  await p.click("[aria-label='Zurück zur Bibliothek']");
+  await p.waitForSelector(".library");
+};
+/** Really writes with the pen. */
+const write = (p, x, y) =>
+  p.evaluate(
+    ([x, y]) => {
+      const el = document.querySelectorAll(".canvas-host canvas")[1];
+      const box = el.getBoundingClientRect();
+      const send = (t, dx) => el.dispatchEvent(new PointerEvent("pointer" + t, { pointerId: 9, pointerType: "pen", pressure: 0.5, buttons: 1, clientX: box.left + x + dx, clientY: box.top + y + dx / 3, bubbles: true, cancelable: true }));
+      send("down", 0);
+      for (let i = 1; i < 12; i++) send("move", i * 5);
+      send("up", 60);
+    },
+    [x, y],
+  );
+const strokes = (p, i = 0) => p.evaluate((i) => window.__engine.pages[i].strokes.length, i);
+const saved = (p) => p.waitForTimeout(1100);
+const offline = (p, on) => p.context().setOffline(on);
+
+const tests = {
+  async "Einrichten über die Oberfläche, Inhalt kommt verschlüsselt an"(b) {
+    const s = await server(fs.mkdtempSync(path.join(tmp, "erster-")));
+    const a = await device(b, s);
+    await a.context().clearCookies();
+    await a.reload();
+    await create(a, "Geheimes Heft");
+    await write(a, 300, 300);
+    await saved(a);
+    await library(a);
+    await settings(a);
+    await a.fill("[aria-label=Zugangscode]", CODE);
+    await a.click("button:has-text('Freischalten')");
+    await a.click("button:has-text('Abgleich einschalten')");
+    const code = await a.locator("output").textContent();
+    ok(/^([0-9A-Z]{5}-){4}[0-9A-Z]{5}$/.test(code), "Geräte-Code: " + code);
+    await a.waitForSelector("text=Alles abgeglichen");
+    const c = await device(b, s);
+    await settings(c);
+    await c.fill("[aria-label=Geräte-Code]", "00000-00000-00000-00000-00000");
+    await c.click("button:has-text('Verbinden')");
+    await c.waitForSelector("text=gibt es keinen Abgleich");
+    await c.fill("[aria-label=Geräte-Code]", code.toLowerCase().replace(/-/g, " "));
+    await c.click("button:has-text('Verbinden')");
+    await c.waitForSelector("text=Alles abgeglichen");
+    await c.click("text=Fertig");
+    await openNb(c, "Geheimes Heft");
+    eq(await strokes(c), 1, "Schrift fehlt");
+    await settle(a, c);
+    await equal(a, c);
+    // nothing readable on the server's disk
+    const disk = fs.readdirSync(s.data, { recursive: true, withFileTypes: true }).filter((f) => f.isFile()).map((f) => fs.readFileSync(path.join(f.parentPath, f.name)).toString("latin1")).join();
+    for (const word of ["Geheimes", "fountain", "notebooks", "pageIds", code.replace(/-/g, "")]) ok(!disk.includes(word), "lesbar auf dem Server: " + word);
+  },
+
+  async "Beide schreiben offline auf dieselbe Seite, beide Hefte offen"(b, s) {
+    const [a, c] = await pair(b, s);
+    await create(a, "Analysis");
+    await write(a, 300, 200);
+    await saved(a);
+    await settle(a, c);
+    await openNb(c, "Analysis");
+    eq(await strokes(c), 1, "erster Strich");
+    await Promise.all([offline(a, true), offline(c, true)]);
+    await write(a, 300, 300);
+    await write(a, 300, 340);
+    await write(c, 300, 400);
+    await Promise.all([saved(a), saved(c)]);
+    eq(await sync(a), "offline", "offline nicht erkannt");
+    await Promise.all([offline(a, false), offline(c, false)]);
+    await settle(a, c);
+    eq([await strokes(a), await strokes(c)], [4, 4], "Striche nach dem Zusammenführen");
+    await equal(a, c);
+    // written while changes arrive, before anything is saved
+    await write(a, 300, 440);
+    await saved(a);
+    await sync(a);
+    const arriving = sync(c);
+    for (let i = 0; i < 6; i++) await write(c, 500, 200 + i * 30);
+    await arriving;
+    await saved(c);
+    await settle(c, a);
+    eq([await strokes(a), await strokes(c)], [11, 11], "Striche beim Schreiben während des Abgleichs");
+    // undo must not take away what the other device wrote
+    await write(c, 700, 300);
+    await saved(c);
+    await settle(c, a);
+    await a.keyboard.press("Control+z");
+    await saved(a);
+    await settle(a, c);
+    ok((await strokes(c)) >= 11, "Rückgängig löscht Fremdes");
+    // moving on one device, colouring on the other
+    await equal(a, c);
+  },
+
+  async "Seiten: hinzufügen, verschieben, löschen gleichzeitig"(b, s) {
+    const [a, c] = await pair(b, s);
+    await create(a, "Seiten");
+    for (let i = 0; i < 3; i++) await a.click(".sidebar-add");
+    await a.waitForFunction(() => window.__engine.pages.length === 4);
+    await saved(a);
+    await settle(a, c);
+    await openNb(c, "Seiten");
+    const [p1, p2, p3, p4] = await a.evaluate(() => window.__engine.pages.map((p) => p.id));
+    await Promise.all([offline(a, true), offline(c, true)]);
+    const menu = async (p, i, item) => {
+      await p.click(`[aria-label="Seite ${i + 1}"]`);
+      await p.click(`[aria-label="Optionen für Seite ${i + 1}"]`);
+      await p.click(`.menu >> text="${item}"`);
+    };
+    await menu(a, 1, "Löschen");
+    await menu(c, 3, "Nach oben");
+    await c.click(".sidebar-add");
+    await c.waitForFunction(() => window.__engine.pages.length === 5);
+    await Promise.all([saved(a), saved(c)]);
+    await Promise.all([offline(a, false), offline(c, false)]);
+    await settle(a, c);
+    const ids = await a.evaluate(() => window.__engine.pages.map((p) => p.id));
+    eq(await c.evaluate(() => window.__engine.pages.map((p) => p.id)), ids, "Reihenfolge in der offenen App");
+    eq(ids.slice(0, 3), [p1, p4, p3], "Reihenfolge");
+    eq([ids.length, ids.includes(p2)], [4, false], "Anzahl");
+    await equal(a, c);
+  },
+
+  async "Gelöscht und gleichzeitig bearbeitet: die Seite bleibt"(b, s) {
+    const [a, c] = await pair(b, s);
+    await create(a, "Rettung");
+    await a.click(".sidebar-add");
+    await a.waitForFunction(() => window.__engine.pages.length === 2);
+    await saved(a);
+    await settle(a, c);
+    for (const first of [a, c]) {
+      const second = first === a ? c : a;
+      const id = await first.evaluate(async () => {
+        const d = await window.__sync.db();
+        const n = (await d.getAll("notebooks"))[0];
+        const id = n.pageIds.at(-1);
+        await d.delete("pages", id);
+        await d.put("notebooks", { ...n, pageIds: n.pageIds.filter((x) => x !== id), updatedAt: Date.now() });
+        return id;
+      });
+      await second.evaluate(async (id) => {
+        const d = await window.__sync.db();
+        const p = await d.get("pages", id);
+        await d.put("pages", { ...p, updatedAt: Date.now(), strokes: [...p.strokes, { id: "wichtig" + Math.random(), kind: "pen", color: "#111111", size: 2, points: new Float32Array([1, 2, 0.5, 9, 9, 0.5]) }] });
+      }, id);
+      await settle(a, c);
+      const d = await equal(a, c);
+      ok(d.notebooks[0].pageIds.includes(id) && d.pages.some((p) => p.id === id && p.strokes.some((x) => x.startsWith("wichtig"))), "bearbeitete Seite verloren");
+    }
+  },
+
+  async "Große Datei in Stücken, Abbruch, gemeinsames PDF, endgültig löschen"(b, s) {
+    const [a, c] = await pair(b, s);
+    const make = (p) =>
+      p.evaluate(async () => {
+        const d = await window.__sync.db();
+        const bytes = new Uint8Array(11e6);
+        for (let i = 0; i < bytes.length; i += 65536) crypto.getRandomValues(bytes.subarray(i, Math.min(bytes.length, i + 65536)));
+        await d.put("files", { id: "pdf1", name: "Skript.pdf", type: "application/pdf", data: new Blob([bytes], { type: "application/pdf" }) });
+        const page = (id, notebookId) => ({ id, notebookId, width: 500, height: 700, template: "blank", paper: "#ffffff", strokes: [], updatedAt: 1, pdf: { fileId: "pdf1", pageIndex: 0 } });
+        await d.put("pages", page("q1", "n1"));
+        await d.put("notebooks", { id: "n1", title: "Skript", cover: "#2f4b7c", pageIds: ["q1"], createdAt: 1, updatedAt: 1 });
+      });
+    const digest = (p) =>
+      p.evaluate(async () => {
+        const f = await (await window.__sync.db()).get("files", "pdf1");
+        return f ? f.data.type + [...new Uint8Array(await crypto.subtle.digest("SHA-256", await f.data.arrayBuffer()))].join() : null;
+      });
+    // the connection breaks after the first piece
+    let puts = 0;
+    await a.route("**/api/sync/**", (r) => (r.request().method() === "PUT" && ++puts === 2 ? r.abort() : r.continue()));
+    await make(a);
+    eq(await sync(a), "offline", "Abbruch");
+    ok((await dump(a)).waiting > 0, "nach dem Abbruch vergessen");
+    await settle(a, c);
+    ok(puts <= 9, "schon übertragene Stücke noch einmal geschickt: " + puts);
+    eq(await digest(c), await digest(a), "Datei verändert");
+    // c copies the page into another notebook while a deletes the original for good
+    await c.evaluate(async () => {
+      const d = await window.__sync.db();
+      await d.put("pages", { ...(await d.get("pages", "q1")), id: "q2", notebookId: "n2" });
+      await d.put("notebooks", { id: "n2", title: "Kopie", cover: "#2f4b7c", pageIds: ["q2"], createdAt: 2, updatedAt: 2 });
+    });
+    await a.evaluate(async () => window.__sync.deleteNotebook(await (await window.__sync.db()).get("notebooks", "n1")));
+    await settle(a, c);
+    let d = await equal(a, c);
+    eq([d.notebooks.map((n) => n.id), d.files.length], [["n2"], 1], "gemeinsames PDF");
+    ok((await digest(a)) && (await digest(a)) === (await digest(c)), "PDF der Kopie fehlt");
+    await c.evaluate(async () => window.__sync.deleteNotebook(await (await window.__sync.db()).get("notebooks", "n2")));
+    await settle(c, a);
+    d = await equal(a, c);
+    eq([d.notebooks.length, d.pages.length, d.files.length], [0, 0, 0], "Reste");
+  },
+
+  async "Server gelöscht, zurückgesetzt, Abgleich beendet"(b) {
+    const s = await server(fs.mkdtempSync(path.join(tmp, "eigen-")));
+    const [a, c] = await pair(b, s);
+    await create(a, "Bleibt");
+    await write(a, 300, 300);
+    await saved(a);
+    await settle(a, c);
+    // the server comes back with yesterday's data
+    const copy = path.join(tmp, "gestern" + Math.random());
+    s.c.removeAllListeners("exit");
+    const stop = new Promise((r) => s.c.once("exit", r));
+    s.c.kill();
+    await stop;
+    fs.cpSync(s.data, copy, { recursive: true });
+    const port = new URL(s.url).port;
+    const restart = async (data) => {
+      const c = spawn(process.execPath, [path.join(__dirname, "../../server/server.mjs")], { env: { PATH: process.env.PATH, PORT: port, STATIC_DIR: path.join(__dirname, "../dist"), DATA_DIR: data, APP_CODE: CODE, INSECURE_COOKIE: "1" } });
+      children.push(c);
+      await new Promise((r) => c.stdout.once("data", r));
+      return c;
+    };
+    let srv = await restart(s.data);
+    await write(a, 300, 360);
+    await saved(a);
+    await settle(a, c);
+    const over = new Promise((r) => srv.once("exit", r));
+    srv.kill();
+    await over;
+    srv = await restart(copy);
+    await settle(a, c);
+    eq((await equal(a, c)).pages[0].strokes.length, 2, "nach dem Zurücksetzen");
+    // one device ends it for all
+    await library(a);
+    await settings(a);
+    await a.click("text=Abgleich beenden");
+    await a.click("text=Überall, Serverdaten löschen");
+    await a.waitForSelector("text=Abgleich einschalten");
+    eq(fs.readdirSync(path.join(copy, "packets")).length, 0, "Reste auf dem Server");
+    eq(await sync(c), "gone", "Löschen nicht erkannt");
+    eq((await dump(c)).pages[0].strokes.length, 2, "Heft auf dem Gerät weg");
+    await settings(c);
+    await c.click("button:has-text('Neu hochladen')");
+    await c.waitForSelector("text=Alles abgeglichen");
+    ok(fs.readdirSync(path.join(copy, "packets")).length > 0, "nicht wieder hochgeladen");
+  },
+
+  async "Zufall: drei Geräte ändern alles durcheinander und enden gleich"(b, s) {
+    const devices = await pair(b, s, 3);
+    let seed = Number(process.env.SEED ?? 7);
+    const rnd = (n) => ((seed = (seed * 1103515245 + 12345) % 2147483648), Math.floor((seed / 2147483648) * n));
+    const act = (p, r, tag) =>
+      p.evaluate(
+        async ([r, tag]) => {
+          const d = await window.__sync.db();
+          const pick = (l, k) => l[k % l.length];
+          const nbs = await d.getAll("notebooks"),
+            pages = await d.getAll("pages");
+          const page = (nb) => ({ id: "p" + tag, notebookId: nb, width: 500, height: 700, template: "blank", paper: "#ffffff", strokes: [], updatedAt: Date.now() });
+          const now = Date.now();
+          if (!nbs.length || r[0] === 0) {
+            await d.put("pages", page("n" + tag));
+            await d.put("notebooks", { id: "n" + tag, title: tag, cover: "#2f4b7c", pageIds: ["p" + tag], createdAt: now, updatedAt: now });
+          } else if (r[0] === 1) {
+            const n = pick(nbs, r[1]);
+            await d.put("pages", page(n.id));
+            await d.put("notebooks", { ...n, pageIds: n.pageIds.toSpliced(r[2] % (n.pageIds.length + 1), 0, "p" + tag), updatedAt: now });
+          } else if (r[0] === 2) {
+            const n = pick(nbs, r[1]);
+            await d.put("notebooks", { ...n, title: "T" + tag, updatedAt: now });
+          } else if (r[0] === 3) {
+            const n = pick(nbs, r[1]);
+            if (n.pageIds.length > 1) {
+              const id = pick(n.pageIds, r[2]);
+              await d.put("notebooks", { ...n, pageIds: n.pageIds.filter((x) => x !== id), updatedAt: now });
+              await d.delete("pages", id);
+            }
+          } else if (r[0] === 4) {
+            const n = pick(nbs, r[1]);
+            await d.put("notebooks", { ...n, pageIds: [...n.pageIds].reverse(), updatedAt: now });
+          } else if (r[0] === 5) await d.put("cards", { id: "c" + (r[1] % 4), notebookId: nbs[0].id, front: tag, back: "", createdAt: 1, due: now, interval: 1, ease: 2.5, reps: r[2] % 5 });
+          else if (r[0] === 6) await d.put("folders", { id: "f" + (r[1] % 3), name: tag, createdAt: 1, parentId: r[2] % 2 ? "f" + (r[2] % 3) : null });
+          else if (r[0] === 7 && r[1] % 4 === 0) await window.__sync.deleteNotebook(pick(nbs, r[2]));
+          else if (pages.length) {
+            const p = pick(pages, r[1]);
+            const st = p.strokes.slice();
+            if (r[2] % 3 === 0 && st.length) st.splice(r[3] % st.length, 1);
+            else if (r[2] % 3 === 1 && st.length) st[r[3] % st.length] = { ...st[r[3] % st.length], color: "#" + String(100000 + r[3]) };
+            else st.push({ id: "s" + tag, kind: "pen", color: "#111111", size: 2, points: new Float32Array([r[1], r[2], 0.5, r[3], 1.1, 0.7]) });
+            await d.put("pages", { ...p, strokes: st, updatedAt: now });
+          }
+        },
+        [r, tag],
+      );
+    for (let round = 0; round < 12; round++) {
+      await Promise.all(
+        devices.map(async (p, k) => {
+          const plan = Array.from({ length: 6 }, () => [rnd(12), rnd(1000), rnd(1000), rnd(1000)]);
+          const wait = rnd(3);
+          for (const [i, r] of plan.entries()) await act(p, r, `${"abc"[k]}${round}_${i}`);
+          if (wait) await sync(p); // sometimes a device misses a round
+        }),
+      );
+    }
+    await settle(...devices);
+    const d = await equal(...devices);
+    const there = new Set(d.pages.map((p) => p.id));
+    for (const n of d.notebooks) for (const id of n.pageIds) ok(there.has(id), `Heft ${n.id} nennt die fehlende Seite ${id}`);
+    const listed = new Set(d.notebooks.flatMap((n) => n.pageIds));
+    for (const p of d.pages) ok(listed.has(p.id), `Seite ${p.id} gehört zu keinem Heft`);
+    ok(d.pages.length > 5, "zu wenig passiert");
+  },
+};
+
+(async () => {
+  const only = process.argv[2];
+  const b = await playwright[process.env.BROWSER ?? "chromium"].launch();
+  const s = await server(path.join(tmp, "daten"));
+  let failed = 0;
+  // the devices of different tests know nothing of each other, so they can share a server
+  await Promise.all(
+    Object.entries(tests)
+      .filter(([name]) => !only || name.includes(only))
+      .map(async ([name, fn]) => {
+        const t = Date.now();
+        try {
+          await fn(b, s);
+          console.log(`✓ ${name} (${((Date.now() - t) / 1000).toFixed(1)} s)`);
+        } catch (e) {
+          failed++;
+          console.log(`✗ ${name}\n    ${e.message.split("\n").slice(0, 4).join("\n    ")}`);
+        }
+      }),
+  );
+  if (errors.length) failed++, console.log("✗ Fehler in der App:\n    " + [...new Set(errors)].join("\n    "));
+  await b.close();
+  children.forEach((c) => (c.removeAllListeners("exit"), c.kill()));
+  fs.rmSync(tmp, { recursive: true, force: true });
+  process.exit(failed ? 1 : 0);
+})();

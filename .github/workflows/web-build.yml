@@ -39,6 +39,26 @@ jobs:
           STATIC_DIR=dist PORT=4173 node ../server/server.mjs &
           for i in $(seq 30); do curl -sf http://localhost:4173 >/dev/null && break; sleep 1; done
           node tests/smoke.cjs
+      # several devices against a server of their own
+      - run: node tests/sync.cjs
+
+  # The iPad runs Safari's engine. Only reports for now, does not stop a release.
+  safari:
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci && npm run build
+      - run: npm install --no-save playwright@1 && npx playwright install --with-deps webkit
+      - run: BROWSER=webkit node tests/sync.cjs
 
   # Publishes to fly.io once the GitHub secret FLY_API_TOKEN exists
   # (a deploy token from fly.io → app "meganotes" → Tokens).
@@ -55,6 +75,13 @@ jobs:
         run: echo "::notice::Kein FLY_API_TOKEN hinterlegt – gebaut, aber nicht veröffentlicht."
       - uses: superfly/flyctl-actions/setup-flyctl@master
         if: env.FLY_API_TOKEN != ''
+      # The synced data lies on one disk, so there must be exactly one machine.
+      - name: Speicher für den Geräte-Abgleich (wird einmal angelegt)
+        if: env.FLY_API_TOKEN != ''
+        run: |
+          flyctl scale count 1 --app meganotes --yes
+          n=$(flyctl volumes list --app meganotes --json | jq '[(. // [])[] | select(.name == "data")] | length')
+          if [ "$n" = "0" ]; then flyctl volumes create data --app meganotes --region fra --size 1 --yes; fi
       - name: Auf fly.io veröffentlichen
         if: env.FLY_API_TOKEN != ''
-        run: flyctl deploy --remote-only --app meganotes
+        run: flyctl deploy --remote-only --ha=false --app meganotes

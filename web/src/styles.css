@@ -1132,6 +1132,7 @@ button:disabled {
   margin-top: 2px;
 }
 .toggle-row input {
+  flex: none;
   width: 22px;
   height: 22px;
   accent-color: var(--accent);
@@ -2383,4 +2384,33 @@ body:has(.teacher-bar, .player, .grid-bar) .rec-pill {
   min-height: 40px;
   font-size: 14px;
   color: var(--accent);
+}
+
+.sync-state.busy svg {
+  animation: sync-pulse 1.4s ease-in-out infinite;
+}
+.sync-state.problem {
+  color: var(--danger);
+}
+@keyframes sync-pulse {
+  50% {
+    opacity: 0.35;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sync-state.busy svg {
+    animation: none;
+  }
+}
+.sync-code {
+  display: block;
+  width: 100%;
+  letter-spacing: 0.02em;
+  user-select: all;
+  -webkit-user-select: all;
+  overflow-wrap: anywhere;
+}
+.settings-section > .btn,
+.settings-section .sign-in {
+  margin-top: 10px;
 }

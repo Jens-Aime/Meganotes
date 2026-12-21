@@ -5,6 +5,7 @@ import { Editor } from "./editor/Editor";
 import { getNotebook, saveNotebook } from "./model/db";
 import { refreshAccount } from "./tutor/account";
 import { RecordingPill } from "./editor/Audio";
+import { startSync } from "./sync/sync";
 import { SettingsDialog } from "./ui/SettingsDialog";
 
 function readHash(): string | null {
@@ -35,7 +36,10 @@ export function App() {
     setOpenId(id);
   };
   // is the AI unlocked on this device? (search and live tutor need to know, too)
-  useEffect(() => void refreshAccount(), []);
+  useEffect(() => {
+    void refreshAccount();
+    startSync();
+  }, []);
   const [ready, setReady] = useState<File[] | null>(null);
   useEffect(() => {
     const on = (e: Event) => setReady((e as CustomEvent<File[]>).detail);
