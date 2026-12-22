@@ -26,7 +26,7 @@ export const enough = (way: Way, cards: Card[]) => {
 };
 
 /** Turned around for vocabulary: only cards that work both ways. */
-export const flipped = (c: Card): Card => (c.image || c.cover || !c.front || !c.back ? c : { ...c, front: c.back, back: c.front });
+export const flipped = (c: Card): Card & { swapped?: boolean } => (c.image || c.cover || !c.front || !c.back ? c : { ...c, front: c.back, back: c.front, swapped: true });
 
 /** One round of learning, in one of several ways. `all` provides wrong answers to choose from. */
 export function Round({ way, cards, all, turned, onClose }: { way: Way; cards: Card[]; all: Card[]; turned: boolean; onClose: () => void }) {

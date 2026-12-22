@@ -3,6 +3,7 @@ import type { Card } from "../model/types";
 import { addCards, deleteCard, listCards, changeCard } from "../model/cards";
 import { onRemoteChanges } from "../model/db";
 import { listText, parseList } from "../model/quiz";
+import { languageOf, setLanguage } from "../model/voice";
 import { Picture } from "./CardSide";
 import { Dialog, Menu } from "./Menu";
 import { enough, Round, type Way } from "./Round";
@@ -83,6 +84,8 @@ export function CardsDialog({ notebookId, notebookIds, title, onClose }: { noteb
   const cardsFor = (way: Way) => (enough(way, pick) ? pick : (cards ?? []));
   const both = cards?.some((c) => c.front && c.back && !c.image && !c.cover);
 
+  const spoken = [...new Set((cards ?? []).map((c) => c.notebookId))].flatMap((d) => (["front", "back"] as const).filter((s) => languageOf(d, s)).map((s) => [d, s] as const));
+
   return (
     <Dialog title={title} onClose={onClose} cancel={false} footer={<button className="link" onClick={onClose}>Fertig</button>}>
       {cards && (
@@ -117,6 +120,7 @@ export function CardsDialog({ notebookId, notebookIds, title, onClose }: { noteb
               onClose={() => setMenu(null)}
               items={[
                 ...(both ? [{ label: "Rückseite zuerst", checked: turned, onClick: () => setTurned(!turned) }] : []),
+                ...(spoken.length ? [{ label: "Sprache beim Vorlesen ändern", icon: <Icon.speaker />, onClick: () => spoken.forEach(([d, s]) => setLanguage(d, s, null)) }] : []),
                 ...(notebookId ? [{ label: "Liste einfügen", icon: <Icon.paste />, onClick: () => setList("") }] : []),
                 ...(both ? [{ label: "Als Liste kopieren", icon: <Icon.copy />, onClick: () => void navigator.clipboard?.writeText(listText(cards)) }] : []),
               ]}

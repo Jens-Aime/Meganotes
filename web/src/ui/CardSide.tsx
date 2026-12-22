@@ -1,5 +1,8 @@
 import { useEffect, useState } from "react";
 import type { Card } from "../model/types";
+import { canSpeak, hush, LANGUAGES, languageOf, setLanguage, speak, type Which } from "../model/voice";
+import { Icon } from "./icons";
+import { Menu } from "./Menu";
 
 /** A picture with the parts that stay covered until the answer is shown. */
 export function Picture({ blob, cover, open }: { blob: Blob; cover?: Card["cover"]; open?: boolean }) {
@@ -18,11 +21,54 @@ export function Picture({ blob, cover, open }: { blob: Blob; cover?: Card["cover
   );
 }
 
-export function Side({ card, side, open }: { card: Pick<Card, "front" | "back" | "image" | "imageSide" | "cover">; side: "front" | "back"; open?: boolean }) {
+/** Reads one side aloud; the first time it asks for the language. */
+function Speaker({ deck, side, text }: { deck: string; side: Which; text: string }) {
+  const [ask, setAsk] = useState<DOMRect | null>(null);
+  useEffect(() => {
+    speechSynthesis.getVoices(); // some browsers only start looking for them now
+    return () => void hush();
+  }, []);
+  const say = (code: string) => {
+    if (speak(text, code)) return;
+    setLanguage(deck, side, null);
+    alert("Für diese Sprache ist auf dem Gerät keine Stimme installiert.");
+  };
+  return (
+    // inside a card that turns when it is tapped
+    <span className="speaker" onClick={(e) => e.stopPropagation()}>
+      <button
+        type="button"
+        className="icon-btn"
+        aria-label="Vorlesen"
+        onClick={(e) => {
+          const l = languageOf(deck, side);
+          if (l) say(l);
+          else setAsk(e.currentTarget.getBoundingClientRect());
+        }}
+      >
+        <Icon.speaker />
+      </button>
+      {ask && (
+        <Menu
+          anchor={ask}
+          onClose={() => setAsk(null)}
+          items={LANGUAGES.map(([code, label]) => ({ label, onClick: () => (setLanguage(deck, side, code), say(code)) }))}
+        />
+      )}
+    </span>
+  );
+}
+
+export function Side({ card, side, open }: { card: Pick<Card, "front" | "back" | "image" | "imageSide" | "cover" | "notebookId"> & { swapped?: boolean }; side: "front" | "back"; open?: boolean }) {
   return (
     <>
       {card.image && (card.imageSide ?? "front") === side && <Picture blob={card.image} cover={card.cover} open={open} />}
-      {card[side] && <p>{card[side]}</p>}
+      {card[side] && (
+        <p>
+          {card[side]}
+          {canSpeak() && <Speaker deck={card.notebookId} side={card.swapped ? (side === "front" ? "back" : "front") : side} text={card[side]} />}
+        </p>
+      )}
     </>
   );
 }

@@ -2194,6 +2194,12 @@ button:disabled {
   margin: 0;
   white-space: pre-wrap;
 }
+.speaker {
+  display: inline-block;
+  margin: -8px -8px -8px 2px;
+  vertical-align: middle;
+  color: var(--text-2);
+}
 .card-face img {
   max-width: 100%;
   max-height: 38vh;

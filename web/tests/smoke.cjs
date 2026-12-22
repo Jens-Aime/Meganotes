@@ -2022,6 +2022,54 @@ z.close()`;
     await p.waitForSelector(".title-btn:has-text('Analysis')");
   },
 
+  async "Karteikarten vorlesen: Sprache je Seite, nur Stimmen vom Gerät"(p) {
+    await p.addInitScript(() => {
+      window.__said = [];
+      const voices = [
+        { lang: "en-US", name: "Server", localService: false, default: true },
+        { lang: "en_GB", name: "Daniel", localService: true },
+        { lang: "de-DE", name: "Anna", localService: true },
+        { lang: "ru-RU", name: "Server", localService: false },
+      ];
+      window.SpeechSynthesisUtterance = class { constructor(t) { this.text = t; } };
+      Object.defineProperty(window, "speechSynthesis", { value: { getVoices: () => voices, cancel: () => window.__said.push("still"), speak: (u) => window.__said.push([u.text, u.lang, u.voice?.name]) } });
+    });
+    await p.reload();
+    await newNotebook(p, "Vokabeln");
+    await p.click("[aria-label='Mehr']");
+    await p.click(".menu >> text=Karteikarten");
+    await p.click("[aria-label='Mehr zu den Karten']");
+    await p.click("text=Liste einfügen");
+    await p.fill("[aria-label=Liste]", "dog; Hund");
+    await p.click("text=1 sichern");
+    await p.click("text=1 lernen");
+    const said = () => p.evaluate(() => window.__said.filter((x) => x !== "still"));
+    await p.click("[aria-label=Vorlesen]");
+    eq(await said(), [], "spricht ohne Sprache");
+    await p.click(".menu >> text=Englisch");
+    eq(await said(), [["dog", "en-GB", "Daniel"]], "Vorderseite");
+    ok(await p.isVisible("text=Antwort zeigen"), "Karte hat sich umgedreht");
+    await p.click("[aria-label=Vorlesen]");
+    eq((await said()).length, 2, "fragt noch einmal");
+    await p.click("text=Antwort zeigen");
+    const last = [];
+    p.on("dialog", (d) => (last.push(d.message()), d.accept()));
+    await p.locator("[aria-label=Vorlesen]").nth(1).click();
+    await p.click(".menu >> text=Russisch");
+    eq([last.length, (await said()).length], [1, 2], "Text ginge an einen Server");
+    await p.locator("[aria-label=Vorlesen]").nth(1).click();
+    await p.click(".menu >> text=Deutsch");
+    eq((await said()).at(-1), ["Hund", "de-DE", "Anna"], "Rückseite");
+    // the other way round, each side keeps its language
+    await p.click(".grade.good");
+    await p.click("text=Fertig");
+    await p.click("[aria-label='Mehr zu den Karten']");
+    await p.click("text=Rückseite zuerst");
+    await p.click("text=Trotzdem wiederholen");
+    await p.click("[aria-label=Vorlesen]");
+    eq((await said()).at(-1), ["Hund", "de-DE", "Anna"], "umgedreht");
+  },
+
   async "Prüfung: Plan, abhaken, Lernzettel und Lückenkarten aus Markiertem"(p) {
     await newNotebook(p, "Analysis");
     // two passages, one of them underneath a tape

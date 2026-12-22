@@ -351,6 +351,11 @@ export const Icon = {
       <path d="M6.300 14.500h11.400a5.800 5.800 0 01-11.400 0z" fill="currentColor" stroke="none" />
     </I>
   ),
+  speaker: () => (
+    <I>
+      <path d="M4 9.500v5h3.500L12 18.500v-13L7.500 9.500zM15.500 9a4.200 4.200 0 010 6M18 6.500a7.800 7.800 0 010 11" />
+    </I>
+  ),
   magnify: () => (
     <I>
       <rect x="4" y="4" width="16" height="7" rx="1.500" strokeDasharray="2.500 2.200" />
