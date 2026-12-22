@@ -13,6 +13,7 @@ import { startRooms } from "./model/rooms";
 import { ClockOverlay } from "./ui/Clock";
 import { useTimerEngine } from "./model/timer";
 import { SettingsDialog } from "./ui/SettingsDialog";
+import { Questions } from "./ui/ask";
 import { applyUpdate, dismissUpdate, startUpdates, useUpdate } from "./update";
 
 function readHash(): string | null {
@@ -112,6 +113,7 @@ export function App() {
           <button onClick={dismissUpdate}>Später</button>
         </div>
       )}
+      <Questions />
       {settingsOpen && <SettingsDialog onClose={() => setSettingsOpen(false)} />}
     </>
   );

@@ -8,6 +8,7 @@ import { Picture } from "./CardSide";
 import { Dialog, Menu } from "./Menu";
 import { enough, Round, type Way } from "./Round";
 import { Icon } from "./icons";
+import { sure } from "./ask";
 
 /** Learn and manage flashcards of one notebook (or of all). */
 export function CardsDialog({ notebookId, notebookIds, title, onClose }: { notebookId?: string; notebookIds?: string[]; title: string; onClose: () => void }) {
@@ -143,7 +144,7 @@ export function CardsDialog({ notebookId, notebookIds, title, onClose }: { noteb
                     className="icon-btn small"
                     aria-label="Karte löschen"
                     onClick={async () => {
-                      if (!confirm("Diese Karte löschen?")) return;
+                      if (!(await sure("Diese Karte löschen?", "Löschen"))) return;
                       await deleteCard(c.id);
                       await reload();
                     }}

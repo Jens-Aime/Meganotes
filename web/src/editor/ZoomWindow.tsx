@@ -44,7 +44,6 @@ export function ZoomWindow({ main, tools, dark, onStroke, onEraserDone, onClose 
   useEffect(() => {
     let page: Page | undefined;
     let mirroring = false;
-    let before: { strokes: Page["strokes"]; items: NonNullable<Page["items"]> } | null = null;
     let timer = 0,
       settling = 0,
       glide = 0;
@@ -60,10 +59,11 @@ export function ZoomWindow({ main, tools, dark, onStroke, onEraserDone, onClose 
         const added = p.strokes.length === there.strokes.length + 1 && there.strokes.every((s, i) => s === p.strokes[i]) ? p.strokes.at(-1) : undefined;
         const items = p.items ?? [];
         mirroring = true;
-        if (!z.active && !before) main.change(p.id, { strokes: p.strokes, items }, { incremental: added });
+        if (!z.active && !main.unfinished) main.change(p.id, { strokes: p.strokes, items }, { incremental: added });
         else {
           // rubbing out is many changes, but one step to undo
-          before ??= { strokes: there.strokes, items: there.items ?? [] };
+          const now = { strokes: there.strokes, items: there.items ?? [] };
+          main.unfinished ??= { pageId: p.id, before: now, after: now };
           z.holding = true;
           main.change(p.id, { strokes: p.strokes, items }, { record: false });
           clearTimeout(settling);
@@ -92,9 +92,10 @@ export function ZoomWindow({ main, tools, dark, onStroke, onEraserDone, onClose 
     function settle() {
       if (z.active) return void (settling = window.setTimeout(settle, 60));
       z.holding = false;
-      if (!before || !page) return;
-      main.change(page.id, {}, { before });
-      before = null;
+      const step = main.unfinished;
+      main.unfinished = null;
+      if (!step) return;
+      main.change(step.pageId, {}, { before: step.before });
       z.resetHistory();
     }
 

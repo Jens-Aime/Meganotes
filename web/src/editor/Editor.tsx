@@ -49,6 +49,7 @@ import { paperAfter, templateLeft } from "../ink/templates";
 import { isDark } from "../ink/render";
 import { PAPER_COLORS, type ImageItem, type OwnPaper } from "../model/types";
 import type { Quad } from "../model/scan";
+import { askText, errorOf, tell } from "../ui/ask";
 
 const TOOLS_KEY = "meganotes.tools.v1";
 const LIVE_USAGE_KEY = "meganotes.live.usage";
@@ -493,13 +494,13 @@ export function Editor({
   /** Returns where the new page is. */
   const addPage = async (after = current, paper?: Paper) => {
     const e = engineRef.current!;
-    const n = nbRef.current!;
     after = Math.min(after, e.pages.length - 1);
     // same paper as the page before; after a PDF page the nearest own page or the last choice
     const own = e.pages.slice(0, after + 1).reverse().find(isPaper);
     const ref: Paper = paper ?? own ?? lastPaper();
-    const p = onPaper(n.id, ref);
+    const p = onPaper(nbRef.current!.id, ref);
     await savePage(p);
+    const n = nbRef.current!; // others may have changed something meanwhile
     const ps = [...e.pages];
     ps.splice(after + 1, 0, p);
     setAllPages(ps, { ...n, pageIds: ps.map((x) => x.id), updatedAt: Date.now() });
@@ -578,6 +579,8 @@ export function Editor({
     }
     e.resetHistory();
     setAllPages(ps, nn);
+    // not on to the empty page at the end
+    if (e.currentIndex() >= ps.length) e.scrollToPage(ps.length - 1);
     setUndoPages(gone);
   };
   const removePage = (i = current) => removePages([i]);
@@ -659,7 +662,7 @@ export function Editor({
       void pdfTexts(stored.id);
       return true;
     } catch (err) {
-      alert("Das PDF konnte nicht eingefügt werden: " + (err instanceof Error ? err.message : err));
+      void tell("Das PDF konnte nicht eingefügt werden", errorOf(err));
       return false;
     }
   };
@@ -711,13 +714,13 @@ export function Editor({
       setTplPopover(null);
       await addPage(current, paper);
     } catch (e) {
-      alert(e instanceof Error ? e.message : e);
+      void tell("Das hat nicht geklappt", errorOf(e));
     }
   };
   const ownPaper: Own = {
     onPick: (p) => void useOwnPaper(p),
     onSave: async () => {
-      const name = prompt("Name der Vorlage", nb?.title ?? "")?.trim();
+      const name = (await askText("Name der Vorlage", nb?.title ?? ""))?.trim();
       if (name && curPage) await paperFromPage(name.slice(0, 60), curPage);
     },
   };
@@ -736,7 +739,7 @@ export function Editor({
       const part = !idx ? "" : idx.length === 1 ? ` - Seite ${idx[0] + 1}` : ` - ${idx.length} Seiten`;
       downloadBytes(bytes, `${base}${part}.pdf`);
     } catch (err) {
-      alert("Export fehlgeschlagen: " + (err instanceof Error ? err.message : err));
+      void tell("Export fehlgeschlagen", errorOf(err));
     }
   };
 
@@ -786,7 +789,7 @@ export function Editor({
   const keepAsElement = async () => {
     const c = engineRef.current?.selectionContent();
     if (!c) return;
-    const name = prompt("Name des Elements", "Mein Element");
+    const name = await askText("Name des Elements", "Mein Element");
     if (name === null) return;
     await saveElement(name.trim() || "Element", c);
     engineRef.current?.clearSelection();
@@ -830,7 +833,7 @@ export function Editor({
       setTools((t) => ({ ...t, tool: "lasso" }));
       setTimeout(() => e.selectIds(page.id, new Set([item.id])), 0);
     } catch (err) {
-      alert("Das Bild konnte nicht eingefügt werden: " + (err instanceof Error ? err.message : err));
+      void tell("Das Bild konnte nicht eingefügt werden", errorOf(err));
     }
   };
 
@@ -1177,8 +1180,8 @@ export function Editor({
   // on the empty page that waits at the end
   const onSpare = pages.length > 0 && current >= pages.length;
   const curPageMarked = pages[current]?.bookmark;
-  const askBookmark = (i: number) => {
-    const name = prompt("Name des Lesezeichens (darf leer bleiben)", "");
+  const askBookmark = async (i: number) => {
+    const name = await askText("Lesezeichen", "", { text: "Der Name darf leer bleiben." });
     if (name !== null) setBookmark(i, name.trim());
   };
   const loaded = !!nb;

@@ -2,6 +2,7 @@
 //   npm run build   then   node tests/sync.cjs [part of a test name]
 //   BROWSER=webkit uses the engine of Safari
 const playwright = require("playwright");
+const answer = require("./answer.cjs");
 const { spawn } = require("child_process");
 const fs = require("fs");
 const os = require("os");
@@ -45,7 +46,7 @@ async function device(b, s, sync, guest = false) {
   if (!guest) await ctx.addCookies([{ name: "mega", value: await s.cookie, url: s.url }]);
   const p = await ctx.newPage();
   p.on("pageerror", (e) => errors.push(e.stack.split("\n").slice(0, 6).join(" | ")));
-  p.on("dialog", (d) => d.accept());
+  await answer(p);
   if (sync) await p.addInitScript((code) => localStorage.getItem("meganotes.sync.v1") ?? localStorage.setItem("meganotes.sync.v1", JSON.stringify({ code })), sync);
   await visit(p, s.url);
   await p.waitForSelector(".library");
@@ -342,8 +343,11 @@ const tests = {
     await c.evaluate(() => window.__rub("up", 160));
     await count(a, 3);
     await count(c, 3);
+    const look = (p) => p.evaluate(() => JSON.stringify(window.__engine.pages[0].strokes.map((x) => x.id.slice(0, 4))));
+    const had = await look(c);
     await c.click("[aria-label=Rückgängig]");
-    await count(a, 4);
+    const got = await look(c);
+    await count(a, 4).catch(async (e) => ok(false, `${e.message}: ${had} → ${got}, jetzt ${await look(c)} und ${await look(a)}`));
     await roomSettle(a, c);
   },
 
@@ -832,8 +836,6 @@ const tests = {
     await saved(c);
     await a.waitForSelector(".room-badge > i");
     // no longer taking part: everyone keeps their copy
-    c.removeAllListeners("dialog");
-    c.on("dialog", (d) => d.accept());
     await c.click("[aria-label^='Jens'], .room-btn");
     await c.click(".room-pop >> text=Einladen");
     await c.click("text=Nicht mehr mitmachen");

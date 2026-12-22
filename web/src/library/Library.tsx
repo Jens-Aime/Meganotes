@@ -43,6 +43,7 @@ import { Thumb } from "../ui/Thumb";
 import { NewNotebookDialog } from "./NewNotebookDialog";
 import { NewFolderDialog } from "./NewFolderDialog";
 import { Menu, type MenuItem } from "../ui/Menu";
+import { askText, sure, tell } from "../ui/ask";
 
 const FOLDER_KEY = "meganotes.folder";
 
@@ -237,7 +238,7 @@ export function Library({
     }
     files.sort((a, b) => natural.compare([...a.path, a.name].join("/"), [...b.path, b.name].join("/")));
     if (!files.length) {
-      if (failed.length) alert(failed.join("\n"));
+      if (failed.length) void tell("Das hat nicht geklappt", failed.join("\n"));
       else if (list.length) setNotice("Darin sind keine PDF-Dateien.");
       return;
     }
@@ -271,7 +272,7 @@ export function Library({
       }
     }
     setBusy(null);
-    if (failed.length) alert(`${created.length} von ${files.length} PDFs importiert.\n\nNicht importiert:\n${failed.join("\n")}`);
+    if (failed.length) void tell(`${created.length} von ${files.length} PDFs importiert`, `Nicht importiert:\n${failed.join("\n")}`);
     else if (files.length > 1) setNotice(`${created.length} PDFs importiert.`);
     // read the text in the background so the search finds it later
     void (async () => {
@@ -393,7 +394,7 @@ export function Library({
     {
       label: "Umbenennen",
       onClick: async () => {
-        const t = prompt("Neuer Name", nb.title);
+        const t = await askText("Umbenennen", nb.title);
         if (t && t.trim()) {
           await changeNotebook(nb.id, { title: t.trim(), updatedAt: Date.now() });
           void reload();
@@ -455,7 +456,7 @@ export function Library({
       danger: true,
       icon: <Icon.trash />,
       onClick: async () => {
-        if (!confirm(`„${nb.title}“ endgültig löschen? Das kann nicht rückgängig gemacht werden.`)) return;
+        if (!(await sure(`„${nb.title}“ endgültig löschen?`, "Löschen", "Das kann nicht rückgängig gemacht werden."))) return;
         await deleteNotebook(nb);
         void reload();
       },
@@ -467,7 +468,7 @@ export function Library({
     {
       label: "Umbenennen",
       onClick: async () => {
-        const t = prompt("Neuer Name", f.name);
+        const t = await askText("Umbenennen", f.name);
         if (t?.trim()) {
           await saveFolder({ ...f, name: t.trim() });
           void reload();
@@ -495,7 +496,7 @@ export function Library({
       danger: true,
       icon: <Icon.trash />,
       onClick: async () => {
-        if (confirm(`„${f.name}“ löschen? Die Hefte darin bleiben erhalten und rutschen eine Ebene nach oben.`)) {
+        if (await sure(`„${f.name}“ löschen?`, "Löschen", "Die Hefte darin bleiben erhalten und rutschen eine Ebene nach oben.")) {
           await deleteFolder(f.id);
           void reload();
         }
@@ -741,7 +742,7 @@ export function Library({
               <button className="btn primary" onClick={() => (x.kind === "heft" ? onReceive({ code: x.code, note: x, folderId }) : x.kind === "room" ? onReceive({ room: x.code, note: x, folderId }) : dismiss(x, true))}>
                 {x.kind === "hello" ? "Annehmen" : "Ansehen"}
               </button>
-              <button className="icon-btn" aria-label="Ablehnen" onClick={() => (x.kind === "hello" || confirm(`„${x.title}“ nicht annehmen?`)) && dismiss(x)}>
+              <button className="icon-btn" aria-label="Ablehnen" onClick={async () => (x.kind === "hello" || (await sure(`„${x.title}“ nicht annehmen?`, "Ablehnen"))) && dismiss(x)}>
                 <Icon.close />
               </button>
             </div>
@@ -798,6 +799,11 @@ export function Library({
               {account.share && (
                 <button className="btn" onClick={() => onReceive({})}>
                   Heft empfangen
+                </button>
+              )}
+              {trashed.length > 0 && (
+                <button className="btn" onClick={() => setTrash(true)}>
+                  <Icon.trash /> Papierkorb ({trashed.length})
                 </button>
               )}
             </div>

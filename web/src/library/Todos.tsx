@@ -5,6 +5,7 @@ import { addDays, dayName, daysBetween, isoDay } from "../model/study";
 import type { Folder, Todo } from "../model/types";
 import { Icon } from "../ui/icons";
 import { Menu, type MenuItem } from "../ui/Menu";
+import { askText } from "../ui/ask";
 
 /** Homework and everything else that must not be forgotten. */
 export function Todos({ folders }: { folders: Folder[] }) {
@@ -52,8 +53,8 @@ export function Todos({ folders }: { folders: Folder[] }) {
       : []),
     {
       label: "Umbenennen",
-      onClick: () => {
-        const n = prompt("Aufgabe", t.title)?.trim();
+      onClick: async () => {
+        const n = (await askText("Aufgabe", t.title))?.trim();
         if (n) void change("todos", t.id, (x) => ({ ...x, title: n.slice(0, 300) }));
       },
     },

@@ -13,6 +13,7 @@ import { Garden } from "./Garden";
 import { Grades } from "./Grades";
 import { Timetable } from "./Timetable";
 import { Todos } from "./Todos";
+import { askText } from "../ui/ask";
 
 /** Everything around learning: today, the clock, what is due and what has grown so far. */
 export function Learn({ folders, notebooks, onOpen, onFriends }: { folders: Folder[]; notebooks: Notebook[]; onOpen: (id: string, page?: number) => void; onFriends: () => void }) {
@@ -52,8 +53,8 @@ export function Learn({ folders, notebooks, onOpen, onFriends }: { folders: Fold
             <button
               className="goal"
               aria-label={`Tagesziel ${goal} Minuten ändern`}
-              onClick={() => {
-                const n = Number(prompt("Tagesziel in Minuten", String(goal)));
+              onClick={async () => {
+                const n = Number(await askText("Tagesziel in Minuten", String(goal), { numeric: true }));
                 if (n > 0) setGoal(Math.round(n));
               }}
             >

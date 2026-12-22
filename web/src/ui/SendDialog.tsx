@@ -11,6 +11,7 @@ import { Avatar } from "./Friends";
 import { Icon } from "./icons";
 import { Dialog } from "./Menu";
 import { Qr } from "./Qr";
+import { sure } from "./ask";
 
 const day = (t: number) => new Date(t).toLocaleDateString("de-DE", { day: "numeric", month: "long" });
 
@@ -101,8 +102,8 @@ export function SendDialog({ notebookId, onClose, onFriends }: { notebookId: str
       () => setError("Kopieren ging nicht."),
     );
   const share = (l: SentLink) => void navigator.share({ title: nb?.title, url: linkFor(l.code) }).catch(() => {});
-  const remove = (l: SentLink) =>
-    confirm("Link löschen? Wer das Heft schon geöffnet hat, behält es.") &&
+  const remove = async (l: SentLink) =>
+    (await sure("Link löschen?", "Löschen", "Wer das Heft schon geöffnet hat, behält es.")) &&
     void run("Wird gelöscht …", async () => {
       await deleteLink(l);
       setOld(sentLinks(notebookId));

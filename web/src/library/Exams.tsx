@@ -15,6 +15,7 @@ import { Icon } from "../ui/icons";
 import { Dialog } from "../ui/Menu";
 import { StudyTools } from "../ui/Study";
 import { TogetherDialog } from "../ui/Together";
+import { sure } from "../ui/ask";
 
 type Open = (id: string, page?: number) => void;
 
@@ -329,7 +330,7 @@ function ExamEditor({ exam, isNew, folders, notebooks, onSave, onClose, onDelete
             ))}
         </ul>
         {!isNew && (
-          <button className="link danger" onClick={() => confirm(`„${exam.title}“ löschen?`) && onDelete()}>
+          <button className="link danger" onClick={async () => (await sure(`„${exam.title}“ löschen?`, "Löschen")) && onDelete()}>
             Löschen
           </button>
         )}

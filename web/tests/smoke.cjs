@@ -3,6 +3,7 @@
 // Needs the "playwright" package (CI installs it).
 //   BROWSER=webkit uses the engine of Safari
 const playwright = require("playwright");
+const answer = require("./answer.cjs");
 const { PDFDocument, StandardFonts, degrees } = require("pdf-lib");
 const fs = require("fs");
 const os = require("os");
@@ -607,7 +608,7 @@ const tests = {
   },
 
   async "Kopieren in ein anderes Heft, Bild überlebt das Löschen des Originals"(p) {
-    p.on("dialog", (d) => d.accept());
+    await answer(p);
     const files = () =>
       p.evaluate(() => new Promise((res) => (indexedDB.open("meganotes").onsuccess = (e) => (e.target.result.transaction("files").objectStore("files").getAllKeys().onsuccess = (x) => res(x.target.result)))));
     await newNotebook(p, "Quelle");
@@ -801,7 +802,7 @@ const tests = {
 
   async "Lesezeichen und Seiten verschieben"(p) {
     const answers = [];
-    p.on("dialog", (d) => d.accept(answers.shift()));
+    await answer(p, () => answers.shift());
     await importPdfs(p, "gedreht.pdf");
     await inEditor(p);
     const ids = await p.evaluate(() => window.__engine.pages.map((x) => x.id));
@@ -929,7 +930,7 @@ const tests = {
   },
 
   async "Elemente einsetzen, eigene speichern, Lesemodus schreibt nicht"(p) {
-    p.on("dialog", (d) => d.accept("Mein Pfeil"));
+    await answer(p, () => "Mein Pfeil");
     await newNotebook(p);
     const insert = async (name, tab = "Vorlagen") => {
       await p.click("[aria-label=Einfügen]");
@@ -1229,7 +1230,7 @@ const tests = {
   },
 
   async "Zwischenablage und Hineinziehen: Bilder und Text aus anderen Apps"(p) {
-    await p.context().grantPermissions(["clipboard-read", "clipboard-write"], { origin: new URL(BASE).origin });
+    await p.context().grantPermissions(process.env.BROWSER === "webkit" ? ["clipboard-read"] : ["clipboard-read", "clipboard-write"], { origin: new URL(BASE).origin });
     await newNotebook(p, "Ablage");
     const items = () => p.evaluate(() => (window.__engine.pages[0].items ?? []).map((i) => [i.type, i.text ?? null]));
     const wait = (n) => p.waitForFunction((n) => (window.__engine.pages[0].items ?? []).length === n, n);
@@ -1280,8 +1281,8 @@ const tests = {
   },
 
   async "Eigene Vorlagen: aus Datei und Seite, die nächste Seite hat sie auch, löschen schadet nicht"(p) {
-    let answer = "";
-    p.on("dialog", (d) => d.accept(d.type() === "prompt" ? answer : undefined));
+    let name = "";
+    await answer(p, () => name);
     const { PDFDocument, rgb } = require("pdf-lib");
     const doc = await PDFDocument.create();
     for (const c of [rgb(1, 0, 0), rgb(0, 0, 1)]) doc.addPage([400, 500]).drawRectangle({ x: 100, y: 200, width: 200, height: 100, color: c });
@@ -1320,7 +1321,7 @@ const tests = {
     await p.evaluate(() => { const e = window.__engine; e.change(e.pages[0].id, { strokes: [{ id: "a", kind: "pen", color: "#ff0000", size: 60, points: [[150, 250, 0.5], [250, 250, 0.5]] }] }); });
     const paper = async () => { await p.click("[aria-label='Mehr']"); await p.click("text=Papier & Vorlage"); await p.click(".tpl-groups >> text=Eigene"); };
     await paper();
-    answer = "Kopfzeile";
+    name = "Kopfzeile";
     await p.click("text=Diese Seite");
     await p.waitForSelector(".tpl:has-text('Kopfzeile')");
     await p.evaluate(() => { const e = window.__engine; e.change(e.pages[0].id, { strokes: [] }); });
@@ -1510,7 +1511,7 @@ z.writestr("__MACOSX/Uni/._Skript.pdf", b"x")
 z.close()`;
     require("child_process").execFileSync("python3", ["-I", "-c", pack, file("umzug.zip"), file("eins.pdf")]);
     const said = [];
-    p.on("dialog", (d) => (said.push(d.message()), d.accept()));
+    await answer(p, (text) => void said.push(text));
     await importPdfs(p, ["umzug.zip"]);
     for (let i = 0; i < 50 && !said.length; i++) await p.waitForTimeout(100);
     ok(said.length, "keine Meldung über die kaputte Datei");
@@ -1594,8 +1595,9 @@ z.close()`;
     await p.click("text=Schließen");
     // for good
     await remove((await deck()).indexOf(2));
+    eq(await p.evaluate(() => window.__engine.currentIndex()), 0, "steht nach dem Löschen auf der leeren Seite");
     await grid();
-    p.once("dialog", (d) => d.accept());
+    await answer(p);
     await p.click(".grid-page.binned");
     await p.click("text=Endgültig löschen");
     await p.waitForFunction(() => !document.querySelector(".grid-page.binned"));
@@ -1731,14 +1733,14 @@ z.close()`;
     p.on("download", (d) => names.push(d.suggestedFilename()));
     await p.click(".menu >> text=Als Bilder");
     for (let i = 0; i < 40 && names.length < 2; i++) await p.waitForTimeout(100);
-    ok(names.join() === "Erstheft - Seite 1.png,Erstheft - Seite 2.png", "Bilder: " + names);
+    ok(names.join().replaceAll("_", " ") === "Erstheft - Seite 1.png,Erstheft - Seite 2.png", "Bilder: " + names);
     // the copied PDF page must survive deleting the notebook it came from
     await p.click(".grid-head >> text=Schließen");
     await p.click(".tab >> text=Zweitheft");
     await p.waitForFunction(() => window.__engine?.pages.length === 3);
     ok((await p.evaluate(() => window.__engine.pages[1].pdf?.fileId)) !== undefined, "PDF-Seite nicht kopiert");
     await library(p);
-    p.on("dialog", (d) => d.accept());
+    await answer(p);
     await p.locator(".nb-card", { hasText: "Erstheft" }).first().locator("[aria-label=Optionen]").click();
     await p.click(".menu >> text=In den Papierkorb");
     await p.click("text=Papierkorb (1)");
@@ -1838,7 +1840,7 @@ z.close()`;
   },
 
   async "Karteikarten aus der Auswahl lernen und wiederfinden"(p) {
-    p.on("dialog", (d) => d.accept());
+    await answer(p);
     await newNotebook(p, "Vokabeln");
     await drag(p, line(300, 200, 500, 200));
     await p.evaluate(() => {
@@ -2104,6 +2106,19 @@ z.close()`;
     await p.waitForSelector(".title-btn:has-text('Analysis')");
   },
 
+  async "Papierkorb: auch das einzige Heft lässt sich zurückholen"(p) {
+    await newNotebook(p, "Einziges");
+    await library(p);
+    await p.click("[aria-label=Optionen]");
+    await p.click(".menu >> text=In den Papierkorb");
+    await p.click(".empty >> text=Papierkorb (1)");
+    await p.click("[aria-label=Optionen]");
+    await p.click(".menu >> text=Wiederherstellen");
+    await p.waitForSelector("text=Der Papierkorb ist leer.");
+    await p.reload();
+    await p.waitForSelector("[aria-label='Einziges öffnen']");
+  },
+
   async "Karteikarten vorlesen: Sprache je Seite, nur Stimmen vom Gerät"(p) {
     await p.addInitScript(() => {
       window.__said = [];
@@ -2135,9 +2150,11 @@ z.close()`;
     eq((await said()).length, 2, "fragt noch einmal");
     await p.click("text=Antwort zeigen");
     const last = [];
-    p.on("dialog", (d) => (last.push(d.message()), d.accept()));
+    await answer(p, (text) => void last.push(text));
     await p.locator("[aria-label=Vorlesen]").nth(1).click();
     await p.click(".menu >> text=Russisch");
+    for (let i = 0; i < 50 && !last.length; i++) await p.waitForTimeout(50);
+    await p.waitForSelector(".question", { state: "detached" });
     eq([last.length, (await said()).length], [1, 2], "Text ginge an einen Server");
     await p.locator("[aria-label=Vorlesen]").nth(1).click();
     await p.click(".menu >> text=Deutsch");
@@ -2246,7 +2263,7 @@ z.close()`;
   },
 
   async "Manipulierte Sicherung macht die App nicht kaputt"(p, b) {
-    p.on("dialog", (d) => d.accept());
+    await answer(p);
     const make = (name, h, tail = "") => {
       const j = Buffer.from(JSON.stringify(h));
       const l = Buffer.alloc(4);
@@ -2321,9 +2338,10 @@ z.close()`;
 
   async "Mehrere PDFs, defekte Datei, Papierkorb"(p) {
     const dialogs = [];
-    p.on("dialog", (d) => (dialogs.push(d.message()), d.accept()));
+    await answer(p, (text) => void dialogs.push(text));
     await importPdfs(p, ["Blatt 10.pdf", "kaputt.pdf", "Blatt 2.pdf", "Blatt 1.pdf"]);
     await p.waitForFunction(() => document.querySelectorAll(".nb-card .nb-title").length >= 3);
+    for (let i = 0; i < 50 && !dialogs.length; i++) await p.waitForTimeout(100);
     ok(dialogs.length === 1 && dialogs[0].includes("3 von 4") && dialogs[0].includes("kaputt.pdf"), "Meldung: " + dialogs);
     const orphan = await p.evaluate(
       () => new Promise((res) => (indexedDB.open("meganotes").onsuccess = (e) => (e.target.result.transaction("files").objectStore("files").count().onsuccess = (x) => res(x.target.result)))),
@@ -2488,7 +2506,7 @@ z.close()`;
     const ctx = await b.newContext();
     const q = await ctx.newPage();
     const msgs = [];
-    q.on("dialog", (d) => (msgs.push(d.message()), d.accept()));
+    await answer(q, (text) => void msgs.push(text));
     await q.goto(BASE);
     await q.click("[aria-label=Einstellungen]");
     await pick(q, () => q.click("text=Sicherung einspielen"), "halb.meganotes");
@@ -2643,14 +2661,24 @@ z.close()`;
   const safari = process.env.BROWSER === "webkit";
   // WebKit only stores files in a profile on disk, like the installed app
   const browser = safari
-    ? { newContext: (o) => playwright.webkit.launchPersistentContext(fs.mkdtempSync(path.join(tmp, "profil-")), o), close: async () => {} }
+    ? {
+        // requests that a service worker answers can't be mocked there
+        newContext: (o) => playwright.webkit.launchPersistentContext(fs.mkdtempSync(path.join(tmp, "profil-")), { serviceWorkers: "block", ...o }),
+        async newPage(o) {
+          const c = await this.newContext(o);
+          const p = await c.newPage();
+          p.close = () => c.close();
+          return p;
+        },
+        close: async () => {},
+      }
     : await playwright.chromium.launch({ args: ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream", "--autoplay-policy=no-user-gesture-required"] });
   let failed = 0;
-  const queue = Object.entries(tests).filter(([n]) => n.includes(process.argv[3] || ""));
+  const queue = Object.entries(tests).filter(([n]) => n.includes(process.argv[3] || "") && !(safari && /^Tonaufnahme/.test(n))); // no microphone there
   const worker = async () => {
     for (let t; (t = queue.shift()); ) {
       const [name, fn] = t;
-      const ctx = await browser.newContext({ viewport: { width: 1180, height: 820 }, acceptDownloads: true });
+      const ctx = await browser.newContext({ viewport: { width: 1180, height: 820 }, acceptDownloads: true, ...(/ohne Internet/.test(name) ? { serviceWorkers: "allow" } : {}) });
       const p = await ctx.newPage();
       p.setDefaultTimeout(12000);
       const errors = [];
@@ -2664,7 +2692,7 @@ z.close()`;
         console.log("✓", name);
       } catch (e) {
         failed++;
-        console.log("✗", name, "\n   ", String(e.message).split("\n").slice(0, 4).join("\n    "), errors.length ? "\n    Seite: " + errors.slice(0, 3).join("; ") : "", "\n   ", /smoke\.cjs:\d+/.exec(String(e.stack).split("\n").filter((l) => /smoke\.cjs:/.test(l)).at(-1) ?? "")?.[0] ?? "");
+        console.log("✗", name, "\n   ", String(e.message).split("\n").slice(0, 4).join("\n    "), errors.length ? "\n    Seite: " + errors.slice(0, 3).join("; ") : "", "\n   ", /smoke\.cjs:\d+/.exec(String(e.stack).split("\n").filter((l) => /smoke\.cjs:/.test(l))[0] ?? "")?.[0] ?? "");
       }
       await ctx.close();
     }

@@ -6,6 +6,7 @@ import { calendarName, isCalendar } from "../ink/calendar";
 import { renderPdfPage } from "../pdf/pdf";
 import { Icon } from "./icons";
 import { PAPER_SIZES, TEMPLATES, TEMPLATE_GROUPS } from "../ink/templates";
+import { errorOf, sure, tell } from "./ask";
 
 export interface Paper {
   template: Template;
@@ -103,13 +104,13 @@ function OwnRow({ own }: { own: Own }) {
       await make();
       await load();
     } catch (e) {
-      alert("Das hat nicht geklappt: " + (e instanceof Error ? e.message : e));
+      void tell("Das hat nicht geklappt", errorOf(e));
     } finally {
       setBusy(false);
     }
   };
   const remove = async (p: OwnPaper) => {
-    if (!confirm(`Vorlage „${p.name}“ löschen? Hefte behalten ihre Seiten.`)) return;
+    if (!(await sure(`Vorlage „${p.name}“ löschen?`, "Löschen", "Hefte behalten ihre Seiten."))) return;
     await deletePaper(p);
     const left = await listPapers();
     setAll(left);

@@ -4,6 +4,7 @@ import { type Binned, emptyBin, listBin, listNotebooks, TRASH_DAYS } from "../mo
 import { Thumb } from "../ui/Thumb";
 import { Icon } from "../ui/icons";
 import { Menu, type MenuItem } from "../ui/Menu";
+import { sure } from "../ui/ask";
 
 export interface PageGridActions {
   sharePdf: (idx: number[]) => void;
@@ -143,7 +144,7 @@ export function PageGrid({
                   rect: e.currentTarget.getBoundingClientRect(),
                   items: [
                     { label: "Wiederherstellen", icon: <Icon.undo />, onClick: () => void actions.unbin(b).then((at) => setTimeout(() => document.querySelectorAll(".grid-page")[at]?.scrollIntoView({ block: "center" }), 60)) },
-                    { label: "Endgültig löschen", icon: <Icon.trash />, danger: true, onClick: () => confirm("Diese Seite endgültig löschen?") && void emptyBin([b.id]).then(() => setBin((l) => l.filter((x) => x.id !== b.id))) },
+                    { label: "Endgültig löschen", icon: <Icon.trash />, danger: true, onClick: async () => (await sure("Diese Seite endgültig löschen?", "Löschen")) && emptyBin([b.id]).then(() => setBin((l) => l.filter((x) => x.id !== b.id))) },
                   ],
                 })
               }

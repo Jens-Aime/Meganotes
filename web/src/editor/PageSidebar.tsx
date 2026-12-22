@@ -4,6 +4,7 @@ import { Thumb } from "../ui/Thumb";
 import { Icon } from "../ui/icons";
 import { Menu, type MenuItem } from "../ui/Menu";
 import { pdfOutline } from "../pdf/pdf";
+import { askText } from "../ui/ask";
 
 export interface PageActions {
   add: (after: number) => void;
@@ -65,8 +66,8 @@ export function PageSidebar({
     {
       label: pages[i].bookmark === undefined ? "Lesezeichen setzen" : "Lesezeichen umbenennen",
       icon: <Icon.bookmark />,
-      onClick: () => {
-        const name = prompt("Name des Lesezeichens (darf leer bleiben)", pages[i].bookmark ?? "");
+      onClick: async () => {
+        const name = await askText("Lesezeichen", pages[i].bookmark ?? "", { text: "Der Name darf leer bleiben." });
         if (name !== null) actions.bookmark(i, name.trim());
       },
     },
@@ -77,8 +78,8 @@ export function PageSidebar({
       ? [
           {
             label: "Verschieben zu Seite …",
-            onClick: () => {
-              const to = parseInt(prompt(`An welche Stelle? (1 bis ${pages.length})`, String(i + 1)) ?? "", 10);
+            onClick: async () => {
+              const to = parseInt((await askText("An welche Stelle?", String(i + 1), { text: `1 bis ${pages.length}`, yes: "Verschieben", numeric: true })) ?? "", 10);
               if (to >= 1) actions.move(i, Math.min(pages.length, to) - 1);
             },
           },

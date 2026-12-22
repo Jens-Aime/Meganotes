@@ -10,6 +10,7 @@ import { SyncSettings } from "./SyncSettings";
 import { SetupSteps } from "./SetupSteps";
 import { inputLog } from "../editor/gestures";
 import { VERSION } from "../update";
+import { errorOf, sure, tell } from "./ask";
 
 const size = (n: number) =>
   n > 1e9 ? `${(n / 1e9).toFixed(1).replace(".", ",")} GB` : n > 1e6 ? `${Math.round(n / 1e6)} MB` : `${Math.max(1, Math.round(n / 1e3))} KB`;
@@ -42,11 +43,11 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
     setBusy("PDFs werden erstellt …");
     try {
       const { blob, count, failed } = await takeout((i, n) => setBusy(`Heft ${i + 1} von ${n} …`));
-      if (failed.length) alert(`Nicht dabei, weil etwas fehlt:\n${failed.join("\n")}`);
+      if (failed.length) await tell("Diese Hefte fehlen", failed.join("\n"));
       if (count) setPdfs(blob);
-      else if (!failed.length) alert("Es gibt noch keine Hefte.");
+      else if (!failed.length) await tell("Es gibt noch keine Hefte.");
     } catch (e) {
-      alert("Das hat nicht geklappt: " + (e instanceof Error ? e.message : e));
+      void tell("Das hat nicht geklappt", errorOf(e));
     } finally {
       setBusy(null);
     }
@@ -76,7 +77,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
           (account.signedIn && account.available ? (
             <div className="row ai-status">
               <span>Freigeschaltet. Claude ist fest eingebaut.</span>
-              <button className="btn" onClick={async () => (await signOut()) || alert("Abmelden klappt nur mit Internet.")}>
+              <button className="btn" onClick={async () => (await signOut()) || tell("Abmelden klappt nur mit Internet.")}>
                 Abmelden
               </button>
             </div>
@@ -314,7 +315,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
                 try {
                   setBackup(await createBackup());
                 } catch (e) {
-                  alert("Sicherung fehlgeschlagen: " + (e instanceof Error ? e.message : e));
+                  void tell("Sicherung fehlgeschlagen", errorOf(e));
                 } finally {
                   setBusy(null);
                 }
@@ -355,15 +356,15 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
             const f = e.target.files?.[0];
             e.target.value = "";
             if (!f) return;
-            if (!confirm("Sicherung einspielen? Hefte aus der Sicherung ersetzen ihren jetzigen Stand auf diesem Gerät. Alle anderen Hefte bleiben.")) return;
+            if (!(await sure("Sicherung einspielen?", "Einspielen", "Hefte aus der Sicherung ersetzen ihren jetzigen Stand auf diesem Gerät. Alle anderen Hefte bleiben."))) return;
             setBusy("Sicherung wird eingespielt …");
             try {
               const r = await restoreBackup(f);
-              alert(`${r.notebooks} Notizbücher wiederhergestellt.`);
+              await tell("Fertig", `${r.notebooks} ${r.notebooks === 1 ? "Notizbuch" : "Notizbücher"} wiederhergestellt.`);
               location.hash = "";
               location.reload();
             } catch (err) {
-              alert("Einspielen fehlgeschlagen: " + (err instanceof Error ? err.message : err));
+              void tell("Einspielen fehlgeschlagen", errorOf(err));
             } finally {
               setBusy(null);
             }
@@ -381,7 +382,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
               onClick={() =>
                 void navigator.clipboard.writeText(`Meganotes ${VERSION}\n${inputLog.join("\n")}`).then(
                   () => setCopied(true),
-                  () => alert("Kopieren hat nicht geklappt."),
+                  () => void tell("Kopieren hat nicht geklappt."),
                 )
               }
             >

@@ -3,6 +3,7 @@ import type { Card } from "../model/types";
 import { canSpeak, hush, LANGUAGES, languageOf, setLanguage, speak, type Which } from "../model/voice";
 import { Icon } from "./icons";
 import { Menu } from "./Menu";
+import { tell } from "./ask";
 
 /** A picture with the parts that stay covered until the answer is shown. */
 export function Picture({ blob, cover, open }: { blob: Blob; cover?: Card["cover"]; open?: boolean }) {
@@ -31,7 +32,7 @@ function Speaker({ deck, side, text }: { deck: string; side: Which; text: string
   const say = (code: string) => {
     if (speak(text, code)) return;
     setLanguage(deck, side, null);
-    alert("Für diese Sprache ist auf dem Gerät keine Stimme installiert.");
+    void tell("Keine Stimme gefunden", "Für diese Sprache ist auf dem Gerät keine Stimme installiert.");
   };
   return (
     // inside a card that turns when it is tapped

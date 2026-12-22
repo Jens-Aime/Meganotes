@@ -157,6 +157,8 @@ export class NoteEngine {
   frameListeners = new Set<() => void>();
   /** a change isn't complete yet: what others did has to wait */
   holding = false;
+  /** a step the zoom window is still working on */
+  unfinished: Op | null = null;
   /** the zoom window writes on the same page */
   helper: NoteEngine | null = null;
   /** called with every new version of a page */
@@ -453,7 +455,8 @@ export class NoteEngine {
       strokes: mergeList(old.strokes, s.strokes, page.strokes, true),
       items: mergeList(old.items ?? [], s.items ?? [], page.items ?? [], true),
     });
-    for (const op of [...this.undoStack, ...this.redoStack]) {
+    if (this.erasing?.page.id === page.id) this.erasing.before = rebase(this.erasing.before);
+    for (const op of [...this.undoStack, ...this.redoStack, ...(this.unfinished ? [this.unfinished] : [])]) {
       if (op.pageId !== page.id) continue;
       op.before = rebase(op.before);
       op.after = rebase(op.after);

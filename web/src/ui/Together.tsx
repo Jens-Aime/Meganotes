@@ -12,6 +12,7 @@ import { Icon } from "./icons";
 import { Dialog, Popover } from "./Menu";
 import { Qr } from "./Qr";
 import { HeftHead } from "./SendDialog";
+import { sure } from "./ask";
 
 export const isWriting = (h: Here) => Date.now() - h.ink < WRITING;
 
@@ -189,10 +190,10 @@ export function TogetherDialog({ notebookId, onClose, onFriends }: { notebookId:
     setSending(f.address);
     void run(async () => (await inviteFriend(f, room!.code, nb?.title ?? ""), setSent((s) => [...s, f.address])));
   };
-  const leave = () => {
+  const leave = async () => {
     const alone = room!.members.filter((m) => m.id !== room!.me).length === 0;
-    const q = room!.owner ? "Für alle beenden? Jeder behält das Heft, wie es jetzt ist." : "Nicht mehr mitmachen? Du behältst das Heft, wie es jetzt ist.";
-    if (alone || confirm(q)) void run(async () => (await leaveRoom(notebookId, room!.owner), onClose()));
+    const [title, yes, text] = room!.owner ? (["Für alle beenden?", "Beenden", "Jeder behält das Heft, wie es jetzt ist."] as const) : (["Nicht mehr mitmachen?", "Verlassen", "Du behältst das Heft, wie es jetzt ist."] as const);
+    if (alone || (await sure(title, yes, text))) void run(async () => (await leaveRoom(notebookId, room!.owner), onClose()));
   };
   const link = room ? roomLink(room.code) : "";
   const members: Person[] = room ? [...room.members].sort((a, b) => Number(b.id === room.me) - Number(a.id === room.me)) : [];

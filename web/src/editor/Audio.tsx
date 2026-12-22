@@ -5,6 +5,7 @@ import { shareFiles } from "../pdf/export";
 import { Dialog, Menu } from "../ui/Menu";
 import { Icon } from "../ui/icons";
 import type { NoteEngine } from "./engine";
+import { askText, sure, tell } from "../ui/ask";
 
 /** Always visible while the microphone is on, wherever you are in the app. */
 export function RecordingPill() {
@@ -36,7 +37,7 @@ export function RecordingPill() {
     <div className="rec-pill" role="status">
       <i className="rec-dot" />
       <span>{clock(Date.now() - rec.startedAt)}</span>
-      <button onClick={() => void stopRecording().then((err) => err && alert(err))}>Stoppen</button>
+      <button onClick={() => void stopRecording().then((err) => err && tell(err))}>Stoppen</button>
     </div>
   );
 }
@@ -102,7 +103,7 @@ export function RecordingsDialog({
             {
               label: "Umbenennen",
               onClick: async () => {
-                const n = prompt("Name der Aufnahme", menu.r.name)?.trim();
+                const n = (await askText("Name der Aufnahme", menu.r.name))?.trim();
                 if (n) await renameRecording(menu.r, n);
                 await reload();
               },
@@ -117,7 +118,7 @@ export function RecordingsDialog({
               icon: <Icon.trash />,
               danger: true,
               onClick: async () => {
-                if (confirm(`„${menu.r.name}“ löschen? Deine Notizen bleiben.`)) await deleteRecording(menu.r.id);
+                if (await sure(`„${menu.r.name}“ löschen?`, "Löschen", "Deine Notizen bleiben.")) await deleteRecording(menu.r.id);
                 await reload();
               },
             },

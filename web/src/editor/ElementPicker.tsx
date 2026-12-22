@@ -7,6 +7,7 @@ import { Icon } from "../ui/icons";
 import { deleteElement, listElements, PRESETS, presetClip, presetStrokes } from "./elements";
 import { ownImages, type Clip } from "./clipboard";
 import { drawSticker, stickerClip, stickerSize, STICKERS, type Sticker } from "./stickers";
+import { sure } from "../ui/ask";
 
 function Preview({ strokes, items = [], bbox, note }: { strokes: Stroke[]; items?: PageItem[]; bbox: BBox; note?: string }) {
   const ref = useRef<HTMLCanvasElement>(null);
@@ -111,7 +112,7 @@ export function ElementPicker({ color, onPick }: { color: string; onPick: (c: Cl
                 className="el-item"
                 onClick={async () => {
                   if (!editing) return onPick(await ownImages(e));
-                  if (!confirm(`„${e.name}“ löschen?`)) return;
+                  if (!(await sure(`„${e.name}“ löschen?`, "Löschen"))) return;
                   await deleteElement(e);
                   setOwn(await listElements());
                 }}

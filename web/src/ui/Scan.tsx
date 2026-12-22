@@ -5,6 +5,7 @@ import { clean, convex, findSheet, sheetSize, straighten, turnQuad, WHOLE, type 
 import { imagesPdf } from "../pdf/images";
 import { Icon } from "./icons";
 import { Dialog } from "./Menu";
+import { errorOf, tell } from "./ask";
 
 interface Shot {
   id: string;
@@ -60,7 +61,7 @@ export function ScanDialog({ files, onDone, onClose }: { files: File[]; onDone: 
         setShots((s) => [...s, { id: uid(), photo, quad: quad ?? WHOLE, look: "page" }]);
         setAt(1e9); // the newest
       } catch {
-        alert(`„${f.name}“ lässt sich nicht als Bild öffnen.`);
+        await tell("Das ist kein Bild", `„${f.name}“ lässt sich nicht öffnen.`);
       }
       await breathe();
     }
@@ -90,7 +91,7 @@ export function ScanDialog({ files, onDone, onClose }: { files: File[]; onDone: 
       if (done !== false) return onClose();
       setBusy(false);
     } catch (e) {
-      alert("Das hat nicht geklappt: " + (e instanceof Error ? e.message : e));
+      void tell("Das hat nicht geklappt", errorOf(e));
       setBusy(false);
     }
   };
@@ -165,7 +166,7 @@ export function CropDialog({ file, onDone, onClose }: { file: Blob; onDone: (r: 
     let alive = true;
     prepareCanvas(file, MAX_PHOTO).then(
       (c) => alive && setPhoto(c),
-      () => alive && (alert("Das Bild lässt sich nicht öffnen."), onClose()),
+      () => alive && (void tell("Das Bild lässt sich nicht öffnen."), onClose()),
     );
     return () => void (alive = false);
     // eslint-disable-next-line react-hooks/exhaustive-deps

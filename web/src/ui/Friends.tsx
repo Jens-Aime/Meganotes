@@ -5,6 +5,7 @@ import { SignIn } from "../tutor/SignIn";
 import { useAccount } from "../tutor/account";
 import { Icon } from "./icons";
 import { Qr } from "./Qr";
+import { sure } from "./ask";
 
 const HUES = [225, 160, 20, 340, 265, 45, 195, 100];
 
@@ -106,7 +107,7 @@ export function MyCode() {
             <li key={f.address}>
               <Avatar {...f} />
               <span>{f.name}</span>
-              <button className="icon-btn small" aria-label={`${f.name} entfernen`} onClick={() => confirm(`${f.name} entfernen? Ihr könnt euch dann keine Hefte mehr direkt schicken.`) && removeFriend(f.address)}>
+              <button className="icon-btn small" aria-label={`${f.name} entfernen`} onClick={async () => (await sure(`${f.name} entfernen?`, "Entfernen", "Ihr könnt euch dann keine Hefte mehr direkt schicken.")) && removeFriend(f.address)}>
                 <Icon.trash />
               </button>
             </li>

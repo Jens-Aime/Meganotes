@@ -4,6 +4,7 @@ import { readCode, showCode } from "../sync/codec";
 import { getAccount, refreshAccount, useAccount } from "../tutor/account";
 import { SetupSteps } from "./SetupSteps";
 import { SignIn } from "../tutor/SignIn";
+import { sure } from "./ask";
 
 const ago = (t: number) => {
   const min = Math.floor((Date.now() - t) / 60000);
@@ -68,8 +69,8 @@ export function SyncSettings() {
         <button
           className={"btn" + (exists ? "" : " primary")}
           disabled={busy}
-          onClick={() => {
-            if (exists && !confirm("Es gibt schon einen Abgleich. Wenn du neu anfängst, bekommt dieses Gerät die Hefte der anderen nicht. Trotzdem neu anfangen?")) return;
+          onClick={async () => {
+            if (exists && !(await sure("Trotzdem neu anfangen?", "Neu anfangen", "Es gibt schon einen Abgleich. Wenn du neu anfängst, bekommt dieses Gerät die Hefte der anderen nicht."))) return;
             void run(async () => {
               await createSync();
               setShown(true);
@@ -178,13 +179,13 @@ export function SyncSettings() {
           <summary>Abgleich beenden</summary>
           <p className="hint">Deine Hefte bleiben in jedem Fall auf diesem Gerät.</p>
           <div className="row">
-            <button className="btn" disabled={busy} onClick={() => confirm("Dieses Gerät nicht mehr abgleichen?") && void run(() => leaveSync(false))}>
+            <button className="btn" disabled={busy} onClick={async () => (await sure("Dieses Gerät nicht mehr abgleichen?", "Beenden")) && void run(() => leaveSync(false))}>
               Nur auf diesem Gerät
             </button>
             <button
               className="btn danger"
               disabled={busy}
-              onClick={() => confirm("Alle Hefte vom Server löschen? Der Abgleich endet dann auf allen Geräten.") && void run(() => leaveSync(true))}
+              onClick={async () => (await sure("Alle Hefte vom Server löschen?", "Löschen", "Der Abgleich endet dann auf allen Geräten.")) && void run(() => leaveSync(true))}
             >
               Überall, Serverdaten löschen
             </button>
