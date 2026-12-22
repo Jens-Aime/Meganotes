@@ -2003,11 +2003,14 @@ z.close()`;
     const q = c ? await c.newPage() : p;
     let refuse = 1;
     let asked = 0;
-    await q.route("**/assets/index-*.js", (r) => (asked++, refuse-- > 0 ? r.abort("connectionreset") : r.continue()));
+    // the app also fetches its files for use without a connection: only starting it counts
+    const starts = (r) => r.request().resourceType() === "script";
+    await q.route("**/assets/index-*.js", (r) => (!starts(r) ? r.continue() : (asked++, refuse-- > 0 ? r.abort("connectionreset") : r.continue())));
     await q.goto(BASE);
     await q.waitForSelector(".library");
     ok(asked === 2, `${asked} Versuche`);
     // if it fails again right away: no endless loop but a button
+    await q.evaluate(() => sessionStorage.setItem("meganotes.boot", String(Date.now())));
     refuse = 1;
     await q.reload();
     await q.waitForSelector(".boot-failed");
@@ -2017,7 +2020,7 @@ z.close()`;
     // a very slow connection: the button is only an offer, the app still arrives
     let go;
     await q.unroute("**/assets/index-*.js");
-    await q.route("**/assets/index-*.js", async (r) => (await new Promise((ok) => (go = ok)), r.continue()));
+    await q.route("**/assets/index-*.js", async (r) => (starts(r) && (await new Promise((ok) => (go = ok))), r.continue()));
     await q.reload({ waitUntil: "commit" });
     await q.waitForSelector(".boot-failed:has-text('länger')", { timeout: 20_000 });
     go();
