@@ -1,47 +1,20 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import type { Card } from "../model/types";
-import { addCards, deleteCard, intervalText, listCards, review, saveCard, type Grade } from "../model/cards";
+import { addCards, deleteCard, listCards, saveCard } from "../model/cards";
 import { onRemoteChanges } from "../model/db";
-import { Dialog } from "./Menu";
+import { listText, parseList } from "../model/quiz";
+import { Picture } from "./CardSide";
+import { Dialog, Menu } from "./Menu";
+import { enough, Round, type Way } from "./Round";
 import { Icon } from "./icons";
-
-const GRADES: { g: Grade; label: string }[] = [
-  { g: "again", label: "Nochmal" },
-  { g: "hard", label: "Schwer" },
-  { g: "good", label: "Gut" },
-  { g: "easy", label: "Leicht" },
-];
-
-function Picture({ blob, cover, open }: { blob: Blob; cover?: Card["cover"]; open?: boolean }) {
-  const [url, setUrl] = useState<string | null>(null);
-  useEffect(() => {
-    const u = URL.createObjectURL(blob);
-    setUrl(u);
-    return () => URL.revokeObjectURL(u);
-  }, [blob]);
-  if (!url) return null;
-  return (
-    <span className={"picture" + (open ? " open" : "")}>
-      <img src={url} alt="Ausschnitt aus dem Heft" />
-      {cover?.map(([x, y, w, h], i) => <i key={i} style={{ left: `${x * 100}%`, top: `${y * 100}%`, width: `${w * 100}%`, height: `${h * 100}%` }} />)}
-    </span>
-  );
-}
-
-function Side({ card, side, open }: { card: Pick<Card, "front" | "back" | "image" | "imageSide" | "cover">; side: "front" | "back"; open?: boolean }) {
-  return (
-    <>
-      {card.image && (card.imageSide ?? "front") === side && <Picture blob={card.image} cover={card.cover} open={open} />}
-      {card[side] && <p>{card[side]}</p>}
-    </>
-  );
-}
 
 /** Learn and manage flashcards of one notebook (or of all). */
 export function CardsDialog({ notebookId, notebookIds, title, onClose }: { notebookId?: string; notebookIds?: string[]; title: string; onClose: () => void }) {
   const [cards, setCards] = useState<Card[] | null>(null);
-  const [queue, setQueue] = useState<string[] | null>(null);
-  const [open, setOpen] = useState(false);
+  const [round, setRound] = useState<{ way: Way; cards: Card[] } | null>(null);
+  const [turned, setTurned] = useState(false);
+  const [list, setList] = useState<string | null>(null);
+  const [menu, setMenu] = useState<DOMRect | null>(null);
   const [edit, setEdit] = useState<Card | "new" | null>(null);
   const reload = () => listCards(notebookId).then((c) => setCards(notebookIds ? c.filter((x) => notebookIds.includes(x.notebookId)) : c));
   useEffect(() => {
@@ -51,16 +24,6 @@ export function CardsDialog({ notebookId, notebookIds, title, onClose }: { noteb
   }, [notebookId]);
 
   const due = useMemo(() => (cards ?? []).filter((c) => c.due <= Date.now()), [cards]);
-  const card = queue?.length ? cards?.find((c) => c.id === queue[0]) : undefined;
-
-  const grade = async (g: Grade) => {
-    const next = review(card!, g);
-    await saveCard(next);
-    setCards((cs) => cs!.map((c) => (c.id === next.id ? next : c)));
-    setOpen(false);
-    setQueue((q) => (g === "again" ? [...q!.slice(1), q![0]] : q!.slice(1)));
-  };
-
   if (edit) {
     return (
       <CardEditor
@@ -76,45 +39,49 @@ export function CardsDialog({ notebookId, notebookIds, title, onClose }: { noteb
     );
   }
 
-  if (queue) {
+  if (round && cards) {
+    return <Round {...round} all={cards} turned={turned} onClose={() => (setRound(null), void reload())} />;
+  }
+
+  if (list !== null) {
+    const found = parseList(list);
     return (
-      <Dialog title={queue.length ? `Noch ${queue.length}` : "Geschafft"} onClose={() => setQueue(null)}>
-        {card ? (
-          <div className="learn">
-            <div className="card-face">
-              <Side card={card} side="front" open={open} />
-              {open && !!(card.back || card.imageSide === "back") && (
-                <div className="card-back">
-                  <Side card={card} side="back" />
-                </div>
-              )}
-            </div>
-            {open ? (
-              <div className="grades">
-                {GRADES.map(({ g, label }) => (
-                  <button key={g} className={`grade ${g}`} onClick={() => void grade(g)}>
-                    <b>{label}</b>
-                    <span>{intervalText(card, g)}</span>
-                  </button>
-                ))}
-              </div>
-            ) : (
-              <button className="btn primary wide" onClick={() => setOpen(true)}>
-                Antwort zeigen
-              </button>
-            )}
-          </div>
-        ) : (
-          <div className="learn">
-            <p className="hint">Für heute alles gelernt.</p>
-            <button className="btn primary wide" onClick={() => setQueue(null)}>
-              Fertig
-            </button>
-          </div>
+      <Dialog
+        title="Liste einfügen"
+        onClose={() => setList(null)}
+        footer={
+          <button className="link strong" disabled={!found.length} onClick={() => void addCards(notebookId!, found).then(reload).then(() => setList(null))}>
+            {found.length ? `${found.length} sichern` : "Sichern"}
+          </button>
+        }
+      >
+        <textarea className="read-text" rows={10} autoFocus aria-label="Liste" placeholder={"dog; Hund\ncat; Katze"} value={list} onChange={(e) => setList(e.target.value)} />
+        {found.length > 0 && (
+          <ul className="card-list">
+            {found.slice(0, 3).map((c, i) => (
+              <li key={i}>
+                <span className="list-pair">
+                  <b>{c.front}</b>
+                  <span>{c.back}</span>
+                </span>
+              </li>
+            ))}
+          </ul>
         )}
       </Dialog>
     );
   }
+
+  // what is due; if nothing is, everything
+  const pick = [...(due.length ? due : (cards ?? []))].sort((a, b) => a.due - b.due);
+  const ways: { way: Way; label: string; icon: () => ReactNode }[] = [
+    { way: "choose", label: "Auswählen", icon: Icon.check },
+    { way: "type", label: "Schreiben", icon: Icon.pen },
+    { way: "pairs", label: "Zuordnen", icon: Icon.link },
+  ];
+  /** too few due ones for a game: take all */
+  const cardsFor = (way: Way) => (enough(way, pick) ? pick : (cards ?? []));
+  const both = cards?.some((c) => c.front && c.back && !c.image && !c.cover);
 
   return (
     <Dialog title={title} onClose={onClose} cancel={false} footer={<button className="link" onClick={onClose}>Fertig</button>}>
@@ -124,11 +91,7 @@ export function CardsDialog({ notebookId, notebookIds, title, onClose }: { noteb
             <button
               className="btn primary"
               disabled={!cards.length}
-              onClick={() => {
-                const pick = due.length ? due : cards;
-                setOpen(false);
-                setQueue([...pick].sort((a, b) => a.due - b.due).map((c) => c.id));
-              }}
+              onClick={() => setRound({ way: "flip", cards: pick })}
             >
               <Icon.cards /> {due.length ? `${due.length} lernen` : "Trotzdem wiederholen"}
             </button>
@@ -137,7 +100,30 @@ export function CardsDialog({ notebookId, notebookIds, title, onClose }: { noteb
                 <Icon.plus /> Neue Karte
               </button>
             )}
+            <button className="icon-btn" aria-label="Mehr zu den Karten" onClick={(e) => setMenu(e.currentTarget.getBoundingClientRect())}>
+              <Icon.more />
+            </button>
           </div>
+          {ways.some((w) => enough(w.way, cards)) && (
+            <div className="card-ways">
+              {ways.map(({ way, label, icon: I }) => (
+                <button key={way} className="btn" disabled={!enough(way, cards)} onClick={() => setRound({ way, cards: cardsFor(way) })}>
+                  <I /> {label}
+                </button>
+              ))}
+            </div>
+          )}
+          {menu && (
+            <Menu
+              anchor={menu}
+              onClose={() => setMenu(null)}
+              items={[
+                ...(both ? [{ label: "Rückseite zuerst", checked: turned, onClick: () => setTurned(!turned) }] : []),
+                ...(notebookId ? [{ label: "Liste einfügen", icon: <Icon.paste />, onClick: () => setList("") }] : []),
+                ...(both ? [{ label: "Als Liste kopieren", icon: <Icon.copy />, onClick: () => void navigator.clipboard?.writeText(listText(cards)) }] : []),
+              ]}
+            />
+          )}
           {cards.length === 0 ? (
             <p className="hint">
               Noch keine Karten.

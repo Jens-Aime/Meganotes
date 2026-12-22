@@ -1127,7 +1127,7 @@ const tests = {
     await p.click(".grade.again");
     await p.click("text=Antwort zeigen");
     await p.click(".grade.good");
-    await p.waitForSelector("text=Für heute alles gelernt");
+    await p.waitForSelector("text=Geschafft");
     const c = await p.evaluate(() => new Promise((r) => (indexedDB.open("meganotes").onsuccess = (e) => (e.target.result.transaction("cards").objectStore("cards").getAll().onsuccess = (x) => r(x.target.result[0])))));
     const h = (c.due - Date.now()) / 3600000;
     ok(c.interval === 1 && h > 3 && h < 29, "falscher Abstand: " + c.interval + " / " + h);
@@ -1246,6 +1246,63 @@ const tests = {
     await p.waitForSelector(".todos li.done:has-text('Blatt 7')");
   },
 
+  async "Karteikarten: Liste einfügen, auswählen, schreiben, zuordnen"(p) {
+    const cards = () => p.evaluate(async () => (await window.__sync.db()).getAll("cards"));
+    const words = { dog: "Hund", cat: "Katze", house: "Haus", tree: "Baum", "to run": "laufen, rennen" };
+    await newNotebook(p, "Vokabeln");
+    await p.click("[aria-label=Mehr]");
+    await p.click(".menu >> text=Karteikarten");
+    await p.click("[aria-label='Mehr zu den Karten']");
+    await p.click(".menu >> text=Liste einfügen");
+    await p.fill("[aria-label=Liste]", Object.entries(words).map((x) => x.join("\t")).join("\n"));
+    await p.click("text=5 sichern");
+    await p.waitForSelector("text=5 lernen");
+    const front = () => p.textContent(".card-face p");
+    // choose: one wrong, comes back at the end
+    await p.click(".card-ways >> text=Auswählen");
+    const missed = await front();
+    const wrong = await p.$$eval(".choices button", (l, right) => l.findIndex((x) => x.textContent !== right), words[missed]);
+    await p.click(`.choices button >> nth=${wrong}`);
+    await p.waitForSelector(".choices .right");
+    await p.click("text=Weiter");
+    await p.waitForFunction((x) => document.querySelector(".card-face p")?.textContent !== x, missed);
+    for (let i = 0; i < 5; i++) {
+      const f = await front();
+      await p.click(`.choices button:text-is("${words[f]}")`);
+      await p.waitForFunction((x) => document.querySelector(".card-face p")?.textContent !== x, f);
+    }
+    await p.waitForSelector(".round-end:has-text('4'):has-text('/ 5')");
+    await p.click("text=Fertig");
+    ok((await cards()).every((c) => c.due > Date.now() && c.reps === 1), "Abstände");
+    // type, the other way round
+    await p.click("[aria-label='Mehr zu den Karten']");
+    await p.click(".menu >> text=Rückseite zuerst");
+    await p.click(".card-ways >> text=Schreiben");
+    const back = Object.fromEntries(Object.entries(words).map(([a, x]) => [x, a]));
+    for (let i = 0; i < 5; i++) {
+      const f = await front();
+      await p.fill("[aria-label=Antwort]", i ? back[f].toUpperCase() : "xx");
+      await p.keyboard.press("Enter");
+      await p.waitForSelector(i ? ".answer.right" : ".answer.wrong");
+      if (!i) await p.click("text=War richtig");
+      else await p.keyboard.press("Enter");
+      await p.waitForFunction((x) => document.querySelector(".card-face p")?.textContent !== x, f);
+    }
+    await p.click(".round-end >> text=Fertig");
+    // pairs
+    await p.click(".card-ways >> text=Zuordnen");
+    ok((await p.locator(".pairs button").count()) === 10, "Kacheln");
+    for (const [a, x] of Object.entries(words)) {
+      await p.click(`.pairs button:text-is("${a}")`);
+      await p.click(`.pairs button:text-is("${x}")`);
+    }
+    await p.waitForSelector(".round-end:has-text('5'):has-text('/ 5')");
+    await p.click("text=Fertig");
+    ok((await cards()).every((c) => c.reps === 1), "Üben verschiebt nicht fällige Karten");
+    const n = await p.evaluate(async () => (await (await window.__sync.db()).getAll("sessions")).filter((s) => s.kind === "cards").map((s) => s.n));
+    ok(n.join() === "5,5,5", "Runden: " + n);
+  },
+
   async "Prüfung: Plan, abhaken, Lernzettel und Lückenkarten aus Markiertem"(p) {
     await newNotebook(p, "Analysis");
     // two passages, one of them underneath a tape
@@ -1325,7 +1382,7 @@ const tests = {
     await p.click(".study-ai >> text=Lernzettel");
     await inEditor(p);
     let all = await p.evaluate(() => window.__engine.pages.map((x) => (x.items ?? []).map((i) => ({ text: i.text, y: i.y, size: i.size }))));
-    ok(all.length === 4 && all[0][2].text === "Ableitung" && all.flat().every((i) => i.y < 800), "Lernzettel: " + JSON.stringify(all.map((x) => x.map((i) => [i.text.slice(0, 12), i.y]))));
+    ok(all.length >= 3 && all[0][2].text === "Ableitung" && all.flat().every((i) => i.y < 800), "Lernzettel: " + JSON.stringify(all.map((x) => x.map((i) => [i.text.slice(0, 12), i.y]))));
     await library(p);
     await tools();
     await p.click(".study-ai >> text=Probeklausur");

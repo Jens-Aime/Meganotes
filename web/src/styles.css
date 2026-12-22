@@ -3880,3 +3880,121 @@ body:has(.teacher-bar, .player, .grid-bar) .rec-pill {
     grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
   }
 }
+
+/* rounds of flashcards */
+.card-ways {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+  margin-top: 10px;
+}
+.card-ways .btn {
+  justify-content: center;
+  padding-inline: 6px;
+}
+.list-pair {
+  flex: 1;
+  display: grid;
+  padding: 8px 0;
+}
+.list-pair span {
+  color: var(--text-2);
+}
+.round-end {
+  align-items: center;
+  color: var(--accent);
+}
+.choices {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+.choices button {
+  min-height: 64px;
+  padding: 10px 12px;
+  border: 2px solid transparent;
+  border-radius: 14px;
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 16px;
+  overflow-wrap: anywhere;
+}
+.choices button:is(.right, .wrong):disabled {
+  opacity: 1;
+}
+.choices .right,
+.answer.right,
+.answer.close {
+  border-color: var(--good);
+  color: var(--good);
+}
+.choices .wrong,
+.answer.wrong {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+.answer {
+  width: 100%;
+  font-size: 19px;
+  text-align: center;
+}
+.solution {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin: 0;
+  font-size: 19px;
+  font-weight: 600;
+  color: var(--good);
+}
+.learn .row .btn.wide {
+  flex: 1;
+}
+.pairs {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 10px;
+}
+.pairs button {
+  min-height: 84px;
+  padding: 8px;
+  border: 2px solid var(--border);
+  border-radius: 14px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 15px;
+  overflow-wrap: anywhere;
+  transition: opacity 0.3s, transform 0.3s;
+}
+.pairs .back {
+  background: var(--surface-2);
+}
+.pairs .picked {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.pairs .bad {
+  border-color: var(--danger);
+  animation: pair-no 0.25s linear 2;
+}
+.pairs .gone {
+  opacity: 0;
+  transform: scale(0.8);
+}
+@keyframes pair-no {
+  25% {
+    transform: translateX(-5px);
+  }
+  75% {
+    transform: translateX(5px);
+  }
+}
+@media (max-width: 480px) {
+  .pairs {
+    grid-template-columns: 1fr 1fr;
+  }
+  .pairs button {
+    min-height: 66px;
+  }
+}
