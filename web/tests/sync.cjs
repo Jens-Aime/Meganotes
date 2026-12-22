@@ -47,11 +47,12 @@ async function device(b, s, sync, guest = false) {
   const p = await ctx.newPage();
   // WebKit reports every request that a reload or going offline breaks off
   const broken = /^(Fetch API|EventSource) cannot load \S+\/api\/\S+ due to access control checks|^Cache API operation failed: Context is stopped/;
-  p.on("pageerror", (e) => broken.test(e.message) || broken.test(e.stack) || errors.push((e.stack || `${e.name}: ${e.message}`).split("\n").slice(0, 6).join(" | ")));
+  p.on("pageerror", (e) => broken.test(`${e.name}: ${e.message}`) || broken.test(e.message) || broken.test(e.stack) || errors.push((e.stack || `${e.name}: ${e.message}`).split("\n").slice(0, 6).join(" | ")));
   await answer(p);
   if (sync) await p.addInitScript((code) => localStorage.getItem("meganotes.sync.v1") ?? localStorage.setItem("meganotes.sync.v1", JSON.stringify({ code })), sync);
   await visit(p, s.url);
-  await p.waitForSelector(".library");
+  // with content, so the storage is open: if WebKit doesn't open it, the app starts itself once more
+  await p.waitForSelector(".library .empty-art, .library .nb-title, .library .folder-btn");
   return p;
 }
 /**
@@ -1108,10 +1109,10 @@ const tests = {
     await lose(a, 0, "PUT");
     await write(a, 300, 400);
     await saved(a);
-    await lose(a, 0);
     await a.evaluate(async () => {
       const r = window.__rooms.get([...window.__rooms.views().keys()][0]);
       while (r.running) await new Promise((ok) => setTimeout(ok, 20));
+      sessionStorage.setItem("cut", ""); // connected again, but nothing has been sent yet
       const q = window.__engine.pages[0];
       const put = r.put.bind(r),
         live = r.live.bind(r);
