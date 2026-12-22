@@ -1001,6 +1001,69 @@ const tests = {
     ok(!top.length, "Bibliothek: " + top.join(", "));
   },
 
+  async "Noten: eintragen, Schnitt, was die nächste ausmacht"(p) {
+    await p.evaluate(async () => (await window.__sync.db()).put("folders", { id: "f1", name: "Mathe", color: "#d8453a", createdAt: 1 }));
+    await p.reload();
+    await p.click("text=Lernen");
+    const add = async (label, more) => {
+      ok(await p.locator(".dialog >> text=Sichern").isDisabled(), "ohne Note gesichert");
+      await p.click(`.grade-steps button:text-is("${label}")`);
+      await more?.();
+      await p.click(".dialog >> text=Sichern");
+      await p.waitForSelector(".grade-steps", { state: "detached" });
+    };
+    await p.click("text=Note eintragen");
+    await p.click(".lesson-folders >> text=Mathe");
+    await add("2−", async () => {
+      await p.click(".grade-weights >> text=× 2");
+      await p.fill("[aria-label=Wofür]", "Schulaufgabe");
+    });
+    await p.click(".grade-list li button");
+    ok((await p.textContent(".grade-big strong")) === "2,30", "eine Note");
+    await p.click(".grade-big >> text=Note");
+    await add("5");
+    ok((await p.textContent(".grade-big strong")) === "3,20", "Schnitt: " + (await p.textContent(".grade-big strong")));
+    eq(await p.locator(".grade-next li span").allTextContents(), ["2,65", "2,90", "3,15", "3,40", "3,65", "3,90"], "Aussicht");
+    await p.click(".grade-next >> text=× 3");
+    ok((await p.textContent(".grade-next li span")) === "2,10", "Aussicht mit Gewicht");
+    await p.click(".dialog >> text=Fertig");
+    await p.click("[aria-label='Neue Note']");
+    await p.fill("[aria-label='Name des Fachs']", "Deutsch");
+    await add("1");
+    await p.waitForSelector(".grade-total:has-text('2,10')"); // (3,2 + 1) / 2
+    // change and delete
+    await p.click(".grade-list li button:has-text('Mathe')");
+    await p.click(".grade-subject ul button:has-text('5')");
+    await p.click(".dialog >> text=Löschen");
+    await p.waitForSelector(".grade-big strong:has-text('2,30')");
+    await p.click(".grade-subject ul button:has-text('Schulaufgabe')");
+    await p.click('.grade-steps button:text-is("1")');
+    await p.click(".dialog >> text=Sichern");
+    await p.waitForSelector(".grade-big strong:has-text('1,00')");
+    await p.click(".dialog >> text=Fertig");
+    // credits: everything counts by them
+    await p.click("[aria-label='Neue Note']");
+    await p.fill("[aria-label='Name des Fachs']", "Analysis I");
+    await p.click(".dialog >> text=Uni");
+    await add("1,7", () => p.click(".grade-weights >> text=9 LP"));
+    await p.waitForSelector(".grade-total:has-text('1,70')");
+    // from an exam that is over
+    await p.evaluate(async () => { const d = new Date(Date.now() - 3 * 86400000).toISOString().slice(0, 10); await (await window.__sync.db()).put("exams", { id: "e1", title: "Klausur Mathe", day: d, folderIds: ["f1"], notebookIds: [], topics: "", plan: [], createdAt: 1 }); });
+    await p.reload();
+    await p.click("text=Lernen");
+    await p.click(".exams-past >> text=Klausur Mathe");
+    await p.click(".exam-date >> text=Note");
+    ok((await p.getAttribute(".lesson-folders button:has-text('Mathe')", "aria-pressed")) === "true" && (await p.inputValue("[aria-label=Wofür]")) === "Klausur Mathe", "nicht vorausgefüllt");
+    await p.click(".dialog >> .seg >> text=1 – 6");
+    await add("3");
+    await p.click(".exam-date >> text=Note"); // the same mark again, not a second one
+    ok((await p.getAttribute('.grade-steps button:text-is("3")', "aria-pressed")) === "true", "Note nicht wiedergefunden");
+    await p.click(".dialog >> text=Abbrechen");
+    await p.click(".dialog >> text=Fertig");
+    const back = await p.evaluate(async () => (await window.__sync.db()).count("grades"));
+    ok(back === 4, "Noten: " + back);
+  },
+
   async "Rechner: rechnen, Ergebnis weiterverwenden, aufs Blatt, daneben schreiben"(p) {
     await newNotebook(p);
     await p.click("[aria-label=Einfügen]");
@@ -1557,6 +1620,7 @@ const tests = {
       ],
       folders: [{ id: "a", name: "A", parentId: "b" }, { id: "b", name: "B", parentId: "a" }],
       elements: [{ id: "e", strokes: null }],
+      grades: [{ id: "g", title: "Mathe", scale: "schule", value: "x" }, { id: "h", title: "<b>Mathe", scale: "uni", value: 1e9, weight: -5, day: "gestern" }, 5],
       cards: [{ id: "c", notebookId: "n", front: "<script>window.boese=1</script>", back: 5, ease: "x", due: 0 }],
       audio: [{ id: "r", notebookId: "n" }],
       files: [{ id: "f", name: "x", type: "text/html", size: 5 }],
@@ -1766,6 +1830,7 @@ const tests = {
         }),
     );
     await p.click("[aria-label=Einstellungen]");
+    await p.evaluate(async () => (await window.__sync.db()).put("grades", { id: "g1", title: "Bio", folderId: null, scale: "schule", value: 2.3, weight: 2, name: "Ex", day: "2026-01-01", createdAt: 1 }));
     await p.click("text=Sicherung erstellen");
     const [dl] = await Promise.all([p.waitForEvent("download"), p.click("text=Sicherung speichern")]);
     await dl.saveAs(file("b.meganotes"));
@@ -1783,6 +1848,7 @@ const tests = {
     await q.click("[aria-label='gedreht öffnen']");
     await inEditor(q);
     ok((await q.evaluate(() => window.__engine.pages[1].strokes.length)) === 1, "Striche fehlen");
+    eq(await q.evaluate(async () => (await window.__sync.db()).getAll("grades").then((l) => l.map((g) => [g.title, g.value, g.weight, g.name, g.day]))), [["Bio", 2.3, 2, "Ex", "2026-01-01"]], "Noten");
     await q.waitForFunction(() => window.__engine.cache.size > 0);
     const more = await q.evaluate(async () => {
       const d = await new Promise((r) => (indexedDB.open("meganotes").onsuccess = (e) => r(e.target.result)));

@@ -1,6 +1,6 @@
 // A backup may come from anywhere. Only well-formed data with known fields gets into
 // the database, so a broken or manipulated file can never make the app unusable.
-import type { Card, Exam, Lesson, Folder, Notebook, Page, PageItem, PlanStep, Point, Recording, SavedElement, Session, Stroke, Todo, TutorMark } from "./types";
+import type { Card, Exam, Grade, Lesson, Folder, Notebook, Page, PageItem, PlanStep, Point, Recording, SavedElement, Session, Stroke, Todo, TutorMark } from "./types";
 
 type Raw = Record<string, unknown>;
 
@@ -224,6 +224,15 @@ export function cleanLesson(v: unknown): Lesson | null {
     title = text(l.title, 60).trim();
   if (!key || !from || !to || from >= to || !title) return null;
   return { id: key, day: Math.round(num(l.day, 1, 7, 1)), from, to, title, room: text(l.room, 30), folderId: id(l.folderId), ...(typeof l.color === "string" && /^#[0-9a-f]{6}$/i.test(l.color) ? { color: l.color } : {}), ...(typeof l.odd === "boolean" ? { odd: l.odd } : {}) };
+}
+
+export function cleanGrade(v: unknown): Grade | null {
+  const g = obj(v);
+  const key = id(g.id);
+  const title = text(g.title, 60).trim();
+  const scale = (["schule", "punkte", "uni"] as const).find((s) => s === g.scale);
+  if (!key || !title || !scale || typeof g.value !== "number") return null;
+  return { id: key, title, folderId: id(g.folderId), scale, value: num(g.value, 0, 15, 0), weight: num(g.weight, 0.1, 60, 1), name: text(g.name, 80), day: day(g.day) ?? "2026-01-01", createdAt: time(g.createdAt) };
 }
 
 export function cleanTodo(v: unknown): Todo | null {

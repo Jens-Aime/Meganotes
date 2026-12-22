@@ -1,5 +1,5 @@
 import { openDB, unwrap, type DBSchema, type IDBPDatabase } from "idb";
-import type { Card, Exam, Lesson, Folder, Notebook, Page, Point, Recording, Room, SavedElement, Session, StoredFile, Stroke, Template, Todo } from "./types";
+import type { Card, Exam, Lesson, Folder, Grade, Notebook, Page, Point, Recording, Room, SavedElement, Session, StoredFile, Stroke, Template, Todo } from "./types";
 import { A4 } from "./types";
 import { uid } from "./ids";
 import { trackChanges } from "../sync/track";
@@ -32,6 +32,7 @@ interface MegaDB extends DBSchema {
   exams: { key: string; value: Exam };
   todos: { key: string; value: Todo };
   lessons: { key: string; value: Lesson };
+  grades: { key: string; value: Grade };
   /** shared notebooks and what this device knows about their packets, see rooms.ts */
   rooms: { key: string; value: Room };
   roomState: { key: string; value: RoomState; indexes: { byRoom: string } };
@@ -118,7 +119,7 @@ let dbp: Promise<IDBPDatabase<MegaDB>> | null = null;
 
 export function db() {
   if (!dbp) {
-    dbp = openDB<MegaDB>("meganotes", 9, {
+    dbp = openDB<MegaDB>("meganotes", 10, {
       upgrade(d, oldVersion) {
         if (oldVersion < 1) {
           d.createObjectStore("notebooks", { keyPath: "id" });
@@ -150,6 +151,7 @@ export function db() {
           d.createObjectStore("roomState", { keyPath: "key" }).createIndex("byRoom", "room");
         }
         if (oldVersion < 9) d.createObjectStore("lessons", { keyPath: "id" });
+        if (oldVersion < 10) d.createObjectStore("grades", { keyPath: "id" });
       },
       // a newer version of the app wants to upgrade in another tab: let it
       blocking(_cur, _next, ev) {

@@ -10,6 +10,7 @@ import { ClockButton, Ring, StartClock } from "../ui/Clock";
 import { Icon } from "../ui/icons";
 import { Exams } from "./Exams";
 import { Garden } from "./Garden";
+import { Grades } from "./Grades";
 import { Timetable } from "./Timetable";
 import { Todos } from "./Todos";
 
@@ -101,6 +102,8 @@ export function Learn({ folders, notebooks, onOpen, onFriends }: { folders: Fold
       <Exams folders={folders} notebooks={notebooks} onOpen={onOpen} onFriends={onFriends} />
 
       <Todos folders={folders} />
+
+      <Grades folders={folders} />
 
       <section className="panel" aria-label="Woche">
         <header>

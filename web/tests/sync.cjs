@@ -47,9 +47,32 @@ async function device(b, s, sync, guest = false) {
   p.on("pageerror", (e) => errors.push(e.stack.split("\n").slice(0, 6).join(" | ")));
   p.on("dialog", (d) => d.accept());
   if (sync) await p.addInitScript((code) => localStorage.getItem("meganotes.sync.v1") ?? localStorage.setItem("meganotes.sync.v1", JSON.stringify({ code })), sync);
-  await p.goto(s.url);
+  await visit(p, s.url);
   await p.waitForSelector(".library");
   return p;
+}
+/**
+ * Opens an address. WebKit sometimes doesn't report a page as loaded for a long time although the app
+ * has long been running: what counts is that the app is there. What it was waiting for is written down.
+ */
+async function visit(p, url) {
+  const open = new Set();
+  const began = (r) => open.add(r.url());
+  const ended = (r) => open.delete(r.url());
+  p.on("request", began).on("requestfinished", ended).on("requestfailed", ended);
+  const t = Date.now();
+  let loaded = false;
+  void p.waitForEvent("load", { timeout: 60_000 }).then(() => (loaded = true), () => {});
+  const state = () => p.evaluate(() => [document.readyState, performance.getEntriesByType("resource").map((e) => e.name.split("/").at(-1))]).catch((e) => e.message.slice(0, 80));
+  try {
+    await p.goto(url, { waitUntil: "commit" });
+    await p.waitForSelector("#root > *", { state: "attached" });
+  } catch (e) {
+    throw new Error(`${e.message.split("\n")[0]}\n    offen: ${[...open].join(", ") || "nichts"}\n    Stand: ${JSON.stringify(await state())}`);
+  }
+  for (let i = 0; i < 20 && !loaded; i++) await new Promise((ok) => setTimeout(ok, 100));
+  if (!loaded) console.log(`  (nach ${Date.now() - t} ms noch nicht fertig geladen, offen: ${[...open].join(", ") || "nichts"}, Stand: ${JSON.stringify(await state())})`);
+  p.off("request", began).off("requestfinished", ended).off("requestfailed", ended);
 }
 /** Two devices sharing a sync that already exists. */
 async function pair(b, s, n = 2) {
@@ -543,7 +566,7 @@ const tests = {
     const first = await sendLink(a);
     // opened as a link, in a browser that has never seen Meganotes
     await c.goto("about:blank");
-    await c.goto(first);
+    await visit(c, first);
     await c.click(".dialog button:has-text('Öffnen')");
     await c.waitForFunction(() => window.__engine?.pages.length > 0);
     ok(!c.url().includes("heft="), "Schlüssel bleibt in der Adresse");
@@ -609,7 +632,7 @@ const tests = {
     await saved(a);
     const link = await together(a, "Jens");
     await c.goto("about:blank");
-    await c.goto(link);
+    await visit(c, link);
     await c.waitForSelector(".heft-head:has-text('Referat')");
     await c.fill("[aria-label='Dein Name']", "Peter");
     await c.click(".dialog button:has-text('Weiter')");
@@ -729,7 +752,7 @@ const tests = {
     // the push service of the browser is not asked for real
     await c.route(/\/api\/room\/[0-9a-f]{32}\/push$/, (r) => (calls.push([r.request().method(), r.request().postDataJSON()]), r.request().method() === "GET" ? r.fallback() : r.fulfill({ json: { ok: true } })));
     await c.goto("about:blank");
-    await c.goto(link);
+    await visit(c, link);
     await c.fill("[aria-label='Dein Name']", "Peter");
     await c.click(".dialog button:has-text('Weiter')");
     await c.click("text=Mitmachen");
@@ -787,7 +810,7 @@ const tests = {
     const link = await together(a, "Jens");
     for (const [p, name] of [[c, "Mia"], [d, "Paul"]]) {
       await p.goto("about:blank");
-      await p.goto(link);
+      await visit(p, link);
       await p.fill("[aria-label='Dein Name']", name);
       await p.click(".dialog button:has-text('Weiter')");
       await p.click("text=Mitmachen");
@@ -829,7 +852,7 @@ const tests = {
     await saved(c);
     eq([await strokes(c), await strokes(a)], [6, 5], "nach dem Ende");
     await c.goto("about:blank");
-    await c.goto(link);
+    await visit(c, link);
     await c.waitForSelector(".dialog [role=alert]:has-text('gibt es nicht mehr')");
   },
 
@@ -840,7 +863,7 @@ const tests = {
     await saved(a);
     const link = await together(a, "Lena");
     await c.goto("about:blank");
-    await c.goto(link);
+    await visit(c, link);
     await c.fill("[aria-label='Dein Name']", "Mia");
     await c.click(".dialog button:has-text('Weiter')");
     await c.click("text=Mitmachen");
@@ -883,7 +906,7 @@ const tests = {
     for (const i of [1, 2]) {
       const p = all[i];
       await p.goto("about:blank");
-      await p.goto(link);
+      await visit(p, link);
       await p.fill("[aria-label='Dein Name']", "P" + i);
       await p.click(".dialog button:has-text('Weiter')");
       await p.click("text=Mitmachen");
@@ -1004,7 +1027,7 @@ const tests = {
     await a.fill(".exam-topics textarea", "Zellteilung");
     await a.locator(".exam-topics textarea").blur();
     await c.goto("about:blank");
-    await c.goto(link);
+    await visit(c, link);
     await c.fill("[aria-label='Dein Name']", "Mia");
     await c.click(".dialog button:has-text('Weiter')");
     await c.click("text=Mitmachen");
@@ -1028,6 +1051,11 @@ const tests = {
     await roomSettle(c, a);
     await settle(a, a2);
     const [xa, xa2, xc] = [await exams(a), await exams(a2), await exams(c)];
+    // marks are nobody else's business
+    await a.evaluate(async () => (await window.__sync.db()).put("grades", { id: "g1", title: "Bio", folderId: null, scale: "schule", value: 2, weight: 1, name: "", day: "2026-01-01", createdAt: 1 }));
+    await settle(a, a2);
+    await roomSettle(a, c);
+    eq([await a2.evaluate(async () => (await window.__sync.db()).count("grades")), await c.evaluate(async () => (await window.__sync.db()).count("grades"))], [1, 0], "Noten");
     const lessons = (p) => p.evaluate(async () => (await window.__sync.db()).getAll("lessons").then((l) => l.map((x) => `${x.day} ${x.from} ${x.title}`)));
     eq([await lessons(a2), await lessons(c)], [["1 08:00 Bio"], []], "Stundenplan");
     eq([xa, xa2, xc].map((x) => x.map((e) => [e.title, e.day])), [[["Bio-Test", later]], [["Bio-Test", later]], [["Bio-Test", later]]], "Prüfungen");
@@ -1108,7 +1136,7 @@ const tests = {
     await library(a);
     // a stranger who got hold of the address can ask, but not send
     await x.goto("about:blank");
-    await x.goto(invitation);
+    await visit(x, invitation);
     await x.fill("[aria-label='Dein Name']", "Fremd");
     await x.click(".dialog button:has-text('Weiter')");
     await x.click("text=Als Freund hinzufügen");
@@ -1150,7 +1178,7 @@ const tests = {
     await saved(a);
     const link = await sendLink(a);
     await c.goto("about:blank");
-    await c.goto(link);
+    await visit(c, link);
     await c.click(".dialog button:has-text('Öffnen')");
     await c.waitForFunction(() => window.__engine?.pages.length > 0);
     await write(c, 300, 300);

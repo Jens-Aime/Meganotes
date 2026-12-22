@@ -8,6 +8,7 @@ import { progress, refreshPlan } from "../model/plan";
 import { sharedRoom, useRooms } from "../model/rooms";
 import { addDays, dayName, daysBetween, isoDay, parseDay } from "../model/study";
 import type { Exam, Folder, Notebook, PlanStep } from "../model/types";
+import { ExamGrade } from "./Grades";
 import { CardsDialog } from "../ui/Cards";
 import { Avatar } from "../ui/Friends";
 import { Icon } from "../ui/icons";
@@ -22,6 +23,7 @@ const blank = (): Exam => ({ id: uid(), title: "", day: addDays(isoDay(new Date(
 /** Exams with the days left and what is to be done today. */
 export function Exams({ folders, notebooks, onOpen, onFriends }: { folders: Folder[]; notebooks: Notebook[]; onOpen: Open; onFriends: () => void }) {
   const all = useAll("exams");
+  const [grade, setGrade] = useState(false);
   const [edit, setEdit] = useState<Exam | null>(null);
   const [shown, setShown] = useState<string | null>(null);
   const [cards, setCards] = useState<{ title: string; ids: string[] } | null>(null);
@@ -140,7 +142,8 @@ export function Exams({ folders, notebooks, onOpen, onFriends }: { folders: Fold
         </button>
       )}
       {inviting && <TogetherDialog notebookId={inviting.notebookId} onClose={() => void invited()} onFriends={() => void invited().then(onFriends)} />}
-      {current && !edit && !cards && !inviting && (
+      {current && grade && <ExamGrade folders={folders} exam={current} onClose={() => setGrade(false)} />}
+      {current && !edit && !cards && !inviting && !grade && (
         <Dialog
           title={current.title}
           onClose={() => setShown(null)}
@@ -155,6 +158,11 @@ export function Exams({ folders, notebooks, onOpen, onFriends }: { folders: Fold
             <div className="exam-date">
               <Icon.calendar />
               <span>{parseDay(current.day).toLocaleDateString("de-DE", { weekday: "long", day: "numeric", month: "long" })}</span>
+              {current.day <= today && (
+                <button className="btn" onClick={() => setGrade(true)}>
+                  <Icon.star /> Note
+                </button>
+              )}
               <button className="btn" onClick={() => setEdit(current)}>
                 Ändern
               </button>

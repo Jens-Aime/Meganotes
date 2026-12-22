@@ -1,13 +1,14 @@
 import { useEffect, useState } from "react";
 import { db, onRemoteChanges } from "./db";
 import { uid } from "./ids";
-import type { Exam, Lesson, Session, Todo } from "./types";
+import type { Exam, Grade, Lesson, Session, Todo } from "./types";
 
 interface Stores {
   sessions: Session;
   exams: Exam;
   todos: Todo;
   lessons: Lesson;
+  grades: Grade;
 }
 const listeners = new Set<(store: string) => void>();
 export const onSaved = (l: (store: string) => void) => void listeners.add(l);

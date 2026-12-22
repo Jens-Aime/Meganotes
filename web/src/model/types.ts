@@ -242,6 +242,24 @@ export interface Lesson {
   odd?: boolean;
 }
 
+export type Scale = "schule" | "punkte" | "uni";
+export interface Grade {
+  id: string;
+  /** the subject; the folder counts if there is one */
+  title: string;
+  folderId: string | null;
+  scale: Scale;
+  /** in the numbers of the scale: 2− is 2.3 */
+  value: number;
+  /** how often it counts; at university the credits */
+  weight: number;
+  /** what it was for, may be empty */
+  name: string;
+  /** YYYY-MM-DD */
+  day: string;
+  createdAt: number;
+}
+
 export interface Todo {
   id: string;
   title: string;

@@ -3,7 +3,7 @@
 // PDFs, images and sound are appended as they are instead of being packed into JSON,
 // so even gigabytes of slides don't have to fit into memory.
 import { db, packPage, unpackPage } from "./db";
-import { cleanCard, cleanElement, cleanExam, cleanFolders, cleanLesson, cleanNotebook, cleanPage, cleanRecording, cleanSession, cleanTodo, cleanType } from "./sanitize";
+import { cleanCard, cleanElement, cleanExam, cleanFolders, cleanGrade, cleanLesson, cleanNotebook, cleanPage, cleanRecording, cleanSession, cleanTodo, cleanType } from "./sanitize";
 import { flushAll } from "./saver";
 
 const MAGIC = "MEGANOT2";
@@ -51,6 +51,7 @@ export async function createBackup(): Promise<Blob> {
     exams: await d.getAll("exams"),
     todos: await d.getAll("todos"),
     lessons: await d.getAll("lessons"),
+    grades: await d.getAll("grades"),
     files,
   };
   const json = new TextEncoder().encode(JSON.stringify(header));
@@ -69,7 +70,7 @@ async function writeMeta(h: Raw, extra: { audio: Map<string, Blob>; cards: Map<s
   const known = new Set(pages.map((p) => p.id));
   const notebooks = list(h.notebooks).flatMap((n) => some(cleanNotebook(n, known)));
   const owners = new Set(notebooks.map((n) => n.id));
-  const tx = (await db()).transaction(["notebooks", "pages", "folders", "elements", "audio", "cards", "sessions", "exams", "todos", "lessons"], "readwrite");
+  const tx = (await db()).transaction(["notebooks", "pages", "folders", "elements", "audio", "cards", "sessions", "exams", "todos", "lessons", "grades"], "readwrite");
   for (const f of cleanFolders(h.folders)) void tx.objectStore("folders").put(f);
   for (const p of pages) void tx.objectStore("pages").put(packPage(p));
   for (const n of notebooks) void tx.objectStore("notebooks").put(n);
@@ -78,6 +79,7 @@ async function writeMeta(h: Raw, extra: { audio: Map<string, Blob>; cards: Map<s
   for (const x of list(h.exams).flatMap((e) => some(cleanExam(e)))) void tx.objectStore("exams").put(x);
   for (const x of list(h.todos).flatMap((t) => some(cleanTodo(t)))) void tx.objectStore("todos").put(x);
   for (const x of list(h.lessons).flatMap((l) => some(cleanLesson(l)))) void tx.objectStore("lessons").put(x);
+  for (const x of list(h.grades).flatMap((g) => some(cleanGrade(g)))) void tx.objectStore("grades").put(x);
   for (const r of list(h.audio).flatMap((x) => some(cleanRecording(x)))) {
     const data = extra.audio.get(r.id);
     if (data && owners.has(r.notebookId)) void tx.objectStore("audio").put({ ...r, data });
