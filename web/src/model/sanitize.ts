@@ -206,7 +206,13 @@ export function cleanExam(v: unknown): Exam | null {
     if (!sid || !d) return [];
     return [{ id: sid, day: d, kind: pick(s.kind, ["pages", "cards", "repeat", "test"], "repeat"), ...(notebookId ? { notebookId } : {}), ...(s.from !== undefined ? { from: page(s.from), to: page(s.to) } : {}), ...(s.done ? { done: true } : {}) }];
   });
-  return { id: key, title: text(e.title, 200, "Prüfung"), day: on, folderIds: cleanIds(e.folderIds), notebookIds: cleanIds(e.notebookIds), topics: text(e.topics, 5000), plan, createdAt: time(e.createdAt) };
+  return { id: key, title: text(e.title, 200, "Prüfung"), day: on, folderIds: cleanIds(e.folderIds), notebookIds: cleanIds(e.notebookIds), topics: text(e.topics, 5000), ...(e.asked ? { asked: text(e.asked, 5000) } : {}), ...(id(e.group) ? { group: id(e.group)! } : {}), plan, createdAt: time(e.createdAt) };
+}
+
+/** What one member of a study group shares: notes and how far they are. */
+export function cleanPart(v: unknown) {
+  const p = obj(v);
+  return { topics: text(p.topics, 5000), asked: text(p.asked, 5000), done: Math.round(num(p.done, 0, 1, 0) * 100) / 100 };
 }
 
 export function cleanTodo(v: unknown): Todo | null {

@@ -217,6 +217,10 @@ export interface Exam {
   notebookIds: string[];
   /** what will be asked */
   topics: string;
+  /** what was asked */
+  asked?: string;
+  /** the shared notebook of those who are learning for it together */
+  group?: string;
   plan: PlanStep[];
   createdAt: number;
 }

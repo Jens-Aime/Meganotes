@@ -13,7 +13,7 @@ import { Garden } from "./Garden";
 import { Todos } from "./Todos";
 
 /** Everything around learning: today, the clock, what is due and what has grown so far. */
-export function Learn({ folders, notebooks, onOpen }: { folders: Folder[]; notebooks: Notebook[]; onOpen: (id: string, page?: number) => void }) {
+export function Learn({ folders, notebooks, onOpen, onFriends }: { folders: Folder[]; notebooks: Notebook[]; onOpen: (id: string, page?: number) => void; onFriends: () => void }) {
   const sessions = useAll("sessions");
   const { timer, goal } = useClock();
   const [due, setDue] = useState<{ all: number; due: number } | null>(null);
@@ -95,7 +95,7 @@ export function Learn({ folders, notebooks, onOpen }: { folders: Folder[]; noteb
         </button>
       )}
 
-      <Exams folders={folders} notebooks={notebooks} onOpen={onOpen} />
+      <Exams folders={folders} notebooks={notebooks} onOpen={onOpen} onFriends={onFriends} />
 
       <Todos folders={folders} />
 

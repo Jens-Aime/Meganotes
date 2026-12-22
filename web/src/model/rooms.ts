@@ -14,10 +14,12 @@ import { applyRemote, db, getNotebook, onLocalChanges, onRemoteChanges, packPage
 import { cleanName, getMe, ROOM_CODE } from "./friends";
 import { adopt, bare, content, filesOf } from "./heft";
 import { uid } from "./ids";
+import { onSaved } from "./log";
+import { progress } from "./plan";
 import { sha, SignInNeeded } from "./links";
-import { cleanCard, cleanIds, cleanPage, cleanStroke, cleanType } from "./sanitize";
+import { cleanCard, cleanExam, cleanIds, cleanPage, cleanPart, cleanStroke, cleanType } from "./sanitize";
 import { pencil } from "./saver";
-import type { Card, Notebook, Page, Room, Stroke } from "./types";
+import type { Card, Exam, Notebook, Page, Room, Stroke } from "./types";
 
 const SALT = "meganotes-room-1";
 const CHUNK = 4 * 1024 * 1024;
@@ -43,6 +45,12 @@ export interface Activity {
   at: number;
   page: string;
 }
+/** What a member shares about the exam everybody is learning for. */
+export interface Part {
+  topics: string;
+  asked: string;
+  done: number;
+}
 export interface RoomView {
   id: string;
   code: string;
@@ -51,6 +59,7 @@ export interface RoomView {
   members: Person[];
   here: Here[];
   activity: Activity[];
+  parts: Map<string, Part>;
   /** changes by others since this person last looked */
   news: number;
   problem: "offline" | "ended" | "full" | "signin" | "server" | null;
@@ -117,7 +126,7 @@ async function call(path: string, init: RequestInit = {}, allow: number[] = []) 
 const nameFor = (keys: Keys, kind: string, id: string) => packetName(keys, "r", kind === "notebook" ? kind : `${kind}/${id}`);
 
 interface Envelope {
-  kind: "page" | "notebook" | "file" | "card" | "member";
+  kind: "page" | "notebook" | "file" | "card" | "member" | "exam" | "part";
   id: string;
   by: string;
   value: Rec;
@@ -126,6 +135,8 @@ interface Envelope {
 const rec = (v: unknown) => v as Rec;
 const book = (nb: Notebook): Rec => ({ id: nb.id, title: nb.title, cover: nb.cover, pageIds: nb.pageIds });
 const card = ({ id, front, back, image, imageSide, cover, createdAt }: Card): Rec => ({ id, front, back, createdAt, ...(image ? { image } : {}), ...(imageSide ? { imageSide } : {}), ...(cover ? { cover } : {}) });
+const examOf = (e: Exam): Rec => rec({ title: e.title, day: e.day });
+const partOf = (e: Exam): Rec => rec(cleanPart({ topics: e.topics, asked: e.asked, done: progress(e.plan) }));
 /** Whether a covering tape is lifted is up to everyone. */
 const open_ = (p: Page): Page => ({ ...p, items: (p.items ?? []).map((i) => (i.type === "tape" && i.open ? (({ open: _o, ...x }) => x)(i) : i)) });
 const pageOf = (p: Page) => open_(bare(p));
@@ -157,6 +168,7 @@ class Shared {
   timer = 0;
   dirty: Set<string> | "all" = "all";
   dirtyCards = true;
+  dirtyExam = true;
   people = new Map<string, Here>();
   /** strokes of others that came over the live line and are not in a packet yet */
   pending = new Map<string, { page: string; stroke: Stroke; at: number }>();
@@ -200,6 +212,7 @@ class Shared {
       members: all.flatMap((s) => (s.kind === "member" && s.base && !s.gone ? [{ id: s.id, name: String(s.base.name) }] : [])),
       here: [...this.people.values()].filter((p) => now - p.seen < AWAY),
       activity: activity.slice(0, 50),
+      parts: new Map(all.flatMap((s) => (s.kind === "part" && s.base && !s.gone ? [[s.id, s.base as unknown as Part] as const] : []))),
       news: this.opened ? 0 : activity.filter((a) => a.at > this.lookedAt && a.by !== this.room.member).length,
       problem: this.problem,
       busy: this.running,
@@ -258,7 +271,7 @@ class Shared {
       this.problem = e instanceof RoomError ? e.problem : "server";
       if (!(e instanceof RoomError)) console.error("Gemeinsames Heft:", e);
       this.dirty = "all";
-      this.dirtyCards = true;
+      this.dirtyCards = this.dirtyExam = true;
     } finally {
       this.running = false;
       this.show();
@@ -303,7 +316,11 @@ class Shared {
       const image = v.image instanceof Blob && v.image.size < 2e7 ? new Blob([v.image], { type: cleanType(v.image.type) }) : undefined;
       value = c && card(image ? { ...c, image } : c);
     } else if (e.kind === "member") value = { id: e.id, name: cleanName(v.name) || "Jemand" };
-    else if (e.kind === "notebook" && e.id === this.room.id) {
+    else if (e.kind === "part") value = rec(cleanPart(v));
+    else if (e.kind === "exam" && e.id === this.room.id) {
+      const x = cleanExam({ ...v, id: e.id });
+      value = x && examOf(x);
+    } else if (e.kind === "notebook" && e.id === this.room.id) {
       const color = typeof v.cover === "string" && /^#[0-9a-f]{6}$/i.test(v.cover) ? v.cover : "#2f4b7c";
       value = { id: e.id, title: String(v.title ?? "").slice(0, 300) || "Heft", cover: color, pageIds: [...new Set(cleanIds(v.pageIds))].slice(0, 5000) };
     } else if (e.kind === "file") {
@@ -333,7 +350,7 @@ class Shared {
       this.states.clear();
       this.cursor = 0;
       this.dirty = "all";
-      this.dirtyCards = true;
+      this.dirtyCards = this.dirtyExam = true;
       const d = await db();
       const tx = d.transaction("roomState", "readwrite");
       for (const k of await tx.store.index("byRoom").getAllKeys(this.room.id)) void tx.store.delete(k);
@@ -372,7 +389,7 @@ class Shared {
     await applyRemote(own(async () => {
       const changes: RemoteChange[] = [];
       const id = this.room.id;
-      const tx = (await db()).transaction(["notebooks", "pages", "cards", "roomState"], "readwrite");
+      const tx = (await db()).transaction(["notebooks", "pages", "cards", "exams", "roomState"], "readwrite");
       const now = Date.now();
       const states: RoomState[] = [];
       try {
@@ -381,7 +398,7 @@ class Shared {
           nbs = tx.objectStore("notebooks");
         const nb = await nbs.get(id);
         if (!nb) return [];
-        const order = ["file", "member", "card", "page", "notebook"];
+        const order = ["file", "member", "part", "exam", "card", "page", "notebook"];
         let after = nb;
         let edited = false;
         /** pages the others deleted while they were changed here */
@@ -395,6 +412,24 @@ class Shared {
           if (state.kind === "member" && value) {
             next.base = value;
             if (!old && others) joined.push({ id: state.id, name: String(value.name) });
+          } else if (state.kind === "part") next.base = value ?? undefined;
+          else if (state.kind === "exam" && value) {
+            next.base = value;
+            const exams = tx.objectStore("exams");
+            const mine = (await exams.getAll()).find((x) => x.group === id);
+            if (mine) {
+              const m = merge("exams", base, examOf(mine), value);
+              if (!same(m, value)) this.dirtyExam = true;
+              if (same(m, examOf(mine))) continue;
+              const full = { ...mine, title: String(m.title), day: String(m.day), plan: m.day === mine.day ? mine.plan : mine.plan.filter((s) => s.done) };
+              void exams.put(full);
+              changes.push({ store: "exams", id: mine.id, before: rec(mine), after: rec(full) });
+            } else if (!old && !this.room.kill) {
+              // new to the group: the exam appears here, too (the same on all own devices)
+              const full: Exam = { id, title: String(value.title), day: String(value.day), folderIds: [], notebookIds: [id], topics: "", group: id, plan: [], createdAt: now };
+              void exams.put(full);
+              changes.push({ store: "exams", id, after: rec(full) });
+            }
           } else if (state.kind === "file") next.base = value ?? undefined;
           else if (state.kind === "page") {
             const raw = await pages.get(state.id);
@@ -535,6 +570,15 @@ class Shared {
     const me = { id: this.room.member, name: getMe()?.name ?? "Jemand" };
     const mine = by.get(`member/${me.id}`);
     if (!mine?.base || mine.base.name !== me.name) clean = (await this.put("member", me.id, me)) && clean;
+
+    if (this.dirtyExam) {
+      this.dirtyExam = false;
+      const e = (await d.getAll("exams")).find((x) => x.group === nb.id);
+      const was = { exam: by.get(`exam/${nb.id}`), part: by.get(`part/${me.id}`) };
+      if (e && !(was.exam?.base && same(was.exam.base, examOf(e))) && !(await this.put("exam", nb.id, examOf(e), was.exam))) clean = false;
+      if (e ? !(was.part?.base && same(was.part.base, partOf(e))) : was.part?.base) clean = (await this.put("part", me.id, e ? partOf(e) : null, was.part)) && clean;
+      if (!clean) this.dirtyExam = true;
+    }
 
     const todo = this.dirty === "all" ? nb.pageIds : nb.pageIds.filter((p) => (this.dirty as Set<string>).has(p) || !by.has(`page/${p}`));
     this.dirty = new Set();
@@ -820,6 +864,11 @@ async function reload() {
   void connect();
 }
 
+function examChanged(room: string) {
+  const s = rooms.get(room);
+  if (s) (s.dirtyExam = true), s.soon(1200);
+}
+
 let started = false;
 export function startRooms() {
   if (started) return;
@@ -830,6 +879,7 @@ export function startRooms() {
     if (c.some((x) => x.store === "rooms" || (x.store === "notebooks" && !x.after))) void reload();
     // from another device of the same person
     for (const x of c) {
+      if (x.store === "exams") examChanged(String((x.after ?? x.before)?.group));
       const nb = x.store === "notebooks" ? x.id : (x.after ?? x.before)?.notebookId;
       const s = rooms.get(String(nb));
       if (!s) continue;
@@ -846,6 +896,7 @@ export function startRooms() {
     if (what.page) s.changed();
     else s.soon(1200);
   });
+  onSaved((store) => store === "exams" && rooms.forEach((_, id) => examChanged(id)));
   const all = (fn: (s: Shared) => void) => rooms.forEach(fn);
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState !== "visible") {

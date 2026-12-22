@@ -731,7 +731,7 @@ export function Library({
           </div>
         )}
         {notebooks === null ? null : studying ? (
-          <Learn folders={folders} notebooks={all} onOpen={onOpen} />
+          <Learn folders={folders} notebooks={all} onOpen={onOpen} onFriends={() => onReceive({ tab: "me" })} />
         ) : trash ? (
           trashed.length ? (
             grid(trashed.map(card))

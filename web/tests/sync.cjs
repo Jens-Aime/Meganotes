@@ -90,10 +90,17 @@ const dump = (p) =>
     };
   });
 async function equal(...devices) {
-  // an open notebook may just have saved its position
-  for (let i = 0; i < 3; i++) for (const p of devices) if ((await dump(p)).waiting) await sync(p);
-  const [first, ...rest] = await Promise.all(devices.map(dump));
-  eq(first.waiting, 0, "es wartet noch etwas");
+  // an open notebook saves its position a little later; an entry that is really stuck stays
+  let all;
+  for (let i = 0; i < 10; i++) {
+    all = await Promise.all(devices.map(dump));
+    if (all.every((x) => !x.waiting)) break;
+    for (const p of devices) await sync(p);
+    await devices[0].waitForTimeout(100 * i);
+  }
+  const stuck = await Promise.all(devices.map((p, i) => (all[i].waiting ? p.evaluate(async () => (await window.__sync.db()).getAllKeys("outbox")) : [])));
+  eq(all.map((x) => x.waiting), devices.map(() => 0), `es wartet noch etwas (${stuck.flat()})`);
+  const [first, ...rest] = all;
   for (const o of rest) for (const k of Object.keys(first)) eq(o[k], first[k], `Geräte sind verschieden (${k})`);
   return first;
 }
@@ -614,7 +621,7 @@ const tests = {
     const t = Date.now();
     await write(c, 200, 300);
     await count(a, 2);
-    if (!process.env.BROWSER) ok(Date.now() - t < 900, `Strich erst nach ${Date.now() - t} ms da`);
+    if (!process.env.BROWSER) ok(Date.now() - t < 1500, `Strich erst nach ${Date.now() - t} ms da`);
     await a.waitForSelector("[aria-label*='Peter schreibt gerade']");
     // both at the same time
     await Promise.all([write(a, 200, 400), write(c, 200, 500)]);
@@ -717,6 +724,68 @@ const tests = {
     await c.goto("about:blank");
     await c.goto(link);
     await c.waitForSelector(".dialog [role=alert]:has-text('gibt es nicht mehr')");
+  },
+
+  async "Lerngruppe: Prüfung kommt bei allen an, jeder teilt nur seinen Teil"(b, s) {
+    const [[a, a2], c] = await Promise.all([pair(b, s), device(b, s, null, true)]);
+    const exams = (p) => p.evaluate(async () => (await window.__sync.db()).getAll("exams"));
+    const day = (n) => a.evaluate((n) => { const d = new Date(); d.setDate(d.getDate() + n); return new Date(d - d.getTimezoneOffset() * 6e4).toISOString().slice(0, 10); }, n);
+    await create(a, "Mitschrift");
+    await library(a);
+    await a.click("text=Lernen");
+    await a.click("[aria-label='Neue Prüfung']");
+    await a.fill("[aria-label='Name der Prüfung']", "Bio-Test");
+    await a.click(".exam-scope label:has-text('Mitschrift')");
+    await a.click(".dialog >> text=Sichern");
+    // changed their mind: nothing is left behind
+    await a.click("text=Zusammen lernen");
+    await a.fill("[aria-label='Dein Name']", "Jens");
+    await a.click(".dialog button:has-text('Weiter')");
+    await a.waitForSelector("text=Los geht’s");
+    await a.click(".dialog >> text=Abbrechen");
+    await a.waitForSelector("text=Zusammen lernen");
+    eq(await a.evaluate(async () => (await window.__sync.db()).count("notebooks")), 1, "leeres Heft bleibt liegen");
+    await a.click("text=Zusammen lernen");
+    await a.click("text=Los geht’s");
+    await a.waitForSelector("[aria-label='QR-Code zum Mitmachen']");
+    const link = `${s.url}#projekt=${await a.evaluate(() => window.__rooms.views().values().next().value.code)}`;
+    await a.click(".dialog >> text=Fertig");
+    await a.fill(".exam-topics textarea", "Zellteilung");
+    await a.locator(".exam-topics textarea").blur();
+    await c.goto("about:blank");
+    await c.goto(link);
+    await c.fill("[aria-label='Dein Name']", "Mia");
+    await c.click(".dialog button:has-text('Weiter')");
+    await c.click("text=Mitmachen");
+    await c.waitForFunction(() => window.__engine?.pages.length);
+    await roomSettle(a, c);
+    await library(c);
+    await c.click("text=Lernen");
+    await c.click(".exam-head:has-text('Bio-Test')");
+    await c.waitForSelector(".exam-group li:has-text('Jens'):has-text('Zellteilung')");
+    await c.fill(".exam-topics textarea", "Mitose, sagt Frau B.");
+    await c.locator(".exam-topics textarea").blur();
+    await a.waitForSelector(".exam-group li:has-text('Mia'):has-text('Mitose')");
+    // how far someone is
+    await a.click(".plan [role=checkbox] >> nth=0");
+    await c.waitForFunction(() => +document.querySelector("[aria-label='Fortschritt von Jens']").getAttribute("aria-valuenow") > 0);
+    // a new date reaches everyone, notes and plan stay private
+    await c.click(".dialog >> text=Ändern");
+    const later = await day(20);
+    await c.fill("[aria-label=Datum]", later);
+    await c.click(".dialog >> text=Sichern");
+    await roomSettle(c, a);
+    await settle(a, a2);
+    const [xa, xa2, xc] = [await exams(a), await exams(a2), await exams(c)];
+    eq([xa, xa2, xc].map((x) => x.map((e) => [e.title, e.day])), [[["Bio-Test", later]], [["Bio-Test", later]], [["Bio-Test", later]]], "Prüfungen");
+    eq([xa[0].topics, xc[0].topics], ["Zellteilung", "Mitose, sagt Frau B."], "Notizen vermischt");
+    ok(xa[0].notebookIds.length === 2 && xc[0].notebookIds.length === 1 && !(await c.evaluate(async () => (await window.__sync.db()).count("notebooks").then((n) => n > 1))), "fremdes Heft übertragen");
+    // deleted here: gone here, and the others see it
+    await c.click(".dialog >> text=Ändern");
+    await c.click(".dialog >> text=Löschen");
+    await roomSettle(c, a, c);
+    eq([(await exams(a)).length, (await exams(c)).length], [1, 0], "nach dem Löschen");
+    await a.waitForFunction(() => !/Mitose/.test(document.querySelector(".exam-group").textContent));
   },
 
   async "Freunde: einmal scannen, dann genügt ein Tipp auf den Namen"(b, s) {

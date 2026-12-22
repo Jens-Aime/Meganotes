@@ -3668,6 +3668,7 @@ body:has(.teacher-bar, .player, .grid-bar) .rec-pill {
 }
 .study {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 14px;
 }
 .study-ways {
@@ -3683,7 +3684,7 @@ body:has(.teacher-bar, .player, .grid-bar) .rec-pill {
 }
 .study-ai {
   display: grid;
-  grid-template-columns: auto 1fr 1fr;
+  grid-template-columns: auto minmax(0, 1fr) minmax(0, 1fr);
   align-items: center;
   gap: 8px;
 }
@@ -3803,6 +3804,7 @@ body:has(.teacher-bar, .player, .grid-bar) .rec-pill {
 .exam-view,
 .exam-edit {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 16px;
 }
 .exam-date {
@@ -3877,7 +3879,15 @@ body:has(.teacher-bar, .player, .grid-bar) .rec-pill {
 }
 @media (max-width: 520px) {
   .study-ways {
-    grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+    gap: 6px;
+  }
+  .study-ways .send-way {
+    padding: 12px 2px;
+    font-size: 13px;
+  }
+  .study-ai .btn {
+    padding-inline: 8px;
+    font-size: 14px;
   }
 }
 
@@ -3997,4 +4007,42 @@ body:has(.teacher-bar, .player, .grid-bar) .rec-pill {
   .pairs button {
     min-height: 66px;
   }
+}
+
+.exam-group header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.exam-group h4 {
+  margin: 0;
+  font-size: 16px;
+}
+.exam-group ul {
+  margin: 6px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.exam-group li {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 10px 0;
+}
+.exam-group li + li {
+  border-top: 1px solid var(--border);
+}
+.exam-note {
+  padding: 8px 12px;
+  border-radius: 12px;
+  background: var(--surface-2);
+  white-space: pre-wrap;
+}
+.exam-note small {
+  display: block;
+  font-weight: 600;
+  color: var(--text-2);
+}
+.exam-note.asked {
+  background: var(--accent-soft);
 }

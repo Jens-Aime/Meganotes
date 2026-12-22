@@ -1,27 +1,32 @@
 import { useEffect, useState } from "react";
 import { listCards } from "../model/cards";
-import { onRemoteChanges } from "../model/db";
+import { createNotebook, deleteNotebook, getNotebook, onRemoteChanges } from "../model/db";
 import { booksOf } from "../model/gather";
 import { uid } from "../model/ids";
 import { remove, save, useAll } from "../model/log";
 import { progress, refreshPlan } from "../model/plan";
+import { sharedRoom, useRooms } from "../model/rooms";
 import { addDays, dayName, daysBetween, isoDay, parseDay } from "../model/study";
 import type { Exam, Folder, Notebook, PlanStep } from "../model/types";
 import { CardsDialog } from "../ui/Cards";
+import { Avatar } from "../ui/Friends";
 import { Icon } from "../ui/icons";
 import { Dialog } from "../ui/Menu";
 import { StudyTools } from "../ui/Study";
+import { TogetherDialog } from "../ui/Together";
 
 type Open = (id: string, page?: number) => void;
 
 const blank = (): Exam => ({ id: uid(), title: "", day: addDays(isoDay(new Date()), 14), folderIds: [], notebookIds: [], topics: "", plan: [], createdAt: Date.now() });
 
 /** Exams with the days left and what is to be done today. */
-export function Exams({ folders, notebooks, onOpen }: { folders: Folder[]; notebooks: Notebook[]; onOpen: Open }) {
+export function Exams({ folders, notebooks, onOpen, onFriends }: { folders: Folder[]; notebooks: Notebook[]; onOpen: Open; onFriends: () => void }) {
   const all = useAll("exams");
   const [edit, setEdit] = useState<Exam | null>(null);
   const [shown, setShown] = useState<string | null>(null);
   const [cards, setCards] = useState<{ title: string; ids: string[] } | null>(null);
+  const [inviting, setInviting] = useState<{ exam: Exam; notebookId: string; fresh: Notebook | null } | null>(null);
+  const rooms = useRooms();
   const today = isoDay(new Date());
 
   // keep the plans in step with the notebooks and the calendar
@@ -33,7 +38,8 @@ export function Exams({ folders, notebooks, onOpen }: { folders: Folder[]; noteb
       const withCards = new Set((await listCards()).map((c) => c.notebookId));
       for (const e of all) {
         if (e.day <= today) continue;
-        const books = await booksOf(e);
+        // a group's notebook in which nothing has happened yet is no material
+        const books = (await booksOf(e)).filter((b) => b.id !== e.group || b.pageIds.length > 1);
         const plan = refreshPlan(e.plan, today, e.day, books.map((b) => ({ id: b.id, pages: b.pageIds.length, cards: withCards.has(b.id) })));
         if (on && JSON.stringify(plan) !== JSON.stringify(e.plan)) await save("exams", { ...e, plan });
       }
@@ -47,6 +53,20 @@ export function Exams({ folders, notebooks, onOpen }: { folders: Folder[]; noteb
   }, [all, pages, today]);
 
   if (!all) return null;
+  /** Everyone in a group shares a notebook; the exam goes along with it. */
+  const together = async (e: Exam) => {
+    const have = e.group ? await getNotebook(e.group) : null;
+    const nb = have && !have.trashedAt ? have : await createNotebook({ title: e.title, cover: "#3f8f6b", template: "lined", paper: "#ffffff", folderId: e.folderIds[0] ?? null });
+    setInviting({ exam: e, notebookId: nb.id, fresh: have === nb ? null : nb });
+  };
+  const invited = async () => {
+    const { exam, notebookId, fresh } = inviting!;
+    setInviting(null);
+    if (sharedRoom(notebookId)) {
+      const e = all.find((x) => x.id === exam.id) ?? exam;
+      if (e.group !== notebookId) await save("exams", { ...e, group: notebookId, notebookIds: [...new Set([...e.notebookIds, notebookId])] });
+    } else if (fresh) await deleteNotebook(fresh); // changed their mind
+  };
   const next = all.filter((e) => e.day >= today).sort((a, b) => a.day.localeCompare(b.day));
   const past = all.filter((e) => e.day < today && daysBetween(e.day, today) < 60).sort((a, b) => b.day.localeCompare(a.day));
   const current = all.find((e) => e.id === shown);
@@ -119,7 +139,8 @@ export function Exams({ folders, notebooks, onOpen }: { folders: Folder[]; noteb
           <Icon.calendar /> Prüfung eintragen
         </button>
       )}
-      {current && !edit && !cards && (
+      {inviting && <TogetherDialog notebookId={inviting.notebookId} onClose={() => void invited()} onFriends={() => void invited().then(onFriends)} />}
+      {current && !edit && !cards && !inviting && (
         <Dialog
           title={current.title}
           onClose={() => setShown(null)}
@@ -138,8 +159,9 @@ export function Exams({ folders, notebooks, onOpen }: { folders: Folder[]; noteb
                 Ändern
               </button>
             </div>
-            <StudyTools scope={current} title={current.title} topics={current.topics} folderId={current.folderIds[0] ?? null} onOpen={onOpen} />
+            <StudyTools scope={current} title={current.title} topics={[current.topics, ...[...(rooms.get(current.group ?? "")?.parts ?? [])].filter(([id]) => id !== rooms.get(current.group!)!.me).map(([, p]) => p.topics)].filter(Boolean).join("\n")} folderId={current.folderIds[0] ?? null} onOpen={onOpen} />
             <Topics key={current.id} exam={current} past={current.day < today} />
+            <Group exam={current} onOpen={onOpen} onInvite={() => void together(current)} />
             {current.day > today && (
               <div className="todos plan">
                 {[...new Set(current.plan.map((s) => s.day))].map((d) => (
@@ -186,12 +208,68 @@ function label(s: PlanStep, notebooks: Notebook[]) {
 
 /** What will be asked; afterwards, what was asked. */
 function Topics({ exam, past }: { exam: Exam; past: boolean }) {
-  const [text, setText] = useState(exam.topics);
+  const key = past ? "asked" : "topics";
+  const [text, setText] = useState(exam[key] ?? "");
   return (
     <label className="exam-topics">
       {past ? "Das kam dran" : "Das kommt dran"}
-      <textarea rows={3} value={text} maxLength={5000} onChange={(e) => setText(e.target.value)} onBlur={() => text !== exam.topics && void save("exams", { ...exam, topics: text })} />
+      <textarea rows={3} value={text} maxLength={5000} onChange={(e) => setText(e.target.value)} onBlur={() => text !== (exam[key] ?? "") && void save("exams", { ...exam, [key]: text })} />
     </label>
+  );
+}
+
+/** Those who learn for the same exam: what they know about it and how far they are. */
+function Group({ exam, onOpen, onInvite }: { exam: Exam; onOpen: Open; onInvite: () => void }) {
+  const room = useRooms().get(exam.group ?? "");
+  if (!room)
+    return (
+      <button className="btn wide" onClick={onInvite}>
+        <Icon.people /> Zusammen lernen
+      </button>
+    );
+  const members = [...room.members].sort((a, b) => Number(b.id === room.me) - Number(a.id === room.me) || a.name.localeCompare(b.name));
+  return (
+    <section className="exam-group" aria-label="Lerngruppe">
+      <header>
+        <h4>Lerngruppe</h4>
+        <span className="spacer" />
+        <button className="btn" onClick={() => onOpen(room.id)}>
+          <Icon.book /> Heft
+        </button>
+        <button className="btn" onClick={onInvite}>
+          <Icon.plus /> Einladen
+        </button>
+      </header>
+      <ul>
+        {members.map((m) => {
+          const p = room.parts.get(m.id);
+          const mine = m.id === room.me;
+          return (
+            <li key={m.id}>
+              <Avatar name={m.name} address={m.id} />
+              <span className="exam-title">
+                <b>{mine ? `${m.name} (du)` : m.name}</b>
+                <span className="bar" role="progressbar" aria-label={`Fortschritt von ${m.name}`} aria-valuenow={Math.round(100 * (p?.done ?? 0))}>
+                  <i style={{ width: `${100 * (p?.done ?? 0)}%` }} />
+                </span>
+                {!mine && p?.topics && (
+                  <span className="exam-note">
+                    <small>Kommt dran</small>
+                    {p.topics}
+                  </span>
+                )}
+                {!mine && p?.asked && (
+                  <span className="exam-note asked">
+                    <small>Kam dran</small>
+                    {p.asked}
+                  </span>
+                )}
+              </span>
+            </li>
+          );
+        })}
+      </ul>
+    </section>
   );
 }
 
