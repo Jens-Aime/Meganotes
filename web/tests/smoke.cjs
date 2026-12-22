@@ -2575,10 +2575,17 @@ z.close()`;
       await p.click("[aria-label='Seite hinzufügen']");
       await p.waitForTimeout(450);
     }
-    await p.evaluate(() => window.__engine.scrollToPage(1));
+    await p.waitForFunction(() => window.__engine.currentIndex() === 3);
     await p.waitForTimeout(300);
+    // a jump beats a swipe that is still gliding
+    await p.evaluate(() => { const e = window.__engine; e.inertia(0, 3); e.scrollToPage(1); });
+    await p.waitForTimeout(300);
+    eq(await p.evaluate(() => window.__engine.currentIndex()), 1, "weitergeglitten");
     await p.evaluate(() => { const k = "meganotes.settings.v1"; localStorage.setItem(k, JSON.stringify({ ...JSON.parse(localStorage.getItem(k) ?? "{}"), sideways: true })); });
-    await p.waitForTimeout(700);
+    for (let i = 0; i < 100; i++) {
+      if (await p.evaluate(async () => (await (await window.__sync.db()).getAll("notebooks"))[0].lastPage === 1)) break;
+      await p.waitForTimeout(100);
+    }
     await p.reload();
     await inEditor(p);
     await p.waitForTimeout(500);
@@ -2591,7 +2598,8 @@ z.close()`;
         await p.waitForTimeout(16);
       }
       await input(p, "touch", [["up", id, x1, y1]]);
-      await p.waitForTimeout(450);
+      await p.waitForTimeout(300);
+      await p.waitForFunction(() => !window.__engine.interacting); // stopped gliding
     };
     const middle = async (i) => { const r = await rect(i); ok(Math.abs(r.x + r.w / 2 - r.vw / 2) < 1, `Seite ${i + 1} nicht in der Mitte: ${JSON.stringify(r)}`); };
     eq(await at(), 1, "gemerkte Seite");
@@ -2625,6 +2633,7 @@ z.close()`;
     eq(await at(), 1, "über den Rand geblättert");
     // the pencil writes on the page that is shown, and the page behind the last one is ready
     await p.evaluate(() => { window.__engine.fitWidth(); window.__engine.scrollToPage(3); });
+    await p.waitForFunction(() => window.__engine.currentIndex() === 3 && window.__engine.sheets.length > 4).catch(() => ok(false, "keine leere nächste Seite"));
     await p.waitForTimeout(300);
     await swipe(600, 200);
     eq(await at(), 4, "leere nächste Seite");

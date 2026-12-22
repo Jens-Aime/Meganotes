@@ -611,23 +611,29 @@ class Shared {
     const tag = uid().slice(0, 8);
     const tags = [...(state?.tags ?? []), tag].slice(-MARKS);
     const packet = base && (await seal(this.keys, name, await pack({ kind, id, by: this.room.member, value: base, tags } satisfies Envelope)));
-    const sent = sentKey(this.room.id, name);
+    const key = sentKey(this.room.id, name);
     const watched = ["page", "card", "notebook", "exam"].includes(kind);
     if (watched && base && !this.gone) {
       const tx = (await db()).transaction("roomState", "readwrite");
-      const tries = [...((await tx.store.get(sent))?.tries ?? []).slice(-2), { tag, base }];
-      void tx.store.put({ key: sent, room: this.room.id, name: sent, rev: 0, kind: SENT, id, tries });
+      const tries = [...((await tx.store.get(key))?.tries ?? []).slice(-2), { tag, base }];
+      void tx.store.put({ key, room: this.room.id, name: key, rev: 0, kind: SENT, id, tries });
       await tx.done;
     }
     const rev = await this.upload(name, state?.rev ?? 0, packet);
     if (rev === null) return false;
-    if (page) base = rec(packPage(this.withPending(id, page) as unknown as Page));
+    if (page) {
+      // what was left out and isn't "only seen" any more has not been sent: it must not count as known
+      const sent = new Set((value!.strokes as Stroke[]).map((x) => x.id));
+      const strokes = (page.strokes as Stroke[]).filter((x) => sent.has(x.id) || this.pending.has(x.id));
+      if (strokes.length < (page.strokes as Stroke[]).length) this.touch(id), (this.again = true);
+      base = rec(packPage(this.withPending(id, { ...page, strokes }) as unknown as Page));
+    }
     const s: RoomState = { key: `${this.room.id}/${name}`, room: this.room.id, name, rev, kind, id, by: this.room.member, at: Date.now(), tags, ...(base ? { base } : { gone: true }), ...(kind === "page" && base ? this.liveOn(id) : {}) };
     this.states.set(name, s);
     for (let last: RoomState | undefined; !this.gone && last !== this.states.get(name); ) {
       const tx = (await db()).transaction("roomState", "readwrite");
       void tx.store.put((last = this.states.get(name)!));
-      if (watched) void tx.store.delete(sent);
+      if (watched) void tx.store.delete(key);
       await tx.done;
     }
     return true;
@@ -836,7 +842,7 @@ class Shared {
   }
 
   /** `arrived`: the stroke this is about, if one is being added. */
-  async live(pageId: string, change: (p: Page) => Page | null, arrived?: string) {
+  async live(pageId: string, change: (p: Page) => Page | null, arrived?: Stroke) {
     await calm();
     await applyRemote(own(async () => {
       const tx = (await db()).transaction(["pages", "roomState"], "readwrite");
@@ -845,25 +851,12 @@ class Shared {
       if (!page || page.notebookId !== this.room.id || !state?.base) return [];
       const before = unpackPage(page);
       const changed = change(before);
-      if (!changed) {
-        // Already on the page: its packet was taken in just before, or it was written here and the
-        // own message came back after a restart. Either way it is real and must not expire later.
-        if (arrived && this.pending.get(arrived)?.page === pageId && before.strokes.some((x) => x.id === arrived)) {
-          this.pending.delete(arrived);
-          if (!(state.base.strokes as Stroke[]).some((x) => x.id === arrived)) {
-            this.touch(pageId);
-            this.soon();
-          }
-          if (state.live) {
-            const { live: _live, ...rest } = state;
-            const next: RoomState = { ...rest, ...this.liveOn(pageId) };
-            void tx.objectStore("roomState").put(next);
-            this.states.set(next.name, next);
-            await tx.done;
-          }
-        }
-        return [];
-      }
+      // Nothing to add: its packet was taken in just before, or it was written here and the own
+      // message came back after a restart. Or it was taken back while this was waiting.
+      if (!changed || (arrived && this.taken.has(arrived.id))) return [];
+      // Only now, together with the page. A moment earlier, a stroke of one's own could be left out
+      // of a packet that is just being made, although it is nobody else's.
+      if (arrived) this.pending.set(arrived.id, { page: pageId, stroke: arrived, at: Date.now() });
       const after = { ...changed, updatedAt: Date.now() };
       const base = unpackPage(state.base as unknown as Page);
       const { live: _live, ...rest } = state;
@@ -874,6 +867,7 @@ class Shared {
       this.states.set(next.name, next);
       await tx.done.catch((e) => {
         if (this.states.get(next.name) === next) this.states.set(next.name, state);
+        if (arrived) this.pending.delete(arrived.id);
         throw e;
       });
       return [{ store: "pages", id: pageId, before: rec(before), after: rec(after) }];
@@ -893,8 +887,7 @@ class Shared {
     const add = (p: Page) => (p.strokes.some((x) => x.id === s.id) ? null : { ...p, strokes: [...p.strokes, s] });
     const base = looseBase([...this.states.values()].find((x) => x.kind === "page" && x.id === pageId)) as unknown as Page | null;
     if (!base || !add(base)) return; // the packet was faster
-    this.pending.set(s.id, { page: pageId, stroke: s, at: Date.now() });
-    await this.live(pageId, add, s.id);
+    await this.live(pageId, add, s);
   }
 
   /** They took it back before it was in a packet. */

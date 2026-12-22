@@ -47,7 +47,7 @@ async function device(b, s, sync, guest = false) {
   const p = await ctx.newPage();
   // WebKit reports every request that a reload or going offline breaks off
   const broken = /^(Fetch API|EventSource) cannot load \S+\/api\/\S+ due to access control checks|^Cache API operation failed: Context is stopped/;
-  p.on("pageerror", (e) => broken.test(e.message) || errors.push((e.stack || `${e.name}: ${e.message}`).split("\n").slice(0, 6).join(" | ")));
+  p.on("pageerror", (e) => broken.test(e.message) || broken.test(e.stack) || errors.push((e.stack || `${e.name}: ${e.message}`).split("\n").slice(0, 6).join(" | ")));
   await answer(p);
   if (sync) await p.addInitScript((code) => localStorage.getItem("meganotes.sync.v1") ?? localStorage.setItem("meganotes.sync.v1", JSON.stringify({ code })), sync);
   await visit(p, s.url);
@@ -182,10 +182,15 @@ async function lose(p, share, cut = "") {
   await p.evaluate(wrap);
 }
 const lost = (p) => p.evaluate(() => window.__lost);
+/** p.waitForFunction doesn't wait for async conditions (a promise counts as true), so ask by hand. */
+async function until(p, condition, what, ms = 20_000) {
+  for (const end = Date.now() + ms; !(await p.evaluate(condition)); await p.waitForTimeout(100)) if (Date.now() > end) ok(false, `${what} (${ms / 1000} s gewartet)`);
+}
 /** Until everything on screen is in the database; a busy computer takes longer. */
 const saved = async (p) => {
   await p.waitForTimeout(1100);
-  await p.waitForFunction(
+  await until(
+    p,
     async () => {
       const d = await window.__sync?.db();
       const ids = (q) => q.strokes.map((s) => s.id).sort().join();
@@ -195,8 +200,7 @@ const saved = async (p) => {
       }
       return true;
     },
-    null,
-    { timeout: 10_000, polling: 100 },
+    "nicht gespeichert",
   );
 };
 const count = (p, n, i = 0) => p.waitForFunction(([i, n]) => window.__engine.pages[i].strokes.length === n, [i, n], { timeout: 15000 }).catch(async () => ok(false, `${await strokes(p, i)} statt ${n} Striche`));
@@ -1100,6 +1104,34 @@ const tests = {
     });
     await roomSettle(a, c);
     eq([await strokes(a), await strokes(c)], [2, 2], "eigener Strich verloren");
+    // the own message comes back in the very moment in which the packet is being made
+    await lose(a, 0, "PUT");
+    await write(a, 300, 400);
+    await saved(a);
+    await lose(a, 0);
+    await a.evaluate(async () => {
+      const r = window.__rooms.get([...window.__rooms.views().keys()][0]);
+      while (r.running) await new Promise((ok) => setTimeout(ok, 20));
+      const q = window.__engine.pages[0];
+      const put = r.put.bind(r),
+        live = r.live.bind(r);
+      let heard;
+      r.live = async (...x) => (await new Promise((ok) => setTimeout(ok, 700)), live(...x)); // as if the pencil were down
+      r.put = (kind, ...rest) => {
+        if (kind === "page") heard ??= r.ink(q.id, q.strokes.at(-1));
+        return put(kind, ...rest);
+      };
+      await r.sync();
+      if (!heard) throw new Error("kein Paket");
+      await heard;
+    });
+    await roomSettle(a, c);
+    await c.evaluate(async () => {
+      const r = window.__rooms.get([...window.__rooms.views().keys()][0]);
+      for (const x of r.pending.values()) x.at -= 61_000; // what was only seen live goes away
+      await r.expire();
+    });
+    await count(c, 3);
   },
 
   async "Gemeinsam: Mitteilung, wenn die App zu ist"(b, s) {
@@ -1136,7 +1168,7 @@ const tests = {
     eq(await c.evaluate(() => window.__key), 65, "Schlüssel des Servers");
     eq(calls.map(([m]) => m), ["GET", "PUT"], "Anfragen");
     ok(calls[1][1].endpoint && calls[1][1].member, "Anmeldung unvollständig");
-    await c.waitForFunction(async () => JSON.stringify((await (await caches.match("./push-note"))?.json()) ?? {}).includes("Jens"));
+    await until(c, async () => JSON.stringify((await (await caches.match("./push-note"))?.json()) ?? {}).includes("Jens"), "keine Notiz für Mitteilungen");
     // the device says it is there, so it is not disturbed
     await c.waitForTimeout(300);
     ok(/&push=[0-9a-f]{32}$/.test(lines.at(-1)), "Leitung ohne Gerät: " + lines.at(-1));
@@ -1250,7 +1282,7 @@ const tests = {
     await roomSettle(a, c);
     eq(await pages(a), before + 1, "die neue Seite kommt nicht an");
     await a.click(".menu >> text=Als Favorit markieren");
-    await a.waitForFunction(async () => (await (await window.__sync.db()).getAll("notebooks"))[0].favorite);
+    await until(a, async () => (await (await window.__sync.db()).getAll("notebooks"))[0].favorite, "kein Favorit");
     await roomSettle(a, c);
     eq([await pages(a), await pages(c)], [before + 1, before + 1], "die neue Seite ist weg");
   },
@@ -1289,7 +1321,7 @@ const tests = {
       await saved(a);
       const id = await a.evaluate(() => window.__engine.pages[0].strokes[1].id);
       await a.evaluate(async () => window.__rooms.sync([...window.__rooms.views().keys()][0]));
-      ok((await lost(a)) > 0, "nichts verloren gegangen");
+      await until(a, () => window.__lost > 0, "nichts verloren gegangen");
       await lose(a, 0, "all"); // no contact until it is deleted
       if (restart) {
         await a.reload();
@@ -1321,7 +1353,7 @@ const tests = {
     await write(a, 300, 300);
     await saved(a);
     await sync(a).catch(() => {});
-    ok((await lost(a)) > 0, "nichts verloren gegangen");
+    await until(a, () => window.__lost > 0, "nichts verloren gegangen");
     await lose(a, 0, "all");
     await a.reload();
     await a.waitForFunction(() => window.__engine?.pages[0]?.strokes.length === 2);
@@ -1359,7 +1391,7 @@ const tests = {
     await write(a, 300, 300);
     await saved(a);
     await a.evaluate(async () => window.__rooms.sync([...window.__rooms.views().keys()][0]));
-    ok((await lost(a)) > 0, "nichts verloren gegangen");
+    await until(a, () => window.__lost > 0, "nichts verloren gegangen");
     await lose(a, 0, "all"); // from now on no contact at all
     await count(c, 2);
     await roomSettle(c);

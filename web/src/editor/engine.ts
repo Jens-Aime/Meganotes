@@ -767,6 +767,7 @@ export class NoteEngine {
   scrollToPage(index: number) {
     const l = this.layout[index];
     if (!l) return;
+    cancelAnimationFrame(this.inertiaRaf); // or a swipe that is still gliding wins
     this.offY = PAD - l.y * this.zoom;
     if (this.sideways) this.offX = this.range(index)[1];
     this.clampView();
