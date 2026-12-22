@@ -50,11 +50,13 @@ export function App() {
     if (page !== undefined) {
       await changeNotebook(id, { lastPage: page });
     }
-    location.hash = `#/nb/${encodeURIComponent(id)}`;
+    if (readHash()) history.replaceState(history.state, "", `#/nb/${encodeURIComponent(id)}`);
+    else history.pushState({ fromLibrary: true }, "", `#/nb/${encodeURIComponent(id)}`);
+    setOpenId(id);
   };
   /** another tab: replaces the history entry, so "back" still leads to the library */
   const switchTo = (id: string) => {
-    history.replaceState(null, "", `#/nb/${encodeURIComponent(id)}`);
+    history.replaceState(history.state, "", `#/nb/${encodeURIComponent(id)}`);
     setOpenId(id);
   };
   // is the AI unlocked on this device? (search and live tutor need to know, too)
@@ -75,9 +77,10 @@ export function App() {
     return () => window.removeEventListener(SHARE_EVENT, on);
   }, []);
   const close = () => {
-    if (history.length > 1 && readHash()) history.back();
-    else location.hash = "";
-    setTimeout(() => setOpenId(readHash()), 0);
+    if (history.state?.fromLibrary) return history.back();
+    // opened by a link: there is no library to go back to yet
+    history.replaceState(null, "", location.pathname + location.search);
+    setOpenId(null);
   };
 
   return (

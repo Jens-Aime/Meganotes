@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { COVER_COLORS, FOLDER_COLORS, type Folder, type Notebook } from "../model/types";
 import {
+  copyNotebook,
   createNotebook,
   deleteFolder,
   deleteNotebook,
@@ -33,7 +34,7 @@ import { SendDialog } from "../ui/SendDialog";
 import { listCards } from "../model/cards";
 import { CardsDialog } from "../ui/Cards";
 import { lastBackup } from "../model/backup";
-import { useSaveError } from "../model/saver";
+import { flushAll, useSaveError } from "../model/saver";
 import { closeTab } from "../model/tabs";
 import { takeout } from "../model/takeout";
 import { ColorDialog } from "./ColorDialog";
@@ -426,6 +427,7 @@ export function Library({
   const shareChosen = async () => {
     setBusy("PDF wird erstellt …");
     try {
+      await flushAll();
       const { exportPdf, downloadBytes, downloadBlob } = await import("../pdf/export");
       if (chosen.length === 1) downloadBytes(await exportPdf(chosen[0], await getPages(chosen[0])), `${chosen[0].title}.pdf`);
       else {
@@ -468,6 +470,19 @@ export function Library({
           await changeNotebook(nb.id, { title: t.trim(), updatedAt: Date.now() });
           void reload();
         }
+      },
+    },
+    {
+      label: "Duplizieren",
+      icon: <Icon.copy />,
+      onClick: async () => {
+        const base = nb.title.replace(/ Kopie( \d+)?$/, "") + " Kopie";
+        const taken = new Set(all.map((n) => n.title));
+        let title = base;
+        for (let i = 2; taken.has(title); i++) title = `${base} ${i}`;
+        await flushAll();
+        await copyNotebook(nb, title);
+        await reload();
       },
     },
     ...(faces.of.has(nb.id)

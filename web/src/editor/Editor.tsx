@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { Notebook, Page, Recording, TextItem, TutorMark } from "../model/types";
 import { addPages, type Binned, changeNotebook, deletePage, emptyBin, getNotebook, getPage, getPages, newPage, onRemoteChanges, saveNotebook, savePage } from "../model/db";
 import { merge, same, type Rec } from "../sync/merge";
-import { discardPage, flushAll, guard, pencil, queuePage, useSaveError } from "../model/saver";
+import { discardPage, flushAll, guard, pencil, pendingPage, queuePage, useSaveError } from "../model/saver";
 import { uid } from "../model/ids";
 import { getSettings, updateSettings, useSettings } from "../model/settings";
 import { NoteEngine, type Selection, type ToolState } from "./engine";
@@ -326,7 +326,8 @@ export function Editor({
         setMissing(true);
         return;
       }
-      const ps = await getPages(n);
+      // closed a moment ago: what couldn't be saved yet is newer
+      const ps = (await getPages(n)).map((p) => pendingPage(p.id) ?? p);
       if (!alive) return;
       n.openedAt = Date.now();
       guard(saveNotebook(n));
@@ -860,8 +861,9 @@ export function Editor({
       const o = await readOutside();
       if (!o.image && !o.text && !clip) flash("Die Zwischenablage ist leer.");
       else await pasteOutside(o);
-    } catch {
+    } catch (e) {
       if (clip) await pasteClip(); // not allowed to look
+      else if ((e as DOMException)?.name !== "NotAllowedError") flash("Die Zwischenablage lässt sich gerade nicht lesen.");
     }
   };
   const onDrop = async (e: React.DragEvent) => {

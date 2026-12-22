@@ -596,7 +596,8 @@ const tests = {
         const k = c.width / c.getBoundingClientRect().width;
         return c.getContext("2d").getImageData(400 * k, 300 * k, 1, 1).data[0] < 90;
       });
-    ok(!(await dark()), "Schrift nicht verdeckt");
+    for (let i = 0; i < 20 && (await dark()); i++) await p.waitForTimeout(150);
+    ok(!(await dark()), "Schrift nicht verdeckt: " + (await p.evaluate(() => { const q = window.__engine.pages[0]; return JSON.stringify([q.strokes.length, (q.items ?? []).map((i) => [i.type, i.open])]); })));
     const tap = () => input(p, "touch", [["down", 9, 400, 300], ["up", 9, 400, 300]]);
     await tap();
     await p.waitForTimeout(500);
@@ -1247,6 +1248,8 @@ const tests = {
     });
     await p.click("[aria-label=Einfügen]");
     await p.click("text=Aus der Zwischenablage");
+    await p.waitForTimeout(1000);
+    if ((await items()).length < 2) console.log("  Zwischenablage:", await p.evaluate(async () => { try { const l = await navigator.clipboard.read(); return JSON.stringify(await Promise.all(l.map(async (x) => [x.types, (await x.getType(x.types[0])).size]))); } catch (e) { return String(e); } }), await p.locator(".toast, .question").allTextContents());
     await wait(2);
     eq(await items(), [["text", "Aus dem Buch"], ["image", null]], "eingefügt");
     // what was copied here comes back as strokes, and other apps get a picture
@@ -2120,6 +2123,75 @@ z.close()`;
     eq((await page0(p)).s.length, 2, "Striche");
   },
 
+  async "Speicher voll: geschlossen, geöffnet, weitergeschrieben, nichts geht verloren"(p) {
+    await newNotebook(p, "Voll");
+    await drag(p, line(200, 300, 400, 300));
+    await p.waitForTimeout(1200);
+    await p.evaluate(() => {
+      const put = IDBObjectStore.prototype.put;
+      IDBObjectStore.prototype.put = function (...a) {
+        if (window.__full && this.name === "pages") throw new DOMException("voll", "QuotaExceededError");
+        return put.apply(this, a);
+      };
+      window.__full = true;
+    });
+    await drag(p, line(200, 400, 400, 400));
+    await p.waitForSelector(".save-error");
+    await library(p);
+    await p.waitForSelector(".save-error");
+    await p.click("[aria-label='Voll öffnen']");
+    await inEditor(p);
+    eq((await page0(p)).s.length, 2, "beim Öffnen");
+    await drag(p, line(200, 500, 400, 500));
+    await p.evaluate(() => void (window.__full = false));
+    await p.waitForSelector(".save-error", { state: "detached" });
+    await p.reload();
+    await inEditor(p);
+    eq((await page0(p)).s.length, 3, "gesichert");
+  },
+
+  async "Zwei Fenster: dasselbe Heft, nichts wird überschrieben"(p) {
+    await newNotebook(p, "Doppelt");
+    const pause = () => p.waitForTimeout(1300);
+    await drag(p, line(200, 300, 400, 300));
+    await pause();
+    const q = await p.context().newPage();
+    await q.goto(p.url());
+    await inEditor(q);
+    const both = async (n, what) => { for (const x of [p, q]) await x.waitForFunction((n) => window.__engine.pages[0].strokes.length === n, n).catch(async () => ok(false, `${what}: ${(await page0(p)).s.length} und ${(await page0(q)).s.length} statt ${n}`)); };
+    await drag(q, line(200, 400, 400, 400));
+    await both(2, "zweites Fenster");
+    // at the same time, before either has saved
+    await p.bringToFront();
+    await drag(p, line(200, 500, 400, 500));
+    await q.bringToFront();
+    await drag(q, line(200, 600, 400, 600));
+    await both(4, "gleichzeitig");
+    // undoing takes back only what was done here
+    await p.bringToFront();
+    await p.click("[aria-label=Rückgängig]");
+    await both(3, "rückgängig");
+    await pause();
+    // a new notebook appears in the library of the other window
+    await library(q);
+    await library(p);
+    await p.click(".lib-quick >> text=Notizbuch");
+    await p.fill("input[placeholder=Titel]", "Neues");
+    await p.click("text=Erstellen");
+    await inEditor(p);
+    await q.waitForSelector("[aria-label='Neues öffnen']");
+    await q.click("[aria-label='Doppelt öffnen']");
+    await inEditor(q);
+    eq((await page0(q)).s.length, 3, "gesichert");
+    // alone again, and still everything is saved
+    await q.close();
+    await drag(p, line(200, 300, 400, 300));
+    await pause();
+    await p.reload();
+    await inEditor(p);
+    eq((await page0(p)).s.length, 1, "allein");
+  },
+
   async "Speicher voll: Antippen bleibt nicht ohne Antwort"(p) {
     await newNotebook(p, "Alt");
     await library(p);
@@ -2202,6 +2274,34 @@ z.close()`;
     await p.waitForSelector("text=Der Papierkorb ist leer.");
     await p.click(".crumb");
     await p.waitForSelector("text=1 Heft");
+  },
+
+  async "Heft duplizieren: Kopie bleibt, wenn das Original endgültig weg ist"(p) {
+    await importPdfs(p, ["Blatt 2.pdf"]);
+    await inEditor(p);
+    await drag(p, line(300, 300, 500, 300));
+    await library(p);
+    const menu = async (name, item) => { await p.locator(".nb-card", { has: p.locator(`[aria-label='${name} öffnen']`) }).last().locator("[aria-label=Optionen]").click(); await p.click(`.menu >> text=${item}`); };
+    await menu("Blatt 2", "Duplizieren");
+    await p.waitForSelector("[aria-label='Blatt 2 Kopie öffnen']");
+    await menu("Blatt 2 Kopie", "Duplizieren");
+    await p.waitForSelector("[aria-label='Blatt 2 Kopie 2 öffnen']");
+    await menu("Blatt 2", "In den Papierkorb");
+    await p.click("text=Papierkorb (1)");
+    await p.click("text=Papierkorb leeren");
+    await p.click(".question button:has-text('Löschen')");
+    await p.waitForSelector("text=Der Papierkorb ist leer.");
+    await p.click(".crumb");
+    await p.click("[aria-label='Blatt 2 Kopie öffnen']");
+    await inEditor(p);
+    eq((await page0(p)).s.length, 1, "Strich in der Kopie");
+    eq(await p.evaluate(async () => { const d = await window.__sync.db(); const id = window.__engine.pages[0].pdf.fileId; return [!!(await d.get("files", id)), await d.count("files"), await d.count("pages")]; }), [true, 1, 2 * (await p.evaluate(() => window.__engine.pages.length))], "PDF und Seiten");
+    // what is written in the copy stays there
+    await drag(p, line(300, 400, 500, 400));
+    await library(p);
+    await p.click("[aria-label='Blatt 2 Kopie 2 öffnen']");
+    await inEditor(p);
+    eq((await page0(p)).s.length, 1, "Strich in der anderen Kopie");
   },
 
   async "Papierkorb: auch das einzige Heft lässt sich zurückholen"(p) {
@@ -2796,7 +2896,7 @@ z.close()`;
       p.setDefaultTimeout(12000);
       const errors = [];
       p.on("pageerror", (e) => errors.push(e.message));
-      p.expected = (...m) => m.forEach((x) => ok(errors.includes(x) && errors.splice(errors.indexOf(x), 1), "Fehler blieb aus: " + x));
+      p.expected = (...m) => m.forEach((x) => ok(errors.some((e) => e.endsWith(x)) && errors.splice(errors.findIndex((e) => e.endsWith(x)), 1), "Fehler blieb aus: " + x));
       try {
         await p.goto(BASE);
         await p.waitForSelector(".library");

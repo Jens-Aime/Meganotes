@@ -56,7 +56,7 @@ jobs:
           cache: npm
           cache-dependency-path: web/package-lock.json
       - run: npm ci && npm run build
-      - run: npm install --no-save playwright@1 && npx playwright install --with-deps webkit
+      - run: npm install --no-save playwright@1 && (timeout 240 npx playwright install --with-deps webkit || timeout 400 npx playwright install --with-deps webkit)
       - run: BROWSER=webkit node tests/sync.cjs
 
   # Publishes to fly.io once the GitHub secret FLY_API_TOKEN exists

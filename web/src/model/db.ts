@@ -4,6 +4,7 @@ import { A4 } from "./types";
 import { calendarPages } from "../ink/calendar";
 import { uid } from "./ids";
 import { trackChanges } from "../sync/track";
+import { tellWindows, watchWindows } from "./windows";
 import { merge, type Rec } from "../sync/merge";
 
 interface MegaDB extends DBSchema {
@@ -193,6 +194,7 @@ export function db() {
     }).then((d) => {
       opened = unwrap(d);
       trackChanges(opened);
+      tellWindows(opened);
       return d;
     });
     dbp.catch(() => (dbp = null));
@@ -239,6 +241,9 @@ export async function applyRemote(write: () => Promise<RemoteChange[]>) {
     applying = null;
   }
 }
+
+const readable = (c: RemoteChange, r?: Rec) => (r && c.store === "pages" ? (unpackPage(r as unknown as Page) as unknown as Rec) : r);
+watchWindows((changes) => void applyRemote(async () => changes.map((c) => ({ ...c, before: readable(c, c.before), after: readable(c, c.after) }))));
 
 async function rebased<T extends { id: string }>(store: string, value: T): Promise<T> {
   while (applying) {
@@ -487,6 +492,16 @@ export function newPage(
     strokes: [],
     updatedAt: Date.now(),
   };
+}
+
+/** The same notebook once more, with everything written in it. The PDF behind it is shared. */
+export async function copyNotebook(nb: Notebook, title: string): Promise<Notebook> {
+  const id = uid();
+  const now = Date.now();
+  const pages = (await getPages(nb)).map((p): Page => ({ ...p, id: uid(), notebookId: id, updatedAt: now, marks: [], strokes: p.strokes.map((s) => ({ ...s, id: uid() })), items: p.items?.map((i) => ({ ...i, id: uid() })) }));
+  const copy: Notebook = { id, title, cover: nb.cover, folderId: nb.folderId ?? null, pageIds: pages.map((p) => p.id), createdAt: now, updatedAt: now, ...(nb.made ? { made: nb.made } : {}) };
+  await addPages(copy, pages);
+  return copy;
 }
 
 export async function createNotebook(opts: {

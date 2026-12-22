@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Notebook, Page } from "../model/types";
 import { getNotebook, getPages, listFolders, listNotebooks, onRemoteChanges } from "../model/db";
+import { pendingPage } from "../model/saver";
 import { pdfLinkAt } from "../pdf/pdf";
 import { useSettings } from "../model/settings";
 import { Icon } from "../ui/icons";
@@ -92,7 +93,7 @@ export function Beside({ notebookId, livePages, onClose, onSwap }: { notebookId:
       const n = await getNotebook(id);
       if (!alive) return;
       if (!n || n.trashedAt) return choose(null);
-      const ps = await getPages(n);
+      const ps = (await getPages(n)).map((p) => pendingPage(p.id) ?? p);
       if (!alive) return;
       setNb(n);
       if (!first) return e.setPagesInPlace(ps);
