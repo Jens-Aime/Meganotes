@@ -1004,6 +1004,31 @@ export async function setPush(notebookId: string, on: boolean) {
   if (on) for (const o of rooms.values()) if (o !== s) void o.notify().catch(() => {});
 }
 
+/** Others who use the same line, see spaces.ts; by the name of their room on the server. */
+export interface Listener {
+  hear: (data: string) => void;
+  /** the line is there, or gone */
+  open: (on: boolean) => void;
+  /** closed for everybody */
+  ended: () => void;
+}
+const listening = new Map<string, Listener>();
+export function listenTo(vault: string, l: Listener) {
+  listening.set(vault, l);
+  void connect();
+  if (line.open && line.key.includes(vault)) l.open(true);
+}
+export function stopListening(vault: string) {
+  if (listening.delete(vault)) void connect();
+}
+/** Passes something on to everybody who is there right now. */
+export async function sayTo(vault: string, body: Uint8Array<ArrayBuffer>, keep: boolean) {
+  await fetch(`./api/room/${vault}/live`, { method: "POST", keepalive: true, body, headers: { "x-client": client, "content-type": "application/octet-stream", ...(keep ? { "x-keep": "1" } : {}) } }).catch(() => {});
+}
+/** The same requests with errors people understand. */
+export const askRoom = (path: string, init?: RequestInit, allow?: number[]) => call(path, init, allow).catch((e) => Promise.reject(human(e)));
+export const clientId = client;
+
 /** One line for all shared notebooks, so the library knows who is working on them. */
 const line = { es: null as EventSource | null, key: "", open: false, retry: 0 };
 
@@ -1011,6 +1036,7 @@ function hangUp() {
   line.es?.close();
   Object.assign(line, { es: null, key: "", open: false });
   clearTimeout(line.retry);
+  listening.forEach((l) => l.open(false));
   for (const s of rooms.values()) {
     if (!s.people.size) continue;
     s.people.clear();
@@ -1019,28 +1045,33 @@ function hangUp() {
 }
 
 async function connect() {
-  const all = [...rooms.values()].filter((s) => s.problem !== "ended").sort((a, b) => Number(b.opened) - Number(a.opened) || b.room.createdAt - a.room.createdAt).slice(0, 30);
+  const all = [...rooms.values()].filter((s) => s.problem !== "ended").sort((a, b) => Number(b.opened) - Number(a.opened) || b.room.createdAt - a.room.createdAt).slice(0, 30 - Math.min(listening.size, 10));
   await Promise.all(all.map((s) => s.ready.catch(() => {})));
-  if (document.visibilityState !== "visible" || !all.length) return hangUp();
+  const more = [...listening.keys()].slice(0, 10);
+  if (document.visibilityState !== "visible" || all.length + more.length === 0) return hangUp();
   // Safari counts the open line as part of the page, which would then never finish loading
   if (document.readyState !== "complete") return window.addEventListener("load", () => setTimeout(() => void connect()), { once: true });
   const device = deviceName();
-  const key = all.map((s) => s.keys.vault).sort().join() + (device && `&push=${device}`);
+  const key = [...all.map((s) => s.keys.vault), ...more].sort().join() + (device && `&push=${device}`);
   if (line.es && line.key === key) return;
   hangUp();
   const es = new EventSource(`./api/room/live?client=${client}&rooms=${key}`);
   Object.assign(line, { es, key });
-  const on = (event: string, fn: (s: Shared, data: string) => void) =>
+  const on = (event: string, fn: (s: Shared, data: string) => void, also?: (l: Listener, data: string) => void) =>
     es.addEventListener(event, (e) => {
       const [, id, data] = /^(\S+) (.*)$/.exec((e as MessageEvent<string>).data) ?? [];
       const s = [...rooms.values()].find((x) => x.keys?.vault === id);
-      if (s && line.es === es) fn(s, data);
+      if (line.es !== es) return;
+      if (s) fn(s, data);
+      const l = listening.get(id ?? "");
+      if (l) also?.(l, data);
     });
   on("rev", (s) => s.soon(60));
-  on("say", (s, data) => void s.hear(data).catch(() => {}));
-  on("end", (s) => s.soon(0));
+  on("say", (s, data) => void s.hear(data).catch(() => {}), (l, data) => l.hear(data));
+  on("end", (s) => s.soon(0), (l) => l.ended());
   es.onopen = () => {
     line.open = true;
+    listening.forEach((l) => l.open(true));
     for (const s of rooms.values()) {
       if (s.opened) void s.hello();
       s.soon(0);

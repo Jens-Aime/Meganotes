@@ -344,5 +344,7 @@ export type Person =
       /** the own address this friend knows */
       as?: string;
     }
+  /** a room for learning together, see spaces.ts */
+  | { id: string; kind: "space"; code: string; name: string; /** only whoever made it can close it for all */ kill?: string; /** who this person is in it */ member: string; createdAt: number }
   /** asked by user name, no answer yet */
   | { id: string; kind: "asked"; handle: string; token: string; at: number };

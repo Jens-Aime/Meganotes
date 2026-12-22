@@ -44,6 +44,8 @@ export interface Timer {
   held: number | null;
   /** time spent paused in this phase */
   lost: number;
+  /** joined somebody who had begun so much earlier: this time was not worked here */
+  head?: number;
   round: number;
   place: Place;
   parts: (Place & { ms: number })[];
@@ -83,9 +85,12 @@ const subscribe = (l: () => void) => {
   listeners.add(l);
   return () => listeners.delete(l);
 };
+export const getTimer = () => state.timer;
+export const onClock = (l: () => void) => subscribe(l);
 export const useClock = () => useSyncExternalStore(subscribe, () => state);
 
 export const elapsed = (t: Timer, now = Date.now()) => Math.max(0, (t.held ?? now) - t.from - t.lost);
+const worked = (t: Timer) => Math.max(0, elapsed(t) - (t.head ?? 0));
 /** length of the running phase, 0 = open end */
 export const planned = (t: Timer) => (t.phase === "work" ? t.work : restMinutes(t)) * MIN;
 function restMinutes(t: Timer) {
@@ -149,7 +154,7 @@ export function setPlace(p: Place) {
   place = p;
   if (t?.phase === "work") set({ timer: { ...closePart(t), place: p } });
 }
-function closePart(t: Timer, total = elapsed(t)): Timer {
+function closePart(t: Timer, total = worked(t)): Timer {
   const ms = total - t.parts.reduce((n, p) => n + p.ms, 0);
   if (ms <= 0) return t;
   const parts = t.parts.map((p) => ({ ...p }));
@@ -159,24 +164,25 @@ function closePart(t: Timer, total = elapsed(t)): Timer {
   return { ...t, parts };
 }
 
-export function start(r: { id: RhythmId; work: number; rest: number }) {
+/** `ago`: joining somebody who began so many milliseconds before */
+export function start(r: { id: RhythmId; work: number; rest: number }, ago = 0) {
   wakeSound();
   if (state.timer) finish();
   const last = { ...state.last, id: r.id };
   if (r.id === "eigen") Object.assign(last, { work: r.work, rest: r.rest });
   if (r.id === "timer") last.count = r.work;
-  set({ last, timer: { ...r, phase: "work", from: Date.now(), held: null, lost: 0, round: 1, place, parts: [], seen: Date.now(), rung: false } });
+  set({ last, timer: { id: r.id, work: r.work, rest: r.rest, phase: "work", from: Date.now() - ago, lost: 0, ...(ago ? { head: ago } : {}), held: null, round: 1, place, parts: [], seen: Date.now(), rung: false } });
 }
 
 /** Writes down the work of the running phase. */
 function record(t: Timer) {
   const plan = t.work * MIN;
-  const total = plan ? Math.min(elapsed(t), plan + OVERTIME) : elapsed(t);
+  const total = plan ? Math.min(worked(t), plan + OVERTIME - (t.head ?? 0)) : worked(t);
   if (total < MIN) return;
   const { parts } = closePart(t, total);
   const s: Omit<Session, "id"> = { kind: "focus", at: t.from, ms: total, parts: parts.map((p) => ({ ...p, ms: Math.min(p.ms, total) })) };
   // open end: a good stretch of work counts as finished, too
-  if (plan ? total >= plan - 1000 : total >= 15 * MIN) s.full = true;
+  if (plan && !t.head ? total >= plan - 1000 : total >= 15 * MIN) s.full = true;
   void logSession(s).catch(() => {});
 }
 
@@ -195,7 +201,7 @@ export function takeBreak() {
   record(t);
   // open end: a fifth of the time worked
   const rest = t.work ? t.rest : Math.max(3, Math.min(30, Math.round(elapsed(t) / MIN / 5)));
-  set({ timer: { ...t, rest, phase: "rest", from: Date.now(), held: null, lost: 0, parts: [], rung: false, seen: Date.now() } });
+  set({ timer: { ...t, rest, phase: "rest", from: Date.now(), head: undefined, held: null, lost: 0, parts: [], rung: false, seen: Date.now() } });
 }
 
 export function nextRound() {
@@ -203,7 +209,7 @@ export function nextRound() {
   const t = state.timer;
   if (!t) return;
   if (t.phase === "work") record(t);
-  set({ timer: { ...t, phase: "work", from: Date.now(), held: null, lost: 0, round: t.round + 1, place, parts: [], rung: false, seen: Date.now() } });
+  set({ timer: { ...t, phase: "work", from: Date.now(), head: undefined, held: null, lost: 0, round: t.round + 1, place, parts: [], rung: false, seen: Date.now() } });
 }
 
 export function finish() {

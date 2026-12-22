@@ -39,7 +39,7 @@ interface Came {
   box: string;
 }
 export type Note = Came &
-  ({ kind: "hello"; handle?: string; token?: string } | { kind: "heft"; code: string; title: string; pages: number } | { kind: "room"; code: string; title: string });
+  ({ kind: "hello"; handle?: string; token?: string } | { kind: "heft"; code: string; title: string; pages: number } | { kind: "room" | "space"; code: string; title: string });
 
 type Own = Extract<Person, { kind: "own" }>;
 type Asked = Extract<Person, { kind: "asked" }>;
@@ -286,6 +286,8 @@ export const removeFriend = (address: string) => change([], [`friend:${address}`
 export const tellFriend = (f: Friend, link: SentLink, title: string, pages: number) => drop(f.address, { kind: "heft", code: link.code, title: title.slice(0, 200), pages });
 
 export const inviteFriend = (f: Friend, code: string, title: string) => drop(f.address, { kind: "room", code, title: title.slice(0, 200) });
+/** … to a room for learning together */
+export const inviteToSpace = (f: Friend, code: string, name: string) => drop(f.address, { kind: "space", code, title: name.slice(0, 200) });
 
 async function throwAway(note: { n: number; box: string }) {
   const o = owns().find((x) => x.address === note.box);
@@ -335,13 +337,13 @@ async function understand(o: Own, n: number, plain: string, byName: boolean): Pr
     await knock(f).catch(() => {});
     return null;
   }
-  if (v.kind !== "heft" && v.kind !== "room") return null;
-  const code = typeof v.code === "string" ? readCode(v.code, v.kind === "room" ? ROOM_CODE : LENGTH) : null;
+  if (v.kind !== "heft" && v.kind !== "room" && v.kind !== "space") return null;
+  const code = typeof v.code === "string" ? readCode(v.code, v.kind === "heft" ? LENGTH : ROOM_CODE) : null;
   // under the name it has on this device
   const known = state.friends.find((x) => x.address === f.address);
   if (!code || !known) return null;
   came.name = known.name;
-  if (v.kind === "room") return { ...came, kind: "room", code, title: text(v.title, 200) || "Heft" };
+  if (v.kind !== "heft") return { ...came, kind: v.kind, code, title: text(v.title, 200) || (v.kind === "room" ? "Heft" : "Lernraum") };
   return { ...came, kind: "heft", code, title: text(v.title, 200) || "Heft", pages: Math.max(1, Math.min(5000, Math.round(Number(v.pages)) || 1)) };
 }
 

@@ -10,6 +10,8 @@ import { readInvitation, startPost } from "./model/friends";
 import { ReceiveDialog, type Arrival } from "./ui/ReceiveDialog";
 import { RoomNews } from "./ui/Together";
 import { startRooms } from "./model/rooms";
+import { startSpaces } from "./model/spaces";
+import { Cheers } from "./ui/Spaces";
 import { ClockOverlay } from "./ui/Clock";
 import { useTimerEngine } from "./model/timer";
 import { SettingsDialog } from "./ui/SettingsDialog";
@@ -87,6 +89,7 @@ export function App() {
     void refreshAccount();
     startSync();
     startRooms();
+    startSpaces();
     startUpdates();
     return startPost();
   }, []);
@@ -126,6 +129,7 @@ export function App() {
       )}
       <RecordingPill />
       <ClockOverlay />
+      <Cheers />
       <RoomNews openId={openId} onOpen={(id) => void open(id)} />
       {ready && (
         <div className="toast action">

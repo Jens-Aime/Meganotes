@@ -8,6 +8,7 @@ import type { Folder, Notebook } from "../model/types";
 import { CardsDialog } from "../ui/Cards";
 import { ClockButton, Ring, StartClock } from "../ui/Clock";
 import { Icon } from "../ui/icons";
+import { SpaceDialog, Spaces } from "../ui/Spaces";
 import { Exams } from "./Exams";
 import { Garden } from "./Garden";
 import { Grades } from "./Grades";
@@ -16,7 +17,7 @@ import { Todos } from "./Todos";
 import { askText } from "../ui/ask";
 
 /** Everything around learning: today, the clock, what is due and what has grown so far. */
-export function Learn({ folders, notebooks, onOpen, onFriends }: { folders: Folder[]; notebooks: Notebook[]; onOpen: (id: string, page?: number) => void; onFriends: () => void }) {
+export function Learn({ folders, notebooks, onOpen, onFriends, space, onSpace }: { folders: Folder[]; notebooks: Notebook[]; onOpen: (id: string, page?: number) => void; onFriends: () => void; space: string | null; onSpace: (id: string | null) => void }) {
   const sessions = useAll("sessions");
   const { timer, goal } = useClock();
   const [due, setDue] = useState<{ all: number; due: number } | null>(null);
@@ -88,6 +89,9 @@ export function Learn({ folders, notebooks, onOpen, onFriends }: { folders: Fold
           <StartClock />
         )}
       </section>
+
+      <Spaces openId={space} onOpen={onSpace} />
+      {space && <SpaceDialog id={space} onClose={() => onSpace(null)} onFriends={onFriends} />}
 
       {!!due?.all && (
         <button className="panel cards-tile" onClick={() => setCards(true)}>

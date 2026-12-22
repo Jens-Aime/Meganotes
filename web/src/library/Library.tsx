@@ -23,7 +23,8 @@ import { problemText, useSync } from "../sync/sync";
 import { readPages, searchPages, unreadPages, type Hit, type Unread } from "../model/search";
 import { getSettings } from "../model/settings";
 import { errorText, hasKey } from "../tutor/ai";
-import { accept, dismiss, useFriends } from "../model/friends";
+import { joinSpace } from "../model/spaces";
+import { accept, dismiss, useFriends, type Note } from "../model/friends";
 import { readHeft } from "../model/heft";
 import { useAccount } from "../tutor/account";
 import type { Arrival } from "../ui/ReceiveDialog";
@@ -74,6 +75,7 @@ export function Library({
 }) {
   const account = useAccount();
   const { inbox } = useFriends();
+  const [space, setSpace] = useState<string | null>(null);
   const rooms = useRooms();
   const [study, setStudy] = useState<{ scope: Scope; title: string; folderId: string | null } | null>(null);
   const [together, setTogether] = useState<string | null>(null);
@@ -705,6 +707,19 @@ export function Library({
     );
   };
 
+  const take = (x: Note) => {
+    const failed = (e: unknown) => void tell("Das hat nicht geklappt", errorOf(e));
+    if (x.kind === "hello") void accept(x).catch(failed);
+    else if (x.kind === "space")
+      void joinSpace(x.code).then((id) => {
+        dismiss(x);
+        setFolderId(null);
+        show(true);
+        setSpace(id);
+      }, failed);
+    else onReceive({ ...(x.kind === "heft" ? { code: x.code } : { room: x.code }), note: x, folderId });
+  };
+
   const grid = (children: ReactNode) => <div className="nb-grid">{children}</div>;
   const empty = notebooks !== null && all.length === 0 && folders.length === 0 && !trash;
   const top = !trash && !q && !folder;
@@ -866,10 +881,10 @@ export function Library({
               <span>
                 <b>{x.name}</b>
                 {x.kind === "hello" && x.handle && <small>@{x.handle}</small>}
-                {x.kind === "heft" ? `${x.title} · ${x.pages} ${x.pages === 1 ? "Seite" : "Seiten"}` : x.kind === "room" ? `lädt dich ein: ${x.title}` : "möchte sich mit dir verbinden"}
+                {x.kind === "heft" ? `${x.title} · ${x.pages} ${x.pages === 1 ? "Seite" : "Seiten"}` : x.kind !== "hello" ? `lädt dich ein: ${x.title}` : "möchte sich mit dir verbinden"}
               </span>
-              <button className="btn primary" onClick={() => (x.kind === "heft" ? onReceive({ code: x.code, note: x, folderId }) : x.kind === "room" ? onReceive({ room: x.code, note: x, folderId }) : void accept(x).catch((e) => tell("Das hat nicht geklappt", errorOf(e))))}>
-                {x.kind === "hello" ? "Annehmen" : "Ansehen"}
+              <button className="btn primary" onClick={() => take(x)}>
+                {x.kind === "hello" ? "Annehmen" : x.kind === "space" ? "Reingehen" : "Ansehen"}
               </button>
               <button className="icon-btn" aria-label="Ablehnen" onClick={async () => (x.kind === "hello" || (await sure(`„${x.title}“ nicht annehmen?`, "Ablehnen"))) && dismiss(x)}>
                 <Icon.close />
@@ -901,7 +916,7 @@ export function Library({
           </div>
         )}
         {notebooks === null ? null : studying ? (
-          <Learn folders={folders} notebooks={all} onOpen={onOpen} onFriends={() => onReceive({ tab: "me" })} />
+          <Learn folders={folders} notebooks={all} onOpen={onOpen} onFriends={() => onReceive({ tab: "me" })} space={space} onSpace={setSpace} />
         ) : trash ? (
           binned.length ? (
             grid(binned.map(card))
