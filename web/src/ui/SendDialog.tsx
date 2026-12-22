@@ -1,13 +1,16 @@
 import { useEffect, useRef, useState } from "react";
 import { getNotebook } from "../model/db";
+import { tellFriend, useFriends, type Friend } from "../model/friends";
 import { makeHeft, packHeft, wasSent } from "../model/heft";
 import { deleteLink, linkFor, sendLink, sentLinks, showLinkCode, SignInNeeded, type SentLink } from "../model/links";
 import type { Notebook } from "../model/types";
 import { downloadBytes, exportPdf } from "../pdf/export";
 import { SignIn } from "../tutor/SignIn";
 import { refreshAccount, useAccount } from "../tutor/account";
+import { Avatar } from "./Friends";
 import { Icon } from "./icons";
 import { Dialog } from "./Menu";
+import { Qr } from "./Qr";
 
 const day = (t: number) => new Date(t).toLocaleDateString("de-DE", { day: "numeric", month: "long" });
 
@@ -28,8 +31,14 @@ export function HeftHead({ nb }: { nb: Pick<Notebook, "title" | "cover" | "pageI
 }
 
 /** Sends a notebook so that others can go on writing in it. */
-export function SendDialog({ notebookId, onClose }: { notebookId: string; onClose: () => void }) {
+export function SendDialog({ notebookId, onClose, onFriends }: { notebookId: string; onClose: () => void; onFriends: () => void }) {
   const account = useAccount();
+  const { friends } = useFriends();
+  /** friends who have it already */
+  const [sent, setSent] = useState<string[]>([]);
+  const [sending, setSending] = useState<string | null>(null);
+  /** one upload is enough for several friends */
+  const upload = useRef<SentLink | null>(null);
   const [nb, setNb] = useState<Notebook | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -58,8 +67,19 @@ export function SendDialog({ notebookId, onClose }: { notebookId: string; onClos
   };
   const asLink = () =>
     run("Wird hochgeladen …", async () => {
-      setLink(await sendLink(notebookId));
+      setLink((upload.current ??= await sendLink(notebookId)));
       setSignIn(false);
+    });
+  const toFriend = (f: Friend) =>
+    run("", async () => {
+      setSending(f.address);
+      try {
+        upload.current ??= await sendLink(notebookId);
+        await tellFriend(f, upload.current, nb!.title, nb!.pageIds.length);
+        setSent((s) => [...s, f.address]);
+      } finally {
+        setSending(null);
+      }
     });
   const asFile = () =>
     run("Datei wird erstellt …", async () => {
@@ -86,15 +106,18 @@ export function SendDialog({ notebookId, onClose }: { notebookId: string; onClos
     void run("Wird gelöscht …", async () => {
       await deleteLink(l);
       setOld(sentLinks(notebookId));
+      if (upload.current?.code === l.code) upload.current = null;
       if (link?.code === l.code) setLink(null);
     });
   const earlier = old.filter((l) => l.code !== link?.code);
+  const done = !!link || sent.length > 0;
 
   return (
-    <Dialog title="Senden" onClose={onClose} cancel={!link} footer={link ? <button className="link strong" onClick={onClose}>Fertig</button> : undefined}>
+    <Dialog title="Senden" onClose={onClose} cancel={!done} footer={done ? <button className="link strong" onClick={onClose}>Fertig</button> : undefined}>
       {nb && <HeftHead nb={nb} />}
       {link ? (
         <div className="send-link">
+          <Qr value={linkFor(link.code)} label="QR-Code zum Heft" />
           <output className="link-code">{showLinkCode(link.code)}</output>
           <div className="row">
             {"share" in navigator && (
@@ -111,6 +134,28 @@ export function SendDialog({ notebookId, onClose }: { notebookId: string; onClos
           </div>
         </div>
       ) : (
+        <>
+        {account.share && (
+          <div className="send-friends">
+            {friends.map((f) => (
+              <button key={f.address} disabled={busy !== null || sent.includes(f.address) || !nb} onClick={() => void toFriend(f)} aria-label={`An ${f.name} senden`} className={sending === f.address ? "busy" : ""}>
+                <Avatar {...f} />
+                {sent.includes(f.address) && (
+                  <i>
+                    <Icon.check />
+                  </i>
+                )}
+                <span>{f.name}</span>
+              </button>
+            ))}
+            <button onClick={onFriends} aria-label="Freund hinzufügen">
+              <span className="avatar new">
+                <Icon.plus />
+              </span>
+              <span>Freund</span>
+            </button>
+          </div>
+        )}
         <div className="send-ways">
           {account.share && (
             <button className="send-way" disabled={!!busy} onClick={() => void asLink()}>
@@ -125,6 +170,7 @@ export function SendDialog({ notebookId, onClose }: { notebookId: string; onClos
             <small>PDF, das in Meganotes ein Heft bleibt</small>
           </button>
         </div>
+        </>
       )}
       {signIn && !account.maySend && <SignIn />}
       {busy && (

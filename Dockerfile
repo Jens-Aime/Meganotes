@@ -9,7 +9,7 @@ RUN npm run build
 FROM node:22-alpine
 ENV NODE_ENV=production
 WORKDIR /srv
-COPY server/server.mjs server/share.mjs server/sync.mjs ./
+COPY server/server.mjs server/box.mjs server/share.mjs server/sync.mjs ./
 COPY --from=build /app/dist ./public
 # starts as root only to take over the volume, then runs as "node" (1000)
 ENV RUN_AS=1000

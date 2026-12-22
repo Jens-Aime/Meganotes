@@ -6,7 +6,7 @@ import { getNotebook, saveNotebook } from "./model/db";
 import { refreshAccount } from "./tutor/account";
 import { RecordingPill } from "./editor/Audio";
 import { startSync } from "./sync/sync";
-import { readLink } from "./model/links";
+import { readInvitation, startPost } from "./model/friends";
 import { ReceiveDialog, type Arrival } from "./ui/ReceiveDialog";
 import { SettingsDialog } from "./ui/SettingsDialog";
 import { applyUpdate, dismissUpdate, startUpdates, useUpdate } from "./update";
@@ -16,12 +16,12 @@ function readHash(): string | null {
   return m ? decodeURIComponent(m[1]) : null;
 }
 
-/** …#heft=CODE. Taken out of the address at once, so it doesn't stay in the history. */
+/** …#heft=CODE or …#freund=CODE&name=… Taken out of the address at once, so it doesn't stay in the history. */
 function arrivedLink(): Arrival | null {
-  if (!/^#heft=/i.test(location.hash)) return null;
-  const code = readLink(location.hash);
+  if (!/^#(heft|freund)=/i.test(location.hash)) return null;
+  const s = readInvitation(location.hash);
   history.replaceState(null, "", location.pathname + location.search);
-  return code ? { code } : {};
+  return s ?? {};
 }
 
 export function App() {
@@ -57,6 +57,7 @@ export function App() {
     void refreshAccount();
     startSync();
     startUpdates();
+    return startPost();
   }, []);
   const update = useUpdate();
   const [ready, setReady] = useState<File[] | null>(null);
@@ -74,13 +75,13 @@ export function App() {
   return (
     <>
       {openId ? (
-        <Editor key={openId} notebookId={openId} onClose={close} onSwitch={switchTo} onOpenSettings={() => setSettingsOpen(true)} />
+        <Editor key={openId} notebookId={openId} onClose={close} onSwitch={switchTo} onOpenSettings={() => setSettingsOpen(true)} onFriends={() => setArrival({ tab: "me" })} />
       ) : (
         <Library onOpen={open} onOpenSettings={() => setSettingsOpen(true)} onReceive={setArrival} />
       )}
       {arrival && (
         <ReceiveDialog
-          key={arrival.code ?? "neu"}
+          key={arrival.code ?? arrival.friend?.address ?? "neu"}
           arrival={arrival}
           onClose={() => setArrival(null)}
           onOpen={(id, page) => {

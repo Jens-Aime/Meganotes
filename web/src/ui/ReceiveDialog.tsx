@@ -1,132 +1,212 @@
 import { useEffect, useRef, useState } from "react";
+import { befriend, dismiss, knock, readInvitation, useFriends, type Friend, type Note } from "../model/friends";
 import { ownHeft, takeHeft, type Heft } from "../model/heft";
-import { fetchLink, readLink, showLinkCode } from "../model/links";
+import { fetchLink, linkFor } from "../model/links";
 import { saveErrorText } from "../model/saver";
+import { AskName, Avatar, MyCode } from "./Friends";
 import { Icon } from "./icons";
 import { Dialog } from "./Menu";
+import { Scanner } from "./Qr";
 import { HeftHead } from "./SendDialog";
 
-/** what to receive: nothing yet, a link or a notebook from a file */
+/** what to receive: nothing yet, a link, a notebook from a file or a new friend */
 export interface Arrival {
   code?: string;
   heft?: Heft;
+  friend?: Friend;
+  /** the note it came with */
+  note?: Note;
   folderId?: string | null;
+  tab?: "scan" | "me";
 }
 
 /** On the iPad a link opens in Safari, which knows nothing of the app on the home screen. */
 const besideApp = () => navigator.maxTouchPoints > 1 && !(navigator as Navigator & { standalone?: boolean }).standalone && !matchMedia("(display-mode: standalone)").matches;
 
 export function ReceiveDialog({ arrival, onOpen, onClose }: { arrival: Arrival; onOpen: (id: string, page: number) => void; onClose: () => void }) {
+  const { me } = useFriends();
+  const [tab, setTab] = useState(arrival.tab ?? "scan");
   const [text, setText] = useState("");
+  const [code, setCode] = useState(arrival.code);
   const [heft, setHeft] = useState<Heft | null>(null);
+  const [friend, setFriend] = useState<Friend | null>(null);
+  const [added, setAdded] = useState(false);
   const [own, setOwn] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [camera, setCamera] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const started = useRef(false);
 
+  const run = async (work: () => Promise<void>) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await work();
+    } catch (e) {
+      setError((e as DOMException)?.name === "QuotaExceededError" ? saveErrorText(e).split(".")[0] + "." : e instanceof Error && e.message ? e.message : "Das hat nicht geklappt. Bitte versuch es noch einmal.");
+    }
+    setBusy(false);
+  };
   const show = async (h: Heft) => {
     setOwn(!!(await ownHeft(h)));
     setHeft(h);
   };
-  const fetchIt = async (input: string) => {
-    const code = readLink(input);
-    if (!code) return setError("Das ist kein Link zu einem Heft.");
-    setBusy(true);
-    setError(null);
-    try {
-      await show(await fetchLink(code));
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    }
-    setBusy(false);
+  const fetchIt = (c: string) =>
+    run(async () => {
+      setCode(c);
+      await show(await fetchLink(c));
+    });
+  const meet = (f: Friend) =>
+    run(async () => {
+      await knock(f);
+      setFriend(f);
+    });
+  /** Returns false if it means nothing to us. */
+  const take = (input: string) => {
+    const s = readInvitation(input);
+    if (!s) return false;
+    void ("code" in s ? fetchIt(s.code) : meet(s.friend));
+    return true;
+  };
+  const typed = (input: string) => {
+    if (!take(input)) setError("Das ist kein Link zu einem Heft.");
   };
   useEffect(() => {
     if (started.current) return;
     started.current = true;
-    if (arrival.heft) void show(arrival.heft);
+    if (arrival.heft) void run(() => show(arrival.heft!));
     else if (arrival.code) void fetchIt(arrival.code);
+    else if (arrival.friend) void meet(arrival.friend);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const take = async (separate: boolean) => {
-    if (!heft || busy) return;
-    setBusy(true);
-    setError(null);
-    try {
-      const { id, page } = await takeHeft(heft, { separate, folderId: arrival.folderId ?? null });
+  const keep = (separate: boolean) =>
+    run(async () => {
+      const { id, page } = await takeHeft(heft!, { separate, folderId: arrival.folderId ?? null });
+      if (arrival.note) dismiss(arrival.note);
       onOpen(id, page);
-    } catch (e) {
-      setBusy(false);
-      setError((e as DOMException)?.name === "QuotaExceededError" ? saveErrorText(e).split(".")[0] + "." : "Das hat nicht geklappt. Bitte versuch es noch einmal.");
-    }
-  };
+    });
   const paste = async () => {
     const t = await navigator.clipboard.readText().catch(() => "");
     if (!t) return;
     setText(t);
-    void fetchIt(t);
+    typed(t);
   };
+  const forApp = (link: string) =>
+    besideApp() && (
+      <div className="for-app">
+        <span>In der Meganotes-App öffnen</span>
+        <button className="btn" onClick={() => void navigator.clipboard.writeText(link).then(() => setCopied(true), () => {})}>
+          {copied ? <Icon.check /> : <Icon.copy />} Kopieren
+        </button>
+      </div>
+    );
 
-  return (
-    <Dialog title="Heft empfangen" onClose={onClose}>
-      {heft ? (
+  const waiting = busy && !heft && !friend;
+  const direct = !!(arrival.code || arrival.heft || arrival.friend);
+  const body = () => {
+    if (heft)
+      return (
         <>
           <HeftHead nb={heft.notebook} />
           <div className="row heft-actions">
-            <button className={"btn primary" + (own ? "" : " wide")} disabled={busy} onClick={() => void take(false)}>
+            <button className={"btn primary" + (own ? "" : " wide")} disabled={busy} onClick={() => void keep(false)}>
               {own ? "Mit meinem Heft zusammenführen" : "Öffnen"}
             </button>
             {own && (
-              <button className="btn" disabled={busy} onClick={() => void take(true)}>
+              <button className="btn" disabled={busy} onClick={() => void keep(true)}>
                 Als eigenes Heft
               </button>
             )}
           </div>
-          {arrival.code && besideApp() && (
-            <div className="for-app">
-              <span>Code für die Meganotes-App</span>
-              <button className="btn" onClick={() => void navigator.clipboard.writeText(showLinkCode(arrival.code!)).then(() => setCopied(true), () => {})}>
-                {copied ? <Icon.check /> : <Icon.copy />} {showLinkCode(arrival.code)}
-              </button>
-            </div>
-          )}
+          {arrival.code && !arrival.note && code && forApp(linkFor(code))}
         </>
-      ) : arrival.code && !error ? (
+      );
+    if (friend)
+      return (
+        <div className="meet">
+          <Avatar {...friend} />
+          <b>{friend.name}</b>
+          {added ? (
+            <Icon.check />
+          ) : me ? (
+            <button className="btn primary wide" disabled={busy} onClick={() => void run(async () => (await befriend(friend), setAdded(true)))}>
+              Als Freund hinzufügen
+            </button>
+          ) : (
+            <AskName />
+          )}
+          {!added && arrival.friend && forApp(`${new URL("./", document.baseURI).href.split("#")[0]}#freund=${friend.address}&name=${encodeURIComponent(friend.name)}`)}
+        </div>
+      );
+    if (waiting)
+      return (
         <p className="hint" role="status">
           Wird geladen …
         </p>
-      ) : (
-        !arrival.heft && (
-          <form
-            className="row"
-            onSubmit={(e) => {
-              e.preventDefault();
-              if (text.trim()) void fetchIt(text);
-            }}
-          >
-            <input
-              className="text-input receive-code"
-              placeholder="Link oder Code"
-              aria-label="Link oder Code"
-              autoComplete="off"
-              autoCapitalize="characters"
-              spellCheck={false}
-              value={text}
-              onChange={(e) => setText(e.target.value)}
-            />
-            {text.trim() ? (
-              <button className="btn primary" disabled={busy}>
-                {busy ? "Wird geladen …" : "Weiter"}
-              </button>
-            ) : (
-              <button type="button" className="btn primary" onClick={() => void paste()}>
-                <Icon.paste /> Einsetzen
-              </button>
-            )}
-          </form>
-        )
-      )}
+      );
+    if (direct) return null;
+    return (
+      <>
+        <div className="seg receive-tabs" role="tablist">
+          <button role="tab" aria-selected={tab === "scan"} className={"seg-btn" + (tab === "scan" ? " active" : "")} onClick={() => (setTab("scan"), setError(null))}>
+            Scannen
+          </button>
+          <button role="tab" aria-selected={tab === "me"} className={"seg-btn" + (tab === "me" ? " active" : "")} onClick={() => (setTab("me"), setError(null))}>
+            Mein Code
+          </button>
+        </div>
+        {tab === "me" ? (
+          <MyCode />
+        ) : (
+          <>
+            {camera ? <p className="hint">{camera}</p> : !error && <Scanner onRead={take} onError={setCamera} />}
+            <form
+              className="row"
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (text.trim()) typed(text);
+              }}
+            >
+              <input
+                className="text-input receive-code"
+                placeholder="Link oder Code"
+                aria-label="Link oder Code"
+                autoComplete="off"
+                autoCapitalize="characters"
+                spellCheck={false}
+                value={text}
+                onChange={(e) => (setText(e.target.value), setError(null))}
+              />
+              {text.trim() ? (
+                <button className="btn primary">Weiter</button>
+              ) : (
+                <button type="button" className="btn" onClick={() => void paste()}>
+                  <Icon.paste /> Einsetzen
+                </button>
+              )}
+            </form>
+          </>
+        )}
+      </>
+    );
+  };
+
+  return (
+    <Dialog
+      title={friend ? "Neuer Freund" : tab === "me" && !direct && !heft ? "Mein Code" : "Empfangen"}
+      onClose={onClose}
+      cancel={!added && !(tab === "me" && !heft && !friend)}
+      footer={
+        added || (tab === "me" && !heft && !friend) ? (
+          <button className="link strong" onClick={onClose}>
+            Fertig
+          </button>
+        ) : undefined
+      }
+    >
+      {body()}
       {error && (
         <p className="hint error" role="alert">
           {error}

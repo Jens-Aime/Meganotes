@@ -1305,7 +1305,8 @@ const tests = {
     const send = async (q, name) => {
       await q.click("[aria-label=Exportieren]");
       await q.click(".menu >> text=Heft senden");
-      ok((await q.locator(".send-way").count()) === 1, "Link ohne Server angeboten");
+      const share = await q.evaluate(() => fetch("./api/status").then((r) => r.json()).then((r) => !!r.share, () => false));
+      ok((await q.locator(".send-way").count()) === (share ? 2 : 1), "Link nur mit Server");
       const [dl] = await Promise.all([q.waitForEvent("download"), q.click(".send-way:has-text('Datei')")]);
       await dl.saveAs(file(name));
     };

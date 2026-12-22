@@ -352,6 +352,40 @@ test("Senden: weitergeben ohne Zugangscode, zurückziehen, Neustart überstehen"
   assert.equal(readdirSync(join(data, "shares")).length, 1);
 });
 
+test("Freunde: Zettel einwerfen darf, wer den Briefkasten kennt, lesen nur der Besitzer", async () => {
+  const { s, data, cookie } = await syncServer();
+  const go = (method, id, { cookie: c = "", body, ...h } = {}) => fetch(`${s.url}/api/box/${id}`, { method, headers: { "sec-fetch-site": "same-origin", cookie: c, ...h }, body });
+  const read = { "x-read": "lesen" };
+  assert.equal((await go("PUT", ID(1), { "x-read": HASH("lesen") })).status, 401, "ohne Anmeldung angelegt");
+  assert.equal((await go("PUT", ID(1), { cookie, "x-read": "kurz" })).status, 400);
+  for (let i = 0; i < 2; i++) assert.equal((await go("PUT", ID(1), { cookie, "x-read": HASH("lesen") })).status, 200);
+  assert.equal((await go("PUT", ID(1), { cookie, "x-read": HASH("fremd") })).status, 409, "übernommen");
+  // knocking on a door that isn't there opens nothing
+  const none = await go("GET", ID(9));
+  assert.deepEqual([none.status, none.headers.get("set-cookie")], [404, null]);
+  assert.equal((await go("POST", ID(1), { body: "x" })).status, 401);
+  const pass = (await go("GET", ID(1))).headers.get("set-cookie").split(";")[0];
+  assert.equal((await go("POST", ID(1), { cookie: pass, body: "eins" })).status, 200);
+  assert.equal((await go("POST", ID(1), { cookie: pass, body: "zwei" })).status, 200);
+  assert.equal((await go("POST", ID(1), { cookie: pass, body: "x".repeat(5000) })).status, 413);
+  assert.equal((await go("POST", ID(1), { cookie: pass, body: "x", "sec-fetch-site": "cross-site" })).status, 403);
+  for (const k of ["falsch", HASH("lesen")]) for (const [m, p] of [["GET", ID(1)], ["DELETE", ID(1) + "/1"], ["DELETE", ID(1)]]) assert.equal((await go(m, p, { cookie, "x-read": k })).status, 403, m + k);
+  const list = async (srv = s) => (await (await fetch(`${srv.url}/api/box/${ID(1)}`, { headers: read })).json()).notes;
+  assert.deepEqual((await list()).map((x) => Buffer.from(x.body, "base64").toString()), ["eins", "zwei"]);
+  // only notes of the own box
+  await go("PUT", ID(2), { cookie, "x-read": HASH("b") });
+  assert.equal((await go("DELETE", ID(2) + "/1", { "x-read": "b" })).status, 200);
+  assert.equal((await list()).length, 2);
+  assert.equal((await go("DELETE", ID(1) + "/1", read)).status, 200);
+  const s2 = await start({ DATA_DIR: data });
+  assert.equal((await list(s2)).length, 1);
+  const codes = [];
+  for (let i = 0; i < 100; i++) codes.push((await go("POST", ID(1), { cookie: pass, body: "voll" })).status);
+  assert.deepEqual([codes[98], codes[99]], [200, 507]);
+  assert.equal((await go("DELETE", ID(1), read)).status, 200);
+  assert.equal((await go("POST", ID(1), { cookie: pass, body: "x" })).status, 404);
+});
+
 test("Senden: fremde Seiten, falsche Namen, zu große und abgelaufene Hefte", async () => {
   const { s, data, go } = await shareServer();
   const kill = { "x-kill": HASH("a") };

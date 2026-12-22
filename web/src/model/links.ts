@@ -44,7 +44,7 @@ function store(l: SentLink[]) {
 }
 export const sentLinks = (notebookId: string) => links().filter((l) => l.notebookId === notebookId).sort((a, b) => b.at - a.at);
 
-const sha = async (s: string) => [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s)))].map((x) => x.toString(16).padStart(2, "0")).join("");
+export const sha = async (s: string) => [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s)))].map((x) => x.toString(16).padStart(2, "0")).join("");
 
 async function call(id: string, init: RequestInit = {}) {
   let r: Response;

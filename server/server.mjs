@@ -18,6 +18,7 @@ import { createServer } from "node:http";
 import { extname, join, relative, sep } from "node:path";
 import { Readable } from "node:stream";
 import { gzipSync } from "node:zlib";
+import { openBoxes } from "./box.mjs";
 import { openShares } from "./share.mjs";
 import { openStore } from "./sync.mjs";
 
@@ -52,11 +53,13 @@ if (ROOT_USER && env.RUN_AS) {
 }
 
 let store = null,
-  shares = null;
+  shares = null,
+  boxes = null;
 if (env.DATA_DIR) {
   try {
     const options = env.KEEP_FREE_MB ? { keepFree: Number(env.KEEP_FREE_MB) * 1024 * 1024 } : {};
     store = await openStore(env.DATA_DIR, options);
+    boxes = await openBoxes(env.DATA_DIR);
     shares = await openShares(env.DATA_DIR, env.SHARE_GUEST_MB ? { ...options, guestMax: Number(env.SHARE_GUEST_MB) * 1024 * 1024 } : options);
   } catch (e) {
     // the app itself has to work without it
@@ -123,7 +126,7 @@ const SECURITY = {
   "x-content-type-options": "nosniff",
   "x-frame-options": "DENY",
   "referrer-policy": "no-referrer",
-  "permissions-policy": "camera=(), geolocation=(), payment=(), usb=(), microphone=(self)",
+  "permissions-policy": "camera=(self), geolocation=(), payment=(), usb=(), microphone=(self)",
   "cross-origin-opener-policy": "same-origin",
   "cross-origin-resource-policy": "same-origin",
   "strict-transport-security": "max-age=31536000",
@@ -199,7 +202,7 @@ function limiter(max, windowMs) {
   };
 }
 
-async function readBody(req, max) {
+async function readBytes(req, max) {
   if (Number(req.headers["content-length"] ?? 0) > max) throw Object.assign(new Error("too large"), { status: 413 });
   const chunks = [];
   let size = 0;
@@ -208,8 +211,13 @@ async function readBody(req, max) {
     if (size > max) throw Object.assign(new Error("too large"), { status: 413 });
     chunks.push(c);
   }
+  return Buffer.concat(chunks);
+}
+
+async function readBody(req, max) {
+  const bytes = await readBytes(req, max);
   try {
-    return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    return JSON.parse(bytes.toString("utf8"));
   } catch {
     throw Object.assign(new Error("invalid json"), { status: 400 });
   }
@@ -453,6 +461,21 @@ async function share(req, res, url) {
   }
 }
 
+const boxesPerIp = limiter(3000, 10 * MINUTE);
+
+async function box(req, res, url) {
+  if (!boxes || !LOGIN) return send(res, 503, { error: "Freunde sind auf dem Server nicht eingerichtet." });
+  const ip = req.headers["fly-client-ip"] ?? req.socket.remoteAddress;
+  if (!boxesPerIp(ip)) return send(res, 429, { error: "Der Server ist gerade beschäftigt." });
+  const known = !!session(req) || !!pass(req);
+  await boxes.handle(req, res, url, send, {
+    known,
+    readBytes,
+    // knowing somebody's box is like having been sent something by them
+    visited: () => known || setCookie(res, newPass(), SESSION_DAYS * 86400, PASS),
+  });
+}
+
 // ------------------------------------------------------------------ routes
 
 /** Requests that change something must come from our own page. */
@@ -487,6 +510,10 @@ const server = createServer(async (req, res) => {
       if (req.method !== "GET" && !sameOrigin(req)) return send(res, 403, { error: "Nicht erlaubt" });
       return await share(req, res, url);
     }
+    if (path.startsWith("/api/box/")) {
+      if (req.method !== "GET" && !sameOrigin(req)) return send(res, 403, { error: "Nicht erlaubt" });
+      return await box(req, res, url);
+    }
     if (req.method !== "POST") return send(res, 405, { error: "Nicht erlaubt" });
     if (!sameOrigin(req)) return send(res, 403, { error: "Nicht erlaubt" });
     if (path === "/api/login") return await login(req, res);
@@ -506,4 +533,4 @@ server.requestTimeout = 5 * MINUTE;
 server.headersTimeout = 20_000;
 server.keepAliveTimeout = 65_000; // longer than the browser waits, so no request hits a closing connection
 server.listen(Number(env.PORT ?? 8080), () => console.log(`Meganotes on port ${server.address().port}, AI ${AI ? "on" : "off"}, syncing ${store ? "on" : "off"}`));
-for (const s of ["SIGTERM", "SIGINT"]) process.on(s, () => (server.close(() => (store?.close(), shares?.close(), process.exit(0))), setTimeout(() => process.exit(0), 8000).unref()));
+for (const s of ["SIGTERM", "SIGINT"]) process.on(s, () => (server.close(() => (store?.close(), shares?.close(), boxes?.close(), process.exit(0))), setTimeout(() => process.exit(0), 8000).unref()));

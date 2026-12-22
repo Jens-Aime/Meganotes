@@ -94,11 +94,13 @@ export function Editor({
   onClose,
   onSwitch,
   onOpenSettings,
+  onFriends,
 }: {
   notebookId: string;
   onClose: () => void;
   onSwitch: (notebookId: string) => void;
   onOpenSettings: () => void;
+  onFriends: () => void;
 }) {
   const settings = useSettings();
   const hostRef = useRef<HTMLDivElement>(null);
@@ -1408,7 +1410,7 @@ export function Editor({
           </div>
         </Dialog>
       )}
-      {sending && <SendDialog notebookId={notebookId} onClose={() => setSending(false)} />}
+      {sending && <SendDialog notebookId={notebookId} onClose={() => setSending(false)} onFriends={() => (setSending(false), onFriends())} />}
       {graph && (
         <Popover anchor={graph} onClose={() => setGraph(null)} width={Math.min(440, window.innerWidth - 24)}>
           <GraphForm

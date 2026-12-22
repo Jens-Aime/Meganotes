@@ -143,6 +143,22 @@ async function receive(p, link, button) {
   await p.click(`.dialog button:has-text('${button}')`);
   await p.waitForFunction(() => window.__engine?.pages.length > 0);
 }
+/** A film of a QR code for the pretended camera. */
+function film(name, text) {
+  const qrcode = require("qrcode-generator");
+  const q = qrcode(0, "M");
+  q.addData(text);
+  q.make();
+  const n = q.getModuleCount(),
+    [w, h, k] = [640, 480, 8];
+  const luma = Buffer.alloc(w * h, 210);
+  const [x0, y0] = [(w - n * k) >> 1, (h - n * k) >> 1];
+  for (let y = 0; y < n * k; y++) for (let x = 0; x < n * k; x++) if (q.isDark((y / k) | 0, (x / k) | 0)) luma[(y + y0) * w + x + x0] = 30;
+  const frame = Buffer.concat([Buffer.from("FRAME\n"), luma, Buffer.alloc((w * h) / 2, 128)]);
+  const f = path.join(tmp, name);
+  fs.writeFileSync(f, Buffer.concat([Buffer.from(`YUV4MPEG2 W${w} H${h} F10:1 Ip A1:1 C420jpeg\n`), frame, frame, frame]));
+  return f;
+}
 /** All strokes of a notebook, page by page. */
 const ink = (p) => p.evaluate(() => window.__engine.pages.map((x) => x.strokes.map((s) => s.id).sort()));
 const eraseFirst = (p, i = 0) =>
@@ -552,6 +568,107 @@ const tests = {
     await library(d);
     const books = (await dump(d)).notebooks;
     eq([books.length, new Set(books.flatMap((n) => n.pageIds)).size], [2, 4], "eigene Kopie teilt sich Seiten");
+  },
+
+  async "Freunde: einmal scannen, dann genügt ein Tipp auf den Namen"(b, s) {
+    const [a, x] = await Promise.all([device(b, s), device(b, s, null, true)]);
+    const myCode = async (p, name) => {
+      await p.click(".library button:has-text('mpfangen')");
+      await p.click("text=Mein Code");
+      await p.fill("[aria-label='Dein Name']", name);
+      await p.click(".dialog button:has-text('Weiter')");
+      await p.waitForSelector("[aria-label='Mein QR-Code']");
+      return p.evaluate(() => {
+        const { me } = JSON.parse(localStorage.getItem("meganotes.friends.v1"));
+        return `${location.origin}/#freund=${me.address}&name=${encodeURIComponent(me.name)}`;
+      });
+    };
+    const invitation = await myCode(a, "Lena <3");
+    // the second one has no access code and scans with the camera
+    let c, own;
+    if (process.env.BROWSER) c = await device(b, s, null, true);
+    else {
+      own = await playwright.chromium.launch({ args: ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream", `--use-file-for-fake-video-capture=${film("lena.y4m", invitation)}`] });
+      c = await device(own, s, null, true);
+    }
+    await c.click(".library button:has-text('mpfangen')");
+    if (process.env.BROWSER) {
+      await c.fill("[aria-label='Link oder Code']", invitation);
+      await c.click(".dialog button:has-text('Weiter')");
+    }
+    await c.waitForSelector(".meet b:has-text('Lena <3')");
+    await c.fill("[aria-label='Dein Name']", "Mia");
+    await c.click(".dialog button:has-text('Weiter')");
+    await c.click("text=Als Freund hinzufügen");
+    await c.click(".dialog >> text=Fertig");
+    // appears next to the code that has just been scanned
+    await a.click(".my-code .post:has-text('Mia') >> text=Annehmen");
+    await a.waitForSelector(".friend-list:has-text('Mia')");
+    await a.click(".dialog >> text=Fertig");
+    // from now on: one tap
+    await create(a, "Bio");
+    await write(a, 300, 200);
+    await saved(a);
+    await a.click("[aria-label=Exportieren]");
+    await a.click(".menu >> text=Heft senden");
+    await a.click("[aria-label='An Mia senden']");
+    await a.waitForSelector(".send-friends i");
+    await a.click(".dialog >> text=Fertig");
+    const post = (p) => p.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    await post(c);
+    await c.click(".post:has-text('Bio') >> text=Ansehen");
+    await c.click(".dialog button:has-text('Öffnen')");
+    await c.waitForFunction(() => window.__engine?.pages[0]?.strokes.length === 1);
+    await write(c, 300, 300);
+    await saved(c);
+    await c.click("[aria-label=Exportieren]");
+    await c.click(".menu >> text=Heft senden");
+    await c.click("[aria-label='An Lena <3 senden']");
+    await c.waitForSelector(".send-friends i");
+    await c.click(".dialog >> text=Fertig");
+    await library(c);
+    await c.waitForTimeout(300);
+    eq(await c.locator(".post").count(), 0, "erledigte Post liegt noch da");
+    await library(a);
+    await post(a);
+    await a.click(".post:has-text('Mia') >> text=Ansehen");
+    await a.click(".dialog button:has-text('zusammenführen')");
+    await a.waitForFunction(() => window.__engine?.pages[0]?.strokes.length === 2);
+    await library(a);
+    // a stranger who got hold of the address can ask, but not send
+    await x.goto("about:blank");
+    await x.goto(invitation);
+    await x.fill("[aria-label='Dein Name']", "Fremd");
+    await x.click(".dialog button:has-text('Weiter')");
+    await x.click("text=Als Freund hinzufügen");
+    await x.click(".dialog >> text=Fertig");
+    await create(x, "Spam");
+    await x.click("[aria-label=Exportieren]");
+    await x.click(".menu >> text=Heft senden");
+    await x.click("[aria-label='An Lena <3 senden']");
+    await x.waitForSelector(".send-friends i");
+    await post(a);
+    await a.waitForSelector(".post:has-text('Fremd')");
+    eq(await a.locator(".post").allTextContents().then((l) => l.map((t) => t.includes("Spam"))), [false], "Fremde können Hefte schicken");
+    await a.click(".post >> [aria-label=Ablehnen]");
+    eq(await a.locator(".post").count(), 0, "abgelehnt");
+    // removed: nothing arrives any more
+    await a.click(".library button:has-text('mpfangen')");
+    await a.click("text=Mein Code");
+    await a.click("[aria-label='Mia entfernen']");
+    await a.click(".dialog >> text=Fertig");
+    await openNb(c, "Bio");
+    await c.click("[aria-label=Exportieren]");
+    await c.click(".menu >> text=Heft senden");
+    await c.click("[aria-label='An Lena <3 senden']");
+    await c.waitForSelector(".send-friends i");
+    await post(a);
+    await a.waitForTimeout(700);
+    eq(await a.locator(".post").count(), 0, "Entfernte können noch senden");
+    // nothing readable on the server
+    const disk = fs.readdirSync(s.data).filter((f) => /^(boxes|shares)/.test(f) && fs.statSync(path.join(s.data, f)).isFile()).map((f) => fs.readFileSync(path.join(s.data, f)).toString("latin1")).join();
+    for (const word of ["Lena", "Mia", "Bio", "hello"]) ok(!disk.includes(word), "lesbar auf dem Server: " + word);
+    await own?.close();
   },
 
   async "Senden: Link kommt in das offene Heft, wird mit abgeglichen, lässt sich löschen"(b, s) {

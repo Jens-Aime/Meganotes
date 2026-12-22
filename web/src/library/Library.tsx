@@ -17,9 +17,11 @@ import { problemText, useSync } from "../sync/sync";
 import { readPages, searchPages, unreadPages, type Hit } from "../model/search";
 import { getSettings } from "../model/settings";
 import { errorText, hasKey } from "../tutor/ai";
+import { dismiss, useFriends } from "../model/friends";
 import { readHeft } from "../model/heft";
 import { useAccount } from "../tutor/account";
 import type { Arrival } from "../ui/ReceiveDialog";
+import { Avatar } from "../ui/Friends";
 import { SendDialog } from "../ui/SendDialog";
 import { listCards } from "../model/cards";
 import { CardsDialog } from "../ui/Cards";
@@ -52,6 +54,7 @@ export function Library({
   onReceive: (a: Arrival) => void;
 }) {
   const account = useAccount();
+  const { inbox } = useFriends();
   const [sending, setSending] = useState<string | null>(null);
   const [notebooks, setNotebooks] = useState<Notebook[] | null>(null);
   const [folders, setFolders] = useState<Folder[]>([]);
@@ -627,6 +630,22 @@ export function Library({
       )}
 
       <main className="lib-main">
+        {!trash &&
+          inbox.map((x) => (
+            <div key={x.n} className="post">
+              <Avatar {...x} />
+              <span>
+                <b>{x.name}</b>
+                {x.kind === "heft" ? `${x.title} · ${x.pages} ${x.pages === 1 ? "Seite" : "Seiten"}` : "möchte dir Hefte schicken"}
+              </span>
+              <button className="btn primary" onClick={() => (x.kind === "heft" ? onReceive({ code: x.code, note: x, folderId }) : dismiss(x, true))}>
+                {x.kind === "heft" ? "Ansehen" : "Annehmen"}
+              </button>
+              <button className="icon-btn" aria-label="Ablehnen" onClick={() => (x.kind === "hello" || confirm(`„${x.title}“ nicht annehmen?`)) && dismiss(x)}>
+                <Icon.close />
+              </button>
+            </div>
+          ))}
         {askBackup && (
           <div className="backup-hint">
             <span>
@@ -779,7 +798,7 @@ export function Library({
           }}
         />
       )}
-      {sending && <SendDialog notebookId={sending} onClose={() => setSending(null)} />}
+      {sending && <SendDialog notebookId={sending} onClose={() => setSending(null)} onFriends={() => (setSending(null), onReceive({ tab: "me" }))} />}
       {creating && (
         <NewNotebookDialog
           initialCover={folder?.color}
