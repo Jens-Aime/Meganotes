@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import type { Folder, Notebook, Page } from "../model/types";
+import { FOLDER_COLORS, type Folder, type Notebook, type Page } from "../model/types";
 import {
   createNotebook,
   deleteFolder,
@@ -13,6 +13,7 @@ import {
 import { uid } from "../model/ids";
 import { importPdf, pdfTexts } from "../pdf/pdf";
 import { copyPaper } from "../model/papers";
+import { readZip } from "../model/zip";
 import { newPage, onRemoteChanges, purgeTrash, reachable, TRASH_DAYS } from "../model/db";
 import { problemText, useSync } from "../sync/sync";
 import { readPages, searchPages, unreadPages, type Hit } from "../model/search";
@@ -198,35 +199,68 @@ export function Library({
     }
   };
 
-  /** Import one or many PDFs into the current folder; a broken file doesn't stop the rest. */
+  /** Folders named like this below the current one; what is there already is used again. */
+  const folderMaker = () => {
+    const known = [...folders];
+    return async (path: string[]) => {
+      let parentId = folderId;
+      for (const name of path) {
+        let f = known.find((x) => (x.parentId ?? null) === parentId && x.name === name);
+        if (!f) {
+          f = { id: uid(), name, parentId, color: FOLDER_COLORS[known.length % FOLDER_COLORS.length], createdAt: Date.now() };
+          await saveFolder(f);
+          known.push(f);
+        }
+        parentId = f.id;
+      }
+      return parentId;
+    };
+  };
+
+  /** Import one or many PDFs, or ZIPs full of them, into the current folder; a broken file doesn't stop the rest. */
   const onPdfs = async (list: File[]) => {
-    const files = list
-      .filter((f) => f.type === "application/pdf" || /\.pdf$/i.test(f.name))
-      .sort((a, b) => natural.compare(a.name, b.name));
+    const isPdf = (name: string) => /\.pdf$/i.test(name);
+    const failed: string[] = [];
+    const files: { name: string; path: string[]; get: () => Promise<File> }[] = [];
+    for (const f of list) {
+      if (f.type === "application/pdf" || isPdf(f.name)) files.push({ name: f.name, path: [], get: async () => f });
+      else if (/zip/.test(f.type) || /\.zip$/i.test(f.name)) {
+        try {
+          for (const e of await readZip(f)) {
+            const name = e.path.at(-1)!;
+            if (isPdf(name)) files.push({ name, path: e.path.slice(0, -1), get: async () => new File([await e.read()], name, { type: "application/pdf" }) });
+          }
+        } catch (e) {
+          failed.push(`${f.name}: ${e instanceof Error ? e.message : e}`);
+        }
+      }
+    }
+    files.sort((a, b) => natural.compare([...a.path, a.name].join("/"), [...b.path, b.name].join("/")));
     if (!files.length) {
-      if (list.length) setNotice("Das sind keine PDF-Dateien.");
+      if (failed.length) alert(failed.join("\n"));
+      else if (list.length) setNotice("Darin sind keine PDF-Dateien.");
       return;
     }
-    const failed: string[] = [];
+    const place = folderMaker();
     const created: { id: string; fileId: string }[] = [];
     const t0 = Date.now() - files.length;
     for (const [i, f] of files.entries()) {
       setBusy(files.length > 1 ? `PDF ${i + 1} von ${files.length} wird importiert …` : "PDF wird importiert …");
       try {
-        const { file, pages, heft } = await importPdf(f);
+        const { file, pages, heft } = await importPdf(await f.get());
         const sent = heft && files.length === 1 ? tryHeft(heft) : null;
         if (sent) {
           setBusy(null);
           return onReceive({ heft: sent, folderId });
         }
         const nb = await createNotebook({
-          title: f.name.replace(/\.pdf$/i, ""),
+          title: f.name.replace(/\.pdf$/i, "") || "PDF",
           cover: folder?.color ?? "#3a3a3a",
           template: "blank",
           paper: "#ffffff",
           pages,
           file,
-          folderId,
+          folderId: await place(f.path),
           createdAt: t0 + i,
         });
         created.push({ id: nb.id, fileId: file.id });
@@ -347,7 +381,7 @@ export function Library({
   const newItems: MenuItem[] = [
     { label: "Notizbuch", icon: <Icon.plus />, onClick: () => setCreating(true) },
     { label: "Ordner", icon: <Icon.folder />, onClick: () => setCreatingFolder(true) },
-    { label: "PDFs importieren", icon: <Icon.file />, onClick: () => fileRef.current?.click() },
+    { label: "PDF oder ZIP importieren", icon: <Icon.file />, onClick: () => fileRef.current?.click() },
     { label: "Blatt scannen", icon: <Icon.scan />, onClick: () => scanRef.current?.click() },
     ...(account.share ? [{ label: "Heft empfangen", icon: <Icon.inbox />, onClick: () => onReceive({ folderId }) }] : []),
   ];
@@ -664,7 +698,7 @@ export function Library({
             <Icon.folder /> Ordner
           </button>
           <button className="btn" onClick={() => fileRef.current?.click()}>
-            <Icon.file /> PDFs importieren
+            <Icon.file /> PDF oder ZIP importieren
           </button>
           {account.share && (
             <button className="btn" onClick={() => onReceive({ folderId })}>
@@ -759,7 +793,7 @@ export function Library({
                 Neues Notizbuch
               </button>
               <button className="btn" onClick={() => fileRef.current?.click()}>
-                PDF importieren
+                PDF oder ZIP importieren
               </button>
               {account.share && (
                 <button className="btn" onClick={() => onReceive({})}>
@@ -860,7 +894,7 @@ export function Library({
       <input
         ref={fileRef}
         type="file"
-        accept="application/pdf,.pdf"
+        accept="application/pdf,.pdf,application/zip,.zip"
         multiple
         hidden
         onChange={(e) => {

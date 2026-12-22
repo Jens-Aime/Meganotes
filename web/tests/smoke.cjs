@@ -1475,6 +1475,65 @@ const tests = {
     ok(!(await p.locator(".zoom-frame").count()), "Rahmen bleibt");
   },
 
+  async "Umzug: ZIP mit Ordnern hinein, alle Hefte als PDFs in Ordnern heraus"(p, b) {
+    const tree = (q) =>
+      q.evaluate(
+        () =>
+          new Promise((done) => {
+            const r = indexedDB.open("meganotes");
+            r.onsuccess = () => {
+              const t = r.result.transaction(["folders", "notebooks"]);
+              const f = t.objectStore("folders").getAll(), n = t.objectStore("notebooks").getAll();
+              t.oncomplete = () => {
+                const by = new Map(f.result.map((x) => [x.id, x]));
+                const path = (id) => (id ? path(by.get(id).parentId) + by.get(id).name + "/" : "");
+                done({ folders: f.result.length, list: n.result.map((x) => path(x.folderId) + x.title).sort() });
+                r.result.close();
+              };
+            };
+          }),
+      );
+    const doc = await PDFDocument.create();
+    doc.addPage([300, 400]);
+    fs.writeFileSync(file("eins.pdf"), await doc.save());
+    const pack = `
+import sys, zipfile, unicodedata
+pdf = open(sys.argv[2], "rb").read()
+z = zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_DEFLATED)
+z.writestr("Uni/" + unicodedata.normalize("NFD", "Übungen") + "/Blatt 10.pdf", pdf)
+z.writestr("Uni/" + unicodedata.normalize("NFD", "Übungen") + "/Blatt 2.pdf", pdf)
+z.writestr("Uni/Skript.pdf", pdf)
+z.writestr("Uni/kaputt.pdf", b"kein pdf")
+z.writestr("Uni/liste.txt", b"text")
+z.writestr("__MACOSX/Uni/._Skript.pdf", b"x")
+z.close()`;
+    require("child_process").execFileSync("python3", ["-I", "-c", pack, file("umzug.zip"), file("eins.pdf")]);
+    const said = [];
+    p.on("dialog", (d) => (said.push(d.message()), d.accept()));
+    await importPdfs(p, ["umzug.zip"]);
+    for (let i = 0; i < 50 && !said.length; i++) await p.waitForTimeout(100);
+    ok(said.length, "keine Meldung über die kaputte Datei");
+    ok(/3 von 4/.test(said[0]) && /kaputt\.pdf/.test(said[0]), "Meldung: " + said[0]);
+    const want = { folders: 2, list: ["Uni/Skript", "Uni/Übungen/Blatt 10", "Uni/Übungen/Blatt 2"] };
+    eq(await tree(p), want, "Ordner");
+    await p.waitForSelector("text=Uni");
+    // out again, and into an empty library
+    await p.click("[aria-label=Einstellungen]");
+    await p.click("text=Alle Hefte als PDF");
+    const [dl] = await Promise.all([p.waitForEvent("download"), p.click("button:has-text('PDFs speichern')")]);
+    await dl.saveAs(file("alle.zip"));
+    const q = await (await b.newContext()).newPage();
+    await q.goto(BASE);
+    await importPdfs(q, ["alle.zip"]);
+    await q.waitForSelector("text=3 PDFs importiert");
+    eq(await tree(q), want, "nach dem Umzug");
+    // a second time into the same folders
+    await importPdfs(q, ["alle.zip"]);
+    await q.waitForTimeout(1500);
+    eq((await tree(q)).folders, 2, "Ordner doppelt");
+    await q.context().close();
+  },
+
   async "Tabelle einfügen: Größe ziehen, Linien bleiben einzeln"(p) {
     await newNotebook(p, "Tabelle");
     await p.click("[aria-label=Einfügen]");
@@ -1620,7 +1679,7 @@ const tests = {
     d.context.assign(root, d.context.obj({ Type: "Outlines", First: item, Last: item, Count: PDFNumber.of(1) }));
     d.catalog.set(PDFName.of("Outlines"), root);
     fs.writeFileSync(file("links.pdf"), await d.save());
-    await pick(p, () => p.click("text=PDF importieren"), "links.pdf");
+    await pick(p, () => p.click("text=PDF oder ZIP importieren"), "links.pdf");
     await inEditor(p);
     await p.waitForTimeout(300);
     const tapAt = async (y) => {
@@ -2217,7 +2276,7 @@ const tests = {
     await q.waitForTimeout(1000);
     await send(q, "retour.pdf");
     await library(p);
-    await pick(p, () => p.click("button:has-text('PDFs importieren')"), "retour.pdf");
+    await pick(p, () => p.click("button:has-text('PDF oder ZIP importieren')"), "retour.pdf");
     await p.click(".dialog button:has-text('zusammenführen')");
     await inEditor(p);
     eq((await page0(p)).s.length, 2, "nicht zusammengeführt");
@@ -2246,7 +2305,7 @@ const tests = {
     };
     // steals the name of a page that belongs to another notebook
     await evil("fremd.pdf", { notebook: { id: "neu", title: "<img src=x onerror=alert(1)>", cover: "url(//x)", pageIds: [mine.page, "p2", "fehlt"] }, pages: [page(mine.page), page("p2", { strokes: [{ id: "s", points: { $f: [0, 9e9] } }, 5], items: [{ id: "i", type: "script" }], pdf: 7 })] });
-    await pick(p, () => p.click("button:has-text('PDFs importieren')"), "fremd.pdf");
+    await pick(p, () => p.click("button:has-text('PDF oder ZIP importieren')"), "fremd.pdf");
     await p.click(".dialog button:has-text('Öffnen')");
     await inEditor(p);
     ok(await p.evaluate((id) => window.__engine.pages.length === 2 && !window.__engine.pages.some((x) => x.id === id), mine.page), "Seite überschrieben");
@@ -2254,7 +2313,7 @@ const tests = {
     // broken ones are still ordinary PDFs
     for (const [i, h] of ["{", "null", '{"app":"meganotes","format":1}', { notebook: { id: "x", pageIds: ["a"] }, pages: [page("a", { pdf: { fileId: "gibtsnicht", pageIndex: 0 } })] }].entries()) {
       await evil(`kaputt${i}.pdf`, h);
-      await pick(p, () => p.click("button:has-text('PDFs importieren')"), `kaputt${i}.pdf`);
+      await pick(p, () => p.click("button:has-text('PDF oder ZIP importieren')"), `kaputt${i}.pdf`);
       await inEditor(p);
       ok(await p.evaluate(() => !!window.__engine.pages[0].pdf), "kein normaler Import: " + i);
       await library(p);

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { createBackup, lastBackup, markBackup, restoreBackup } from "../model/backup";
 import { downloadBlob } from "../pdf/export";
+import { takeout } from "../model/takeout";
 import { HINT_LEVELS, MODELS, OPEN_MODELS, updateSettings, useSettings } from "../model/settings";
 import { refreshAccount, signOut, useAccount } from "../tutor/account";
 import { SignIn } from "../tutor/SignIn";
@@ -24,6 +25,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
   const [copied, setCopied] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [backup, setBackup] = useState<Blob | null>(null);
+  const [pdfs, setPdfs] = useState<Blob | null>(null);
   const [usage, setUsage] = useState<{ used: number; quota: number } | null>(null);
   const account = useAccount();
   const last = lastBackup();
@@ -35,6 +37,20 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
     );
   }, []);
   const restoreRef = useRef<HTMLInputElement>(null);
+
+  const allPdfs = async () => {
+    setBusy("PDFs werden erstellt …");
+    try {
+      const { blob, count, failed } = await takeout((i, n) => setBusy(`Heft ${i + 1} von ${n} …`));
+      if (failed.length) alert(`Nicht dabei, weil etwas fehlt:\n${failed.join("\n")}`);
+      if (count) setPdfs(blob);
+      else if (!failed.length) alert("Es gibt noch keine Hefte.");
+    } catch (e) {
+      alert("Das hat nicht geklappt: " + (e instanceof Error ? e.message : e));
+    } finally {
+      setBusy(null);
+    }
+  };
 
   const save = () => {
     updateSettings({ apiKey: key.trim(), openrouterKey: orKey.trim() });
@@ -310,6 +326,21 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
           <button className="btn" disabled={!!busy} onClick={() => restoreRef.current?.click()}>
             Sicherung einspielen
           </button>
+          {pdfs ? (
+            <button
+              className="btn primary"
+              onClick={() => {
+                downloadBlob(pdfs, `Meganotes-PDFs-${new Date().toISOString().slice(0, 10)}.zip`);
+                setPdfs(null);
+              }}
+            >
+              PDFs speichern ({size(pdfs.size)})
+            </button>
+          ) : (
+            <button className="btn" disabled={!!busy} onClick={() => void allPdfs()}>
+              Alle Hefte als PDF
+            </button>
+          )}
           {busy && <span className="hint">{busy}</span>}
         </div>
         <p className="hint">
