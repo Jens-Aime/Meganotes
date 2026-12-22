@@ -375,10 +375,12 @@ const tests = {
     await p.waitForTimeout(400);
     // a little too small goes back to 100 % by itself
     await pinch(440, 200);
+    // it only shows for a moment, and a busy computer may be late
+    for (let i = 0; i < 160 && String(await hint()) !== "100 %,true"; i++) await p.waitForTimeout(25);
+    eq(await hint(), ["100 %", true], "100 % nicht angezeigt");
     await p.waitForTimeout(500);
     v = await view();
     ok(Math.abs(v.z / fit.z - 1) < 1e-6, `Zoom ${v.z / fit.z} statt 1`);
-    eq(await hint(), ["100 %", true], "100 % nicht angezeigt");
     // two fingers that only move do not zoom
     await input(p, "touch", [["down", 1, 400, 600], ["down", 2, 600, 600], ...Array.from({ length: 20 }, (_, i) => [["move", 1, 400, 600 - i * 10], ["move", 2, 600 + (i % 3) * 8, 600 - i * 10]]).flat()]);
     ok((await view()).z === v.z, "Scrollen mit zwei Fingern zoomt");
@@ -1991,6 +1993,37 @@ z.close()`;
     const log = await p.evaluate(async () => (await (await window.__sync.db()).getAll("sessions")).map((x) => x.kind + x.n).join());
     ok(log === "cards3", "Sitzung: " + log);
     ok(!(await p.locator(".reels").count()), "bleibt offen");
+  },
+
+  async "Kommt die App beim Laden nicht an, versucht sie es selbst noch einmal"(p) {
+    await newNotebook(p, "Bleibt");
+    await library(p);
+    // a page of its own, where nothing is answered from the cache of the app
+    const c = await p.context().browser()?.newContext({ serviceWorkers: "block" });
+    const q = c ? await c.newPage() : p;
+    let refuse = 1;
+    let asked = 0;
+    await q.route("**/assets/index-*.js", (r) => (asked++, refuse-- > 0 ? r.abort("connectionreset") : r.continue()));
+    await q.goto(BASE);
+    await q.waitForSelector(".library");
+    ok(asked === 2, `${asked} Versuche`);
+    // if it fails again right away: no endless loop but a button
+    refuse = 1;
+    await q.reload();
+    await q.waitForSelector(".boot-failed");
+    await q.click("text=Neu laden");
+    await q.waitForSelector(".library");
+    ok(asked === 4, `${asked} Versuche`);
+    // a very slow connection: the button is only an offer, the app still arrives
+    let go;
+    await q.unroute("**/assets/index-*.js");
+    await q.route("**/assets/index-*.js", async (r) => (await new Promise((ok) => (go = ok)), r.continue()));
+    await q.reload({ waitUntil: "commit" });
+    await q.waitForSelector(".boot-failed:has-text('länger')", { timeout: 20_000 });
+    go();
+    await q.waitForSelector(".library");
+    ok(!(await q.locator(".boot-failed").count()), "Hinweis bleibt stehen");
+    if (c) await c.close();
   },
 
   async "Heftnamen: vollständig, eine Größe, an Silben getrennt, nichts ragt heraus"(p) {

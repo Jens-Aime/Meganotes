@@ -46,7 +46,7 @@ async function device(b, s, sync, guest = false) {
   if (!guest) await ctx.addCookies([{ name: "mega", value: await s.cookie, url: s.url }]);
   const p = await ctx.newPage();
   // WebKit reports every request that a reload or going offline breaks off
-  const broken = /^(Fetch API|EventSource) cannot load \S+\/api\/\S+ due to access control checks|^Cache API operation failed: Context is stopped/;
+  const broken = /^(Fetch API|EventSource) cannot load \S+\/(api|assets)\/\S+ due to access control checks|^Cache API operation failed: Context is stopped/;
   p.on("pageerror", (e) => broken.test(`${e.name}: ${e.message}`) || broken.test(e.message) || broken.test(e.stack) || errors.push((e.stack || `${e.name}: ${e.message}`).split("\n").slice(0, 6).join(" | ")));
   await answer(p, (_text, typed) => (typed && p.typing) || true);
   if (sync) await p.addInitScript((code) => localStorage.getItem("meganotes.sync.v1") ?? localStorage.setItem("meganotes.sync.v1", JSON.stringify({ code })), sync);
