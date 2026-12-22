@@ -1831,9 +1831,11 @@ z.close()`;
     await p.mouse.down();
     await p.mouse.move(...at(0.8, 0.4), { steps: 5 });
     await p.mouse.up();
-    ok((await p.locator(".tie-rows li").count()) === 1, "Zeilen");
-    for (const [i, t] of ["A", "B", "C", "D"].entries()) if (await f(`Merken ${i + 1}`).count()) await f(`Merken ${i + 1}`).fill(t);
-    ok((await p.locator(".tie-rows li").count()) === 3, "mehr Zeilen als Stationen");
+    for (const [i, t] of ["A", "B", "C", "D"].entries()) await f(`Merken ${i + 1}`).fill(t);
+    // more words than stations: the way goes on in the next room
+    ok((await p.locator(".palace-view .scene").count()) === 2, "kein zweiter Ort");
+    await f("Zeile 4 löschen").click();
+    ok((await p.locator(".palace-view .scene").count()) === 1, "zweiter Ort bleibt");
     await p.click(".dialog >> text=Fertig");
     await p.waitForFunction(() => window.__engine.pages.length === 3 && !document.querySelector(".dialog"));
     const own = await p.evaluate(() => new Promise((ok) => { const r = indexedDB.open("meganotes"); r.onsuccess = () => { const q = r.result.transaction("elements").objectStore("elements").getAll(); q.onsuccess = () => (r.result.close(), ok(q.result)); }; }));
@@ -1865,15 +1867,23 @@ z.close()`;
     await p.waitForFunction(() => window.__engine.pages.length === 2 && !document.querySelector(".dialog"));
     const one = await p.evaluate(() => window.__engine.pages[1].items.map((i) => i.text ?? i.type).join());
     ok(one === "Französische Revolution,image,17,image,89,tape", one);
+    // a long number goes on in the next box, no digit gets lost
+    await methods(p, "Zahlen merken");
+    await p.fill("[aria-label='Zahl 1']", "3," + "1415926535".repeat(5));
+    await p.fill("[aria-label='Wofür 1']", "Pi");
+    await p.click(".dialog >> text=Fertig");
+    await p.waitForFunction(() => window.__engine.pages.length === 4 && !document.querySelector(".dialog"));
+    const pi = await p.evaluate(() => window.__engine.pages.slice(2).flatMap((q) => q.items).filter((i) => /^\d+$/.test(i.text ?? "")).map((i) => i.text).join(""));
+    ok(pi === "3" + "1415926535".repeat(5), "Ziffern fehlen: " + pi);
     await methods(p, "Zahlen merken");
     await p.click("text=Merkhaken");
     await p.click(".tens >> text=20–29");
     ok((await p.locator(".peg").count()) === 10, "zehn Bilder");
     await p.click("text=20–29 lernen");
-    await p.waitForFunction(() => window.__engine.pages.length === 3 && !document.querySelector(".dialog"));
+    await p.waitForFunction(() => window.__engine.pages.length === 5 && !document.querySelector(".dialog"));
     await p.click("[aria-label=Mehr]");
     await p.click(".menu >> text=Karteikarten");
-    ok(await p.locator("text=11 lernen").count(), "Karten: " + (await p.textContent(".cards-top")));
+    await p.waitForSelector("text=12 lernen");
   },
 
   async "Stoff sortieren: Art erkannt, Blätter und Verweise, aus der Prüfung heraus"(p) {

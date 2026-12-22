@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { digits, pegs, pegsFor, setPeg, type Peg } from "../learn/numbers";
 import {
-  changePlace, drawScene, guessKind, KINDS, listPlaces, numberPages, palacePages, pegPages, photoScene, savePlace, SCENES, sheetOf, sortedPages, tiePages,
+  changePlace, drawScene, guessKind, KINDS, listPlaces, numberPages, journey, palacePages, pegPages, photoScene, savePlace, SCENES, sheetOf, sortedPages, tiePages,
   type Kind, type Made, type Scene, type Tie,
 } from "../learn/pages";
 import { drawPlace, PLACES } from "../learn/places";
@@ -169,10 +169,10 @@ const onward = (e: React.KeyboardEvent<HTMLElement>) => {
   all[all.indexOf(e.target as HTMLInputElement) + 1]?.focus();
 };
 
-function TieRows({ list, wide, most = 200, onSign }: { list: Rows; wide?: boolean; most?: number; onSign: (r: Row) => void }) {
+function TieRows({ list, wide, onSign }: { list: Rows; wide?: boolean; onSign: (r: Row) => void }) {
   return (
     <ol className={"tie-rows" + (wide ? " wide" : "")} onKeyDown={onward}>
-      {list.rows.slice(0, most).map((r, i) => (
+      {list.rows.slice(0, 200).map((r, i) => (
         <li key={r.id}>
           <span className="tie-new">
             <input className="text-input" aria-label={`Merken ${i + 1}`} placeholder={i ? "" : "Merken"} maxLength={300} value={r.term} readOnly={!!r.card} onPaste={r.card ? undefined : list.paste(r.id)} onChange={(e) => list.change(r.id, { term: e.target.value })} />
@@ -300,16 +300,16 @@ function PalaceDialog({ busy, onMake, onClose }: Work) {
     setChosen(e.id);
   };
   if (sign) return <Pick list={list} sign={sign} set={setSign} />;
-  const room = scene.spots.length;
-  const n = Math.min(list.filled.length, room);
+  const n = list.filled.length;
+  const rooms = journey(scene, list.filled);
   const finish = async () => {
     // the photo and its stations are kept for next time
     if (mine?.blob) await savePlace(mine.name, mine.blob, mine.width, mine.height, spots);
     else if (mine) await changePlace(mine.id, spots);
-    return palacePages(scene, list.filled);
+    return palacePages(rooms);
   };
   return (
-    <Dialog wide title="Gedächtnispalast" onClose={onClose} footer={<Done off={busy || !n} onClick={() => void onMake(finish)} />}>
+    <Dialog wide title="Gedächtnispalast" onClose={onClose} footer={<Done off={busy || !n || !rooms[0].ties.length} onClick={() => void onMake(finish)} />}>
       <div className="palace">
         <div className="palace-places" role="group" aria-label="Ort">
           {SCENES.map((s) => (
@@ -355,17 +355,20 @@ function PalaceDialog({ busy, onMake, onClose }: Work) {
           <input ref={file} type="file" accept="image/*" hidden aria-label="Foto eines Ortes" onChange={(e) => (void take(e.target.files?.[0]), (e.target.value = ""))} />
         </div>
         <div className="palace-work">
-          <div className="palace-view">
+          <div className={"palace-view" + (rooms.length > 1 ? " long" : "")}>
             {mine && <input className="text-input" aria-label="Name des Ortes" maxLength={60} value={mine.name} readOnly={!mine.blob} onChange={(e) => setPhoto({ ...mine, name: e.target.value })} />}
-            <SceneView
-              scene={scene}
-              count={mine ? room : Math.max(n, 0)}
-              signs={list.filled.map((r) => r.s)}
-              width={520}
-              onSpots={mine ? (f) => setSpots((now) => f(now).slice(0, MOST)) : undefined}
-            />
+            {rooms.map((r, i) => (
+              <SceneView
+                key={i}
+                scene={r.scene}
+                count={mine && !i ? scene.spots.length : r.ties.length}
+                signs={r.ties.map((t) => t.s)}
+                width={520}
+                onSpots={mine && !i ? (f) => setSpots((now) => f(now).slice(0, MOST)) : undefined}
+              />
+            ))}
           </div>
-          <TieRows list={list} most={Math.max(room, 1)} onSign={setSign} />
+          <TieRows list={list} onSign={setSign} />
         </div>
       </div>
     </Dialog>
@@ -488,7 +491,7 @@ function NumbersDialog({ busy, onMake, onClose }: Work) {
             {facts.map((f, i) => (
               <li key={f.id}>
                 <span>
-                  <input className="text-input" inputMode="decimal" aria-label={`Zahl ${i + 1}`} placeholder={i ? "" : "1789"} maxLength={60} value={f.number} onChange={(e) => change(f.id, { number: e.target.value })} />
+                  <input className="text-input" inputMode="decimal" aria-label={`Zahl ${i + 1}`} placeholder={i ? "" : "1789"} maxLength={300} value={f.number} onChange={(e) => change(f.id, { number: e.target.value })} />
                   <input className="text-input" aria-label={`Wofür ${i + 1}`} placeholder={i ? "" : "Französische Revolution"} maxLength={300} value={f.what} onChange={(e) => change(f.id, { what: e.target.value })} />
                   <button className="icon-btn small" aria-label={`Zeile ${i + 1} löschen`} disabled={facts.length === 1 || i === facts.length - 1} onClick={() => setFacts(facts.filter((x) => x.id !== f.id))}>
                     <Icon.close />

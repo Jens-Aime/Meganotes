@@ -5824,3 +5824,6 @@ body:has(.teacher-bar, .player, .grid-bar) .rec-pill {
     transform: none;
   }
 }
+.palace-view.long {
+  position: static;
+}

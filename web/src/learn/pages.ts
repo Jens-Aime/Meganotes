@@ -127,13 +127,18 @@ export async function numberPages(list: { number: string; what: string }[]): Pro
   const signs = new Signs();
   const pages: Page[] = [];
   const cards: NewCard[] = [];
-  for (const some of sheets(list, 3)) {
+  // a long number goes on in the next box
+  const parts = list.flatMap(({ number, what }) => {
+    const pegs = pegsFor(number);
+    if (what) cards.push({ front: what, back: number.trim(), hint: `${pegs.map((p) => p.s).join(" ")}\n${pegs.map((p) => p.word).join(", ")}` });
+    return pegs.length ? sheets(pegs, 8).map((some, i) => ({ pegs: some, what: i ? "" : what })) : [{ pegs, what }];
+  });
+  for (const some of sheets(parts, 3)) {
     const page = newPage("", "story");
     const items: PageItem[] = [];
     const blocks = storyBlocks(page.width, page.height);
-    for (const [i, { number, what }] of some.entries()) {
+    for (const [i, { pegs, what }] of some.entries()) {
       const b = blocks[i];
-      const pegs = pegsFor(number);
       if (what) items.push(centred(what, b.x + 8, b.y + 4, b.w - 16, 24, 15, { bold: true }));
       const top = b.y + (what ? 28 : 8);
       const step = Math.min(110, (b.w - 16) / Math.max(1, pegs.length));
@@ -145,7 +150,6 @@ export async function numberPages(list: { number: string; what: string }[]): Pro
         items.push(centred(p.n, x - step / 2, top + size + 2, step, 24, 15, { bold: true }));
       }
       if (pegs.length) items.push({ id: uid(), type: "tape", x: from - step / 2, y: top + size + 3, w: step * pegs.length, h: 23, color: TAPES[i % TAPES.length] } satisfies TapeItem);
-      if (what) cards.push({ front: what, back: number.trim(), hint: `${pegs.map((p) => p.s).join(" ")}\n${pegs.map((p) => p.word).join(", ")}` });
     }
     pages.push({ ...page, items });
   }
@@ -253,9 +257,32 @@ export function drawScene(ctx: CanvasRenderingContext2D, scene: Scene, w: number
 }
 
 /** One page to look at, with the names covered, and a card for every station, in the order of the way. */
-export async function palacePages(scene: Scene, ties: Tie[]): Promise<Made> {
+export interface Room<T extends Tie = Tie> {
+  scene: Scene;
+  ties: T[];
+}
+
+/** Who has more to remember than a place has stations walks on into the next one. */
+export function journey<T extends Tie>(first: Scene, ties: T[]): Room<T>[] {
+  const rooms: Room<T>[] = [{ scene: first, ties: ties.slice(0, first.spots.length) }];
+  const at = SCENES.findIndex((s) => s.id === first.id);
+  for (let done = rooms[0].ties.length, k = at + 1; done < ties.length; k++) {
+    const scene = SCENES[k % SCENES.length];
+    const some = ties.slice(done, done + scene.spots.length);
+    rooms.push({ scene, ties: some });
+    done += some.length;
+  }
+  return rooms;
+}
+
+export async function palacePages(rooms: Room[]): Promise<Made> {
+  const all: Made[] = [];
+  for (const r of rooms) if (r.ties.length) all.push(await roomPage(r));
+  return { name: all[0].name, pages: all.flatMap((m) => m.pages), cards: all.flatMap((m) => m.cards ?? []) };
+}
+
+async function roomPage({ scene, ties: list }: Room): Promise<Made> {
   const signs = new Signs();
-  const list = ties.slice(0, scene.spots.length);
   const page = newPage("", "blank");
   const M = 12 * MM;
   const w = page.width - 2 * M,

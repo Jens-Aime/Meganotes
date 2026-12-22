@@ -110,7 +110,7 @@ const dump = (p) =>
       notebooks: sorted(await d.getAll("notebooks")).map((n) => ({ id: n.id, title: n.title, pageIds: n.pageIds, folderId: n.folderId ?? null, trashed: !!n.trashedAt })),
       pages: sorted(await d.getAll("pages")).map((x) => ({ id: x.id, strokes: x.strokes.map((s) => s.id + ":" + s.color + ":" + [...s.points].flat().map(Math.fround).join()).sort(), items: (x.items ?? []).map((i) => i.id + (i.text ?? "")).sort() })),
       files: sorted(await d.getAll("files")).map((f) => f.id + ":" + f.data.size),
-      cards: sorted(await d.getAll("cards")).map((c) => [c.id, c.front, c.reps]),
+      cards: sorted(await d.getAll("cards")).map((c) => [c.id, c.front, c.reps, c.hint ?? ""]),
       folders: sorted(await d.getAll("folders")).map((f) => [f.id, f.name, f.parentId ?? null]),
       waiting: await d.count("outbox"),
     };
@@ -939,6 +939,36 @@ const tests = {
     await a.fill(".title-input", "Referat Bio");
     await a.keyboard.press("Enter");
     await c.waitForSelector(".title-btn:has-text('Referat Bio')");
+    // cards bring the picture that helps to remember; changing and removing it arrives too
+    await a.click("[aria-label=Mehr]");
+    await a.click(".menu >> text=Lernmethoden");
+    await a.click(".method-ways >> text=Merkbilder");
+    await a.fill("[aria-label='Merken 1']", "Gleichung");
+    await a.fill("[aria-label='Bedeutung 1']", "Zwei gleiche Terme");
+    await a.click(".dialog >> text=Fertig");
+    await c.waitForFunction(() => window.__engine.pages.length === 3 && window.__engine.pages.some((x) => x.template === "links" && x.items.some((i) => i.type === "image")));
+    const hint = (p) => p.evaluate(async () => (await (await window.__sync.db()).getAll("cards")).map((x) => `${x.front}|${x.hint ?? "-"}`).join());
+    const given = async (p, want) => {
+      for (let i = 0; i < 60 && !want(await hint(p)); i++) await p.waitForTimeout(100);
+      ok(want(await hint(p)), "Merkhilfe: " + (await hint(p)));
+    };
+    await given(c, (h) => h.startsWith("Gleichung|⚖️\nWaage"));
+    const edit = async (p, fn) => {
+      await p.click("[aria-label=Mehr]");
+      await p.click(".menu >> text=Karteikarten");
+      await p.click(".card-list >> text=Gleichung");
+      await fn();
+      await p.click("text=Sichern");
+      await p.click(".dialog >> text=Fertig");
+    };
+    await edit(c, () => c.fill(".hint-edit input", "Beide Seiten"));
+    await given(a, (h) => h === "Gleichung|⚖️\nBeide Seiten");
+    await edit(a, async () => {
+      await a.click("[aria-label=Merkbild]");
+      await a.click(".dialog >> text=Entfernen");
+      await a.fill(".hint-edit input", "");
+    });
+    await given(c, (h) => h === "Gleichung|-");
     // in the library: who is there and what is new
     await library(a);
     await a.waitForSelector(".room-badge.live .avatar");
