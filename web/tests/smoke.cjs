@@ -2110,6 +2110,39 @@ z.close()`;
     await p.waitForSelector(".title-btn:has-text('Analysis')");
   },
 
+  async "Speicher antwortet beim Start nicht oder mit einem Fehler: die App kommt trotzdem"(p) {
+    await newNotebook(p, "Wach");
+    await p.waitForTimeout(1200);
+    await library(p);
+    await p.addInitScript(() => {
+      const open = IDBFactory.prototype.open;
+      let n = 0;
+      IDBFactory.prototype.open = function (...a) {
+        const how = sessionStorage.getItem("stuck");
+        // never answers
+        if (how === "1") {
+          sessionStorage.setItem("stuck", "2");
+          const r = open.call(this, "nichts");
+          r.addEventListener = () => {};
+          return r;
+        }
+        const r = open.apply(this, how === "3" && n++ < 1 ? ["meganotes", 1] : a); // an error: that version is too old
+        if (how === "3" && n === 1) {
+          const get = Object.getOwnPropertyDescriptor(IDBRequest.prototype, "error").get;
+          Object.defineProperty(r, "error", { get: () => get.call(r) && new DOMException("not now", "UnknownError") });
+        }
+        return r;
+      };
+    });
+    await p.evaluate(() => sessionStorage.setItem("stuck", "1"));
+    await p.reload();
+    await p.waitForSelector("[aria-label='Wach öffnen']", { timeout: 11000 });
+    eq(await p.evaluate(() => sessionStorage.getItem("stuck")), "2", "kein zweiter Versuch");
+    await p.evaluate(() => sessionStorage.setItem("stuck", "3"));
+    await p.reload();
+    await p.waitForSelector("[aria-label='Wach öffnen']", { timeout: 4000 });
+  },
+
   async "Verbindung zum Speicher verloren: es wird trotzdem gesichert"(p) {
     await newNotebook(p);
     await drag(p, line(200, 300, 400, 300));
@@ -2530,9 +2563,18 @@ z.close()`;
     ok(y2[2] > y2[1] && y2[2] - y2[1] < 20, `zu weit: ${y2}`);
     await p.evaluate(() => { window.__engine.undo(); window.__engine.undo(); });
     eq(await ys(), y0, "rückgängig");
+    // on a full page the rest goes to the next one, whole lines, and back in one step
+    await p.evaluate(() => { const e = window.__engine; const a = e.pages[0]; const st = a.strokes[0]; window.__few = a.strokes; e.change(a.id, { strokes: Array.from({ length: 20 }, (_, i) => [0, 1].map((k) => ({ ...st, id: `z${i}-${k}`, points: [[80 + k * 90, 100 + i * 36 + k * 3, 0.5], [150 + k * 90, 108 + i * 36 + k * 3, 0.5]] }))).flat() }, { record: false }); });
+    await p.click("[aria-label=Einfügen]");
+    await p.click("text=Platz schaffen");
+    await drag(p, line(300, 322, 300, 442));
+    const spread = () => p.evaluate(() => window.__engine.pages.map((x) => [x.strokes.length, x.strokes.every((s) => s.points.every((q) => q[1] > 0 && q[1] < x.height)), x.strokes.every((s) => x.strokes.some((o) => o.id === s.id.replace(/.$/, (c) => 1 - c)))]));
+    const full = await spread();
+    ok(full.length === 2 && full[0][0] + full[1][0] === 40 && full[1][0] >= 2 && full.every((x) => x[1] && x[2]), `voll: ${JSON.stringify(full)}`);
+    await p.evaluate(() => window.__engine.undo());
+    eq((await spread()).map((x) => x[0]), [40, 0], "volle Seite rückgängig");
+    await p.evaluate(() => { const e = window.__engine; e.change(e.pages[0].id, { strokes: window.__few }, { record: false }); });
     // to the next page and back
-    await p.click("[aria-label='Seite hinzufügen']");
-    await p.waitForTimeout(500);
     await p.evaluate(() => { const e = window.__engine; e.scrollToPage(0); e.selectIds(e.pages[0].id, new Set([e.pages[0].strokes[0].id])); });
     await p.evaluate(() => { const e = window.__engine; const h = e.vh; const b = e.pages[1]; const top = e.toScreen(b.id, { x: 0, y: 0, w: 0, h: 0 }).y; e.offY -= top - h * 0.6; e.clampView(); e.requestRender(); });
     await p.waitForTimeout(200);

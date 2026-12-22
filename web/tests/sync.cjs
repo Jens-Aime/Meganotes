@@ -914,6 +914,62 @@ const tests = {
     eq([await sum(a), await sum(c)], [5, 6], "nach dem Aussteigen");
   },
 
+  async "Gemeinsam: Strich kommt live und im Paket im selben Augenblick, er bleibt"(b, s) {
+    const [a, c] = await Promise.all([device(b, s), device(b, s, null, true)]);
+    await create(a, "Zugleich");
+    await write(a, 200, 200);
+    await saved(a);
+    const link = await together(a, "Jens");
+    await c.goto("about:blank");
+    await visit(c, link);
+    await c.fill("[aria-label='Dein Name']", "Peter");
+    await c.click(".dialog button:has-text('Weiter')");
+    await c.click("text=Mitmachen");
+    await c.waitForFunction(() => window.__engine?.pages[0]?.strokes.length === 1);
+    await a.waitForSelector("[aria-label*='Peter ist da']");
+    await c.waitForSelector("[aria-label*='Jens ist da']");
+    await roomSettle(a, c);
+    // the live message is held back until the packet with the same stroke is being taken in
+    await a.evaluate(() => {
+      const r = window.__rooms.get([...window.__rooms.views().keys()][0]);
+      let held = null;
+      const { ink, withPending } = Object.getPrototypeOf(r);
+      r.ink = async (...x) => void (held = x);
+      r.withPending = function (id, p) {
+        if (held && p.strokes.some((x) => x.id === held[1].id)) {
+          const x = held;
+          held = null;
+          window.__met = true;
+          void ink.apply(r, x);
+        }
+        return withPending.call(r, id, p);
+      };
+    });
+    await write(c, 200, 300);
+    await count(a, 2);
+    ok(await a.evaluate(() => window.__met), "nicht zugleich");
+    await saved(a);
+    const late = () =>
+      a.evaluate(async () => {
+        const r = window.__rooms.get([...window.__rooms.views().keys()][0]);
+        await r.ready;
+        for (const x of r.pending.values()) x.at -= 61_000;
+        await r.expire();
+      });
+    eq(await a.evaluate(() => window.__rooms.get([...window.__rooms.views().keys()][0]).pending.size), 0, "gilt noch als unbestätigt");
+    await late();
+    await roomSettle(a, c);
+    eq([await strokes(a), await strokes(c)], [2, 2], "echter Strich entfernt");
+    await a.reload();
+    await a.waitForFunction(() => window.__engine?.pages.length && window.__rooms.views().size);
+    await count(a, 2);
+    await late();
+    await write(a, 200, 400);
+    await saved(a);
+    await roomSettle(a, c);
+    eq([await strokes(a), await strokes(c)], [3, 3], "echter Strich nach dem Neustart entfernt");
+  },
+
   async "Gemeinsam: Mitteilung, wenn die App zu ist"(b, s) {
     if (process.env.BROWSER) return; // only Chromium lets a test deliver messages
     const [a, c] = await Promise.all([device(b, s), device(b, s, null, true)]);
@@ -1420,6 +1476,15 @@ const tests = {
       } catch (e) {
         failed++;
         console.log(`✗ ${name}\n    ${e.message.split("\n").slice(0, 4).join("\n    ")}\n    Last ${os.loadavg()[0].toFixed(1)} auf ${os.cpus().length} Kernen, frei ${Math.round(os.freemem() / 1e6)} von ${Math.round(os.totalmem() / 1e6)} MB`);
+        // what was on the screens
+        for (const c of own.contexts)
+          for (const p of c.pages()) {
+            const seen = await Promise.race([
+              p.evaluate(async () => [document.body.innerText.replace(/\s+/g, " ").slice(0, 160), await Promise.race([indexedDB.databases().then((l) => l.map((d) => d.name + d.version).join()), new Promise((ok) => setTimeout(() => ok("Speicher antwortet nicht"), 1500))])]),
+              new Promise((ok) => setTimeout(() => ok("Seite antwortet nicht"), 4000)),
+            ]).catch((e) => e.message.split("\n")[0]);
+            console.log("    Bild:", JSON.stringify(seen));
+          }
       }
       await Promise.all(own.contexts.map((c) => c.close().catch(() => {})));
     }

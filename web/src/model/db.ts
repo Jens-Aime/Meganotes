@@ -149,10 +149,32 @@ function lost() {
   }
 }
 
+let everOpen = false;
+const STUCK = 6000;
+/**
+ * Safari sometimes never answers when the storage is opened right after the app was closed or
+ * reloaded, and everything stays empty. Loading once more helps; nothing is on the screen yet.
+ */
+function wakeUp() {
+  const first = dbp;
+  first?.then(() => (everOpen = true), () => {});
+  setTimeout(() => {
+    if (everOpen || dbp !== first) return;
+    try {
+      const last = Number(sessionStorage.getItem("meganotes.wake") ?? 0);
+      if (Date.now() - last < 60_000) return;
+      sessionStorage.setItem("meganotes.wake", String(Date.now()));
+    } catch {
+      return; // without a memory of it this could go on forever
+    }
+    location.reload();
+  }, STUCK);
+}
+
 export function db() {
   if (lost()) dbp = opened = null;
   if (!dbp) {
-    dbp = openDB<MegaDB>("meganotes", 12, {
+    const start = () => openDB<MegaDB>("meganotes", 12, {
       upgrade(d, oldVersion) {
         if (oldVersion < 1) {
           d.createObjectStore("notebooks", { keyPath: "id" });
@@ -196,13 +218,22 @@ export function db() {
       terminated() {
         dbp = opened = null;
       },
-    }).then((d) => {
+    });
+    // right after the start it may not be ready yet
+    const patient = (tries: number): Promise<IDBPDatabase<MegaDB>> =>
+      start().catch(async (e) => {
+        if (!tries || (e as DOMException)?.name === "VersionError") throw e;
+        await new Promise((ok) => setTimeout(ok, 400));
+        return patient(tries - 1);
+      });
+    dbp = patient(3).then((d) => {
       opened = unwrap(d);
       trackChanges(opened);
       tellWindows(opened);
       return d;
     });
     dbp.catch(() => (dbp = null));
+    if (!everOpen) wakeUp();
   }
   return dbp;
 }

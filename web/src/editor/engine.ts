@@ -2242,7 +2242,11 @@ export class NoteEngine {
     const top = Math.max(0, ...above.map(({ b }) => b.y + b.h));
     this.selection = { pageId: page.id, ids: new Set(below.map((x) => x.id)), bbox };
     this.startDrag(e.pointerId, "space", p);
-    this.dragSel!.room = [Math.min(0, top + 4 - bbox.y), Math.max(0, page.height - 6 - bbox.y - bbox.h)];
+    // what no longer fits goes to the next page, if that is still empty
+    const next = this.pageAfter(page.id);
+    const free = !!next && !next.pdf && !next.strokes.length && !next.items?.length;
+    const down = free ? Math.min(page.height * 0.7, page.height - 20 - bbox.y) : page.height - 6 - bbox.y - bbox.h;
+    this.dragSel!.room = [Math.min(0, top + 4 - bbox.y), Math.max(0, down)];
   }
 
   private endSpace(page: Page, t: Transform | null) {
@@ -2253,10 +2257,26 @@ export class NoteEngine {
       this.requestRender();
       return;
     }
-    this.change(page.id, {
-      strokes: page.strokes.map((s) => (ids.has(s.id) ? transformStroke(s, t) : s)),
-      items: (page.items ?? []).map((i) => (ids.has(i.id) ? transformItem(i, t) : i)),
-    });
+    const strokes = page.strokes.map((s) => (ids.has(s.id) ? transformStroke(s, t) : s));
+    const items = (page.items ?? []).map((i) => (ids.has(i.id) ? transformItem(i, t) : i));
+    const next = this.pageAfter(page.id);
+    const moved = [...strokes.filter((s) => ids.has(s.id)).map((s) => ({ id: s.id, b: strokeBBox(s) })), ...items.filter((i) => ids.has(i.id)).map((i) => ({ id: i.id, b: itemBBox(i) }))];
+    // whole lines: whatever begins beside something that sticks out goes along
+    let cut = Infinity;
+    for (const { b } of moved) if (t.dy > 0 && b.y + b.h > page.height - 4) cut = Math.min(cut, b.y);
+    for (let grew = cut < Infinity; grew; ) {
+      grew = false;
+      for (const { b } of moved) if (b.y < cut && b.h < 60 && b.y + b.h > cut + b.h * 0.35) (cut = b.y), (grew = true);
+    }
+    const over = new Set(moved.filter(({ b }) => b.y >= cut).map((x) => x.id));
+    if (!next || !over.size) this.change(page.id, { strokes, items });
+    else {
+      const up = { ...t, ax: 0, ay: 0, dx: 0, dy: Math.min(60, next.height / 10) - cut };
+      const before = [snap(page), snap(next)];
+      this.change(next.id, { strokes: [...next.strokes, ...strokes.filter((s) => over.has(s.id)).map((s) => transformStroke(s, up))], items: [...(next.items ?? []), ...items.filter((i) => over.has(i.id)).map((i) => transformItem(i, up))] }, { record: false });
+      this.change(page.id, { strokes: strokes.filter((s) => !over.has(s.id)), items: items.filter((i) => !over.has(i.id)) }, { record: false });
+      this.pushOp({ pageId: page.id, before: before[0], after: snap(this.page(page.id)!), also: { pageId: next.id, before: before[1], after: snap(this.page(next.id)!) } });
+    }
     this.setSpacing(false);
   }
 

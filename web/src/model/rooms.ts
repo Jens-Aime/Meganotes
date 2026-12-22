@@ -787,7 +787,8 @@ class Shared {
     if (Array.isArray(m.x)) await this.unink(cleanIds([m.d])[0], new Set(cleanIds(m.x)));
   }
 
-  async live(pageId: string, change: (p: Page) => Page | null) {
+  /** `arrived`: the stroke this is about, if one is being added. */
+  async live(pageId: string, change: (p: Page) => Page | null, arrived?: string) {
     await calm();
     await applyRemote(own(async () => {
       const tx = (await db()).transaction(["pages", "roomState"], "readwrite");
@@ -796,7 +797,20 @@ class Shared {
       if (!page || page.notebookId !== this.room.id || !state?.base) return [];
       const before = unpackPage(page);
       const changed = change(before);
-      if (!changed) return [];
+      if (!changed) {
+        // its packet was taken in just before: the stroke is confirmed, and must not expire later
+        if (arrived && this.pending.get(arrived)?.page === pageId && (state.base.strokes as Stroke[]).some((x) => x.id === arrived)) {
+          this.pending.delete(arrived);
+          if (state.live) {
+            const { live: _live, ...rest } = state;
+            const next: RoomState = { ...rest, ...this.liveOn(pageId) };
+            void tx.objectStore("roomState").put(next);
+            this.states.set(next.name, next);
+            await tx.done;
+          }
+        }
+        return [];
+      }
       const after = { ...changed, updatedAt: Date.now() };
       const base = unpackPage(state.base as unknown as Page);
       const { live: _live, ...rest } = state;
@@ -827,7 +841,7 @@ class Shared {
     const base = looseBase([...this.states.values()].find((x) => x.kind === "page" && x.id === pageId)) as unknown as Page | null;
     if (!base || !add(base)) return; // the packet was faster
     this.pending.set(s.id, { page: pageId, stroke: s, at: Date.now() });
-    await this.live(pageId, add);
+    await this.live(pageId, add, s.id);
   }
 
   /** They took it back before it was in a packet. */
