@@ -243,7 +243,10 @@ class Shared {
     if (this.timer && this.due <= due) return;
     clearTimeout(this.timer);
     this.due = due;
-    this.timer = window.setTimeout(() => void this.sync(), ms);
+    this.timer = window.setTimeout(() => {
+      this.timer = 0; // also if something is running right now: otherwise nothing would ever be planned again
+      void this.sync();
+    }, ms);
   }
 
   /** A page was changed here. If the others already see the new strokes, the packet can wait. */
@@ -798,9 +801,14 @@ class Shared {
       const before = unpackPage(page);
       const changed = change(before);
       if (!changed) {
-        // its packet was taken in just before: the stroke is confirmed, and must not expire later
-        if (arrived && this.pending.get(arrived)?.page === pageId && (state.base.strokes as Stroke[]).some((x) => x.id === arrived)) {
+        // Already on the page: its packet was taken in just before, or it was written here and the
+        // own message came back after a restart. Either way it is real and must not expire later.
+        if (arrived && this.pending.get(arrived)?.page === pageId && before.strokes.some((x) => x.id === arrived)) {
           this.pending.delete(arrived);
+          if (!(state.base.strokes as Stroke[]).some((x) => x.id === arrived)) {
+            this.touch(pageId);
+            this.soon();
+          }
           if (state.live) {
             const { live: _live, ...rest } = state;
             const next: RoomState = { ...rest, ...this.liveOn(pageId) };

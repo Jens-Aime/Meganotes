@@ -970,6 +970,87 @@ const tests = {
     eq([await strokes(a), await strokes(c)], [3, 3], "echter Strich nach dem Neustart entfernt");
   },
 
+  async "Gemeinsam: der Abgleich läuft weiter, wenn er gerade beim Zurücknehmen fällig war"(b, s) {
+    const [a, c] = await Promise.all([device(b, s), device(b, s, null, true)]);
+    await create(a, "Weiter");
+    await write(a, 200, 200);
+    await saved(a);
+    const link = await together(a, "Jens");
+    await c.goto("about:blank");
+    await visit(c, link);
+    await c.fill("[aria-label='Dein Name']", "Peter");
+    await c.click(".dialog button:has-text('Weiter')");
+    await c.click("text=Mitmachen");
+    await c.waitForFunction(() => window.__engine?.pages[0]?.strokes.length === 1);
+    await roomSettle(a, c);
+    // taking a stroke away takes a little longer, and the timer runs out meanwhile
+    await a.evaluate(async () => {
+      const r = window.__rooms.get([...window.__rooms.views().keys()][0]);
+      const { live } = Object.getPrototypeOf(r);
+      const id = window.__engine.pages[0].id;
+      r.live = async function (...x) {
+        await new Promise((ok) => setTimeout(ok, 300));
+        return live.apply(this, x);
+      };
+      r.pending.set("weg", { page: id, stroke: { ...window.__engine.pages[0].strokes[0], id: "weg" }, at: Date.now() });
+      r.soon(100);
+      await r.drop(id, new Set(["weg"]));
+      delete r.live;
+    });
+    await write(c, 200, 300);
+    await write(a, 200, 400);
+    await saved(a);
+    await saved(c);
+    await a.waitForFunction(() => {
+      const r = window.__rooms.get([...window.__rooms.views().keys()][0]);
+      return [...r.states.values()].find((x) => x.kind === "page" && x.id === window.__engine.pages[0].id).base.strokes.length === 3 && !r.pending.size;
+    }, null, { timeout: 9000 });
+    await roomSettle(a, c);
+    eq([await strokes(a), await strokes(c)], [3, 3], "Striche fehlen");
+  },
+
+  async "Gemeinsam: die eigene Live-Nachricht kommt nach dem Neuladen an, der Strich bleibt"(b, s) {
+    const [a, c] = await Promise.all([device(b, s), device(b, s, null, true)]);
+    await create(a, "Echo");
+    await write(a, 200, 200);
+    await saved(a);
+    const link = await together(a, "Jens");
+    await c.goto("about:blank");
+    await visit(c, link);
+    await c.fill("[aria-label='Dein Name']", "Peter");
+    await c.click(".dialog button:has-text('Weiter')");
+    await c.click("text=Mitmachen");
+    await c.waitForFunction(() => window.__engine?.pages[0]?.strokes.length === 1);
+    await a.waitForSelector("[aria-label*='Peter ist da']");
+    await roomSettle(a, c);
+    // the live message is slow and no packet gets out before the reload
+    let live, put = true;
+    await a.route("**/api/room/**", async (r) => {
+      const q = r.request();
+      if (q.method() === "POST" && q.url().endsWith("/live") && put) return void (live ??= q.postDataBuffer()), r.abort();
+      return q.method() === "PUT" && put ? r.abort() : r.continue();
+    });
+    await a.evaluate(() => (window.__rooms.get([...window.__rooms.views().keys()][0]).hello = () => {}));
+    await write(a, 200, 300);
+    await saved(a);
+    ok(live, "keine Live-Nachricht");
+    await a.reload();
+    await a.waitForFunction(() => window.__engine?.pages[0]?.strokes.length === 2 && window.__rooms.views().size);
+    await a.waitForSelector("[aria-label*='Peter ist da']");
+    // it is heard here before the packet is sent
+    await a.evaluate(async (data) => window.__rooms.get([...window.__rooms.views().keys()][0]).hear(data), live.toString("base64"));
+    put = false;
+    await roomSettle(a, c);
+    await count(c, 2);
+    await a.evaluate(async () => {
+      const r = window.__rooms.get([...window.__rooms.views().keys()][0]);
+      for (const x of r.pending.values()) x.at -= 61_000;
+      await r.expire();
+    });
+    await roomSettle(a, c);
+    eq([await strokes(a), await strokes(c)], [2, 2], "eigener Strich verloren");
+  },
+
   async "Gemeinsam: Mitteilung, wenn die App zu ist"(b, s) {
     if (process.env.BROWSER) return; // only Chromium lets a test deliver messages
     const [a, c] = await Promise.all([device(b, s), device(b, s, null, true)]);
