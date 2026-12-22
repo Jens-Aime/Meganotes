@@ -202,6 +202,31 @@ const tests = {
     await equal(a, c);
   },
 
+  async "Beide schreiben offline auf der wartenden nächsten Seite weiter"(b, s) {
+    const [a, c] = await pair(b, s);
+    await create(a, "Fluss");
+    await write(a, 300, 300);
+    await saved(a);
+    await settle(a, c);
+    await openNb(c, "Fluss");
+    await Promise.all([offline(a, true), offline(c, true)]);
+    for (const p of [a, c]) {
+      await p.evaluate(() => window.__engine.scrollToPage(1));
+      await p.waitForTimeout(100);
+      await write(p, 300, 300);
+      await saved(p);
+    }
+    await Promise.all([offline(a, false), offline(c, false)]);
+    await settle(a, c);
+    // neither page is lost, and both notebooks show the same
+    const d = await equal(a, c);
+    eq([d.notebooks[0].pageIds.length, d.pages.map((x) => x.strokes.length)], [3, [1, 1, 1]], "Seiten");
+    for (const p of [a, c]) {
+      eq(await p.evaluate(() => window.__engine.pages.map((x) => x.id)), d.notebooks[0].pageIds, "offenes Heft");
+      ok(await p.evaluate(() => window.__engine.spare), "keine nächste Seite mehr");
+    }
+  },
+
   async "Seiten: hinzufügen, verschieben, löschen gleichzeitig"(b, s) {
     const [a, c] = await pair(b, s);
     await create(a, "Seiten");

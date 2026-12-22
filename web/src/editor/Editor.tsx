@@ -156,11 +156,25 @@ export function Editor({
   const queueSave = useCallback((p: Page) => {
     queuePage(p);
     const n = nbRef.current;
-    if (n) {
-      const upd = { ...n, updatedAt: Date.now() };
-      nbRef.current = upd;
-      guard(saveNotebook(upd));
-    }
+    if (!n) return;
+    const upd = { ...n, updatedAt: Date.now() };
+    nbRef.current = upd;
+    const e = engineRef.current;
+    if (n.pageIds.includes(p.id) || !e?.page(p.id)) return guard(saveNotebook(upd));
+    // first stroke on the spare page: from now on it belongs to the notebook
+    upd.pageIds = [...n.pageIds, p.id];
+    setNb(upd);
+    setPages((ps) => (ps.some((x) => x.id === p.id) ? ps : [...ps, p]));
+    const keep = (): Promise<void> => {
+      const page = e.page(p.id);
+      const book = nbRef.current;
+      if (!page || book?.id !== n.id) return Promise.resolve();
+      return addPages(book, [page]).catch((err) => {
+        setTimeout(() => void keep(), 4000);
+        guard(Promise.reject(err));
+      });
+    };
+    void keep();
   }, []);
 
   // closing the editor: write the last strokes right away
@@ -247,6 +261,13 @@ export function Editor({
     pencil.down = () => engine.active;
     (window as unknown as { __engine?: NoteEngine }).__engine = engine; // for debugging/tests
     engine.setDarkDesk(getSettings().darkDesk);
+    // the next page is always there already, with the same paper (after a PDF: its size)
+    engine.spareFor = (ps) => {
+      const last = ps[ps.length - 1];
+      if (!last || !nbRef.current) return null;
+      const paper = last.pdf ? (ps.findLast((x) => !x.pdf) ?? lastPaper()) : last;
+      return newPage(nbRef.current.id, paper.template, paper.paper, { width: last.width, height: last.height });
+    };
     (async () => {
       const n = await getNotebook(notebookId);
       if (!alive) return;
@@ -264,7 +285,7 @@ export function Editor({
       setNb(n);
       setPages(ps);
       engine.setPages(ps, false);
-      if (n.lastPage && n.lastPage < ps.length) {
+      if (n.lastPage && n.lastPage <= ps.length) {
         engine.scrollToPage(n.lastPage);
         setCurrent(n.lastPage);
       }
@@ -334,18 +355,21 @@ export function Editor({
         nbRef.current = next;
         setNb(next);
         openTab(next.id, next.title);
-        void (async () => {
+        const show = async (): Promise<void> => {
+          const want = nbRef.current!.pageIds;
           const have = new Map(e.pages.map((p) => [p.id, p]));
-          const missing = next.pageIds.filter((id) => !have.has(id));
+          const missing = want.filter((id) => !have.has(id));
           for (const p of await Promise.all(missing.map(getPage))) if (p) have.set(p.id, p);
-          if (engineRef.current !== e || nbRef.current?.pageIds !== next.pageIds) return;
+          if (engineRef.current !== e || !nbRef.current) return;
+          if (nbRef.current.pageIds !== want) return show(); // a page was added or moved here meanwhile
           for (const p of e.pages) if (have.has(p.id)) have.set(p.id, p); // written on in the meantime
-          const list = next.pageIds.flatMap((id) => have.get(id) ?? []);
+          const list = want.flatMap((id) => have.get(id) ?? []);
           if (list.map((p) => p.id).join() !== e.pages.map((p) => p.id).join()) {
             e.setPagesInPlace(list);
           }
           setPages([...e.pages]);
-        })();
+        };
+        void show();
       }),
     [],
   );
@@ -402,9 +426,11 @@ export function Editor({
     guard(saveNotebook(n));
   };
 
+  /** Returns where the new page is. */
   const addPage = async (after = current, paper?: Paper) => {
     const e = engineRef.current!;
     const n = nbRef.current!;
+    after = Math.min(after, e.pages.length - 1);
     // same paper as the page before; after a PDF page the nearest own page or the last choice
     const own = e.pages.slice(0, after + 1).reverse().find((x) => !x.pdf);
     const ref: Paper = paper ?? own ?? lastPaper();
@@ -415,6 +441,19 @@ export function Editor({
     setAllPages(ps, { ...n, pageIds: ps.map((x) => x.id), updatedAt: Date.now() });
     e.scrollToPage(after + 1);
     focusIdx.current = after + 1;
+    return after + 1;
+  };
+
+  /** One page on. From the empty page at the end this makes it a real one, with a new one behind it. */
+  const nextPage = () => {
+    const e = engineRef.current!;
+    const i = e.currentIndex();
+    if (i >= e.pages.length && e.spare) {
+      const p = e.spare;
+      e.pageUpdated(p, false);
+      queueSave(p);
+    }
+    e.scrollToPage(i + 1);
   };
 
   const clonePage = (src: Page, notebookId: string): Page => ({
@@ -514,7 +553,7 @@ export function Editor({
     try {
       const { file: stored, pages: added } = await importPdf(file);
       const n = nbRef.current!;
-      const at = e.currentIndex() + 1;
+      const at = Math.min(e.currentIndex() + 1, e.pages.length);
       const ps = [...e.pages];
       ps.splice(at, 0, ...added.map((p) => ({ ...p, notebookId: n.id })));
       const nn = { ...n, pageIds: ps.map((x) => x.id), updatedAt: Date.now() };
@@ -554,7 +593,7 @@ export function Editor({
   const changePaper = (paper: Paper, all = false) => {
     const e = engineRef.current!;
     rememberPaper(paper);
-    for (const [i, p] of e.pages.entries()) {
+    for (const [i, p] of [...e.pages, ...(!all && e.spare ? [e.spare] : [])].entries()) {
       if (p.pdf || (!all && i !== current)) continue;
       const { template, width, height } = paper;
       const np = { ...p, template, width, height, paper: paper.paper, updatedAt: Date.now() };
@@ -627,7 +666,8 @@ export function Editor({
       const img = await prepareImage(file);
       const fileId = uid();
       await saveFile({ id: fileId, name: file.name, type: img.type, data: img.blob });
-      const page = e.pages[e.currentIndex()];
+      const page = e.currentPage();
+      if (!page) return;
       const vis = e.visibleRegion(page);
       const w = Math.min(page.width * 0.5, vis.w * 0.7, img.width);
       const h = (w * img.height) / img.width;
@@ -655,7 +695,8 @@ export function Editor({
 
   const pageContext = async (page: Page, region?: BBox, liveSnippet = false) => {
     const e = engineRef.current!;
-    const index = e.pages.findIndex((p) => p.id === page.id);
+    const found = e.pages.findIndex((p) => p.id === page.id);
+    const index = found < 0 ? e.pages.length : found; // the empty page at the end
     const canvas = await renderPageImage(page, region ? 1200 : 1568, region);
     const img = await canvasToBase64(canvas);
     const pdfText = page.pdf ? await pdfPageText(page.pdf.fileId, page.pdf.pageIndex) : undefined;
@@ -667,7 +708,7 @@ export function Editor({
       ? `Gerade geschriebener Ausschnitt von Seite ${index + 1} im Notizbuch „${nbRef.current?.title ?? ""}“`
       : region
       ? `Ausschnitt (mit dem Lasso markiert) von Seite ${index + 1} im Notizbuch „${nbRef.current?.title ?? ""}“`
-      : `Seite ${index + 1} von ${e.pages.length} im Notizbuch „${nbRef.current?.title ?? ""}“`;
+      : `Seite ${index + 1} von ${Math.max(e.pages.length, index + 1)} im Notizbuch „${nbRef.current?.title ?? ""}“`;
     const extra = typed ? `${pdfText ? pdfText + "\n" : ""}Getippter Text auf der Seite: ${typed}` : pdfText;
     return { ctx: { ...img, pdfText: extra, label }, canvas };
   };
@@ -675,7 +716,8 @@ export function Editor({
   const getContext = async (scope: "page" | "selection") => {
     const e = engineRef.current;
     if (!e) return null;
-    let page = e.pages[e.currentIndex()];
+    let page = e.currentPage();
+    if (!page) return null;
     let region: BBox | undefined;
     if (scope === "selection" && e.selection) {
       page = e.selectionPage() ?? page;
@@ -685,7 +727,6 @@ export function Editor({
         y = Math.max(0, b.y - pad);
       region = { x, y, w: Math.min(page.width - x, b.w + pad * 2), h: Math.min(page.height - y, b.h + pad * 2) };
     }
-    if (!page) return null;
     const { ctx, canvas } = await pageContext(page, region);
     return { ctx, page, preview: canvas.toDataURL("image/jpeg", 0.7) };
   };
@@ -748,6 +789,11 @@ export function Editor({
 
   const TUTOR_INK = "#5b4bd6";
 
+  const sheetAt = (i: number) => {
+    const e = engineRef.current!;
+    return e.pages[i] ?? (i === e.pages.length ? e.spare : null);
+  };
+
   // what the tutor can do in the notebook (AI-first)
   const host: TutorHost = {
     beginTurn: () => {
@@ -756,7 +802,7 @@ export function Editor({
     pageCount: () => engineRef.current?.pages.length ?? 0,
     currentPage: () => (focusIdx.current ?? engineRef.current?.currentIndex() ?? 0) + 1,
     lookAtPage: async (n) => {
-      const page = engineRef.current?.pages[n - 1];
+      const page = sheetAt(n - 1);
       return page ? (await pageContext(page)).ctx : null;
     },
     writeOnPage: async (n, text, where) => {
@@ -766,15 +812,14 @@ export function Editor({
         await addPage(e.pages.length - 1);
         idx = e.pages.length - 1;
       }
-      let page = e.pages[idx];
+      let page = sheetAt(idx) ?? e.pages[(idx = e.pages.length - 1)];
       const x = templateLeft(page.template);
       const w = page.width - x - 40;
       const draft: TextItem = { id: uid(), type: "text", x, y: 0, w, text, size: 14, color: TUTOR_INK };
       const h = textHeight(draft);
       let y = where === "top" || where === "new_page" ? 44 : Math.max(44, contentBottom(page) + 18);
       if (y + h > page.height - 24 && where === "below") {
-        await addPage(idx);
-        idx += 1;
+        idx = await addPage(idx);
         page = e.pages[idx];
         y = 44;
       }
@@ -787,9 +832,8 @@ export function Editor({
     },
     addPage: async (title) => {
       const e = engineRef.current!;
-      const idx = e.currentIndex();
-      await addPage(idx);
-      const page = e.pages[idx + 1];
+      const at = await addPage(e.currentIndex());
+      const page = e.pages[at];
       if (title?.trim()) {
         e.addContent(page.id, {
           items: [
@@ -806,7 +850,7 @@ export function Editor({
           ],
         });
       }
-      return idx + 2;
+      return at + 1;
     },
     goToPage: (n) => {
       focusIdx.current = n - 1;
@@ -818,7 +862,7 @@ export function Editor({
     },
     markRegion: (n, r, kind, text) => {
       const e = engineRef.current!;
-      const page = e.pages[n - 1];
+      const page = sheetAt(n - 1);
       if (!page) return;
       setMarks(page, [...(page.marks ?? []), { id: uid(), kind, text, ...r }]);
       e.scrollToPage(n - 1);
@@ -827,7 +871,7 @@ export function Editor({
 
   const setMarks = (page: Page, marks: TutorMark[]) => {
     const e = engineRef.current!;
-    const cur = e.pages.find((p) => p.id === page.id) ?? page;
+    const cur = e.page(page.id) ?? page;
     const np = { ...cur, marks };
     e.pageUpdated(np, false);
     queueSave(np);
@@ -953,6 +997,8 @@ export function Editor({
 
   // ---------------------------------------------------------------- render
 
+  // on the empty page that waits at the end
+  const onSpare = pages.length > 0 && current >= pages.length;
   const curPageMarked = pages[current]?.bookmark;
   const askBookmark = (i: number) => {
     const name = prompt("Name des Lesezeichens (darf leer bleiben)", "");
@@ -963,17 +1009,21 @@ export function Editor({
     { label: "PDF-Seiten einfügen", icon: <Icon.file />, onClick: () => pdfRef.current?.click() },
     { label: "Aufnahmen", icon: <Icon.mic />, onClick: () => setDialog("audio") },
     { label: "Karteikarten", icon: <Icon.cards />, onClick: () => setDialog("cards") },
-    { label: "Seite duplizieren", icon: <Icon.copy />, onClick: () => void duplicatePage(current) },
-    curPageMarked === undefined
-      ? { label: "Lesezeichen setzen", icon: <Icon.bookmark />, onClick: () => askBookmark(current) }
-      : { label: "Lesezeichen entfernen", icon: <Icon.bookmark />, onClick: () => setBookmark(current, undefined) },
+    ...(onSpare
+      ? []
+      : [
+          { label: "Seite duplizieren", icon: <Icon.copy />, onClick: () => void duplicatePage(current) },
+          curPageMarked === undefined
+            ? { label: "Lesezeichen setzen", icon: <Icon.bookmark />, onClick: () => askBookmark(current) }
+            : { label: "Lesezeichen entfernen", icon: <Icon.bookmark />, onClick: () => setBookmark(current, undefined) },
+        ]),
     {
       label: "Papier & Vorlage",
       onClick: () => setTplPopover(new DOMRect(window.innerWidth - 300, 60, 280, 0)),
     },
     { label: "An Breite anpassen", icon: <Icon.zoomFit />, onClick: () => engineRef.current?.fitWidth() },
     { label: "Einstellungen", icon: <Icon.settings />, onClick: onOpenSettings },
-    { label: "Seite löschen", icon: <Icon.trash />, danger: true, onClick: () => void removePage(current) },
+    ...(onSpare ? [] : [{ label: "Seite löschen", icon: <Icon.trash />, danger: true, onClick: () => void removePage(current) }]),
   ];
 
   if (missing) {
@@ -987,7 +1037,7 @@ export function Editor({
     );
   }
 
-  const curPage = pages[current];
+  const curPage = pages[current] ?? engineRef.current?.spare;
 
   return (
     <div className={"editor" + (teaching ? " teaching" : "")}>
@@ -1140,6 +1190,7 @@ export function Editor({
         {showPages && !teaching && (
           <PageSidebar
             pages={pages}
+            spare={reading ? null : (engineRef.current?.spare ?? null)}
             current={current}
             onSelect={(i) => {
               engineRef.current?.scrollToPage(i);
@@ -1226,22 +1277,22 @@ export function Editor({
               tool={tools.tool}
               color={tools.penColor}
               page={current}
-              pages={pages.length}
+              pages={Math.max(pages.length, current + 1)}
               onTool={(t) => setTools((x) => ({ ...x, tool: t }))}
               onColor={(c) => setTools((x) => ({ ...x, penColor: c }))}
               onPage={(i) => {
                 engineRef.current?.scrollToPage(i);
                 setCurrent(i);
               }}
-              onAddPage={() => void addPage(pages.length - 1)}
+              onAddPage={nextPage}
               onExit={exitTeaching}
             />
           )}
           <div className="page-pill" style={teaching ? { display: "none" } : undefined}>
             <span>
-              {pages.length ? current + 1 : 0} / {pages.length}
+              {pages.length ? current + 1 : 0} / {pages.length && Math.max(pages.length, current + 1)}
             </span>
-            <button onClick={() => void addPage()} aria-label="Seite hinzufügen">
+            <button onClick={() => (onSpare ? nextPage() : void addPage())} aria-label="Seite hinzufügen">
               <Icon.plus />
             </button>
           </div>
@@ -1335,8 +1386,12 @@ export function Editor({
           onClose={() => setShareMenu(null)}
           items={[
             { label: "Ganzes Notizbuch als PDF", icon: <Icon.share />, onClick: () => void doExport() },
-            { label: `Nur Seite ${current + 1} als PDF`, icon: <Icon.file />, onClick: () => void doExport([current]) },
-            { label: `Seite ${current + 1} als Bild`, icon: <Icon.image />, onClick: () => void doExport([current], "images") },
+            ...(onSpare
+              ? []
+              : [
+                  { label: `Nur Seite ${current + 1} als PDF`, icon: <Icon.file />, onClick: () => void doExport([current]) },
+                  { label: `Seite ${current + 1} als Bild`, icon: <Icon.image />, onClick: () => void doExport([current], "images") },
+                ]),
             { label: "Seiten auswählen …", icon: <Icon.pages />, onClick: () => setGrid("select") },
           ]}
         />

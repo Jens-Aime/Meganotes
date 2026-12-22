@@ -15,12 +15,15 @@ export interface PageActions {
 
 export function PageSidebar({
   pages,
+  spare,
   current,
   onSelect,
   onOverview,
   actions,
 }: {
   pages: Page[];
+  /** the empty page that waits at the end */
+  spare: Page | null;
   current: number;
   onSelect: (i: number) => void;
   onOverview: () => void;
@@ -148,6 +151,14 @@ export function PageSidebar({
             )}
           </div>
         ))}
+        {spare && !filtered && (
+          <div ref={current >= pages.length ? activeRef : undefined} className={"page-item spare" + (current >= pages.length ? " active" : "")}>
+            <button className="page-item-btn" onClick={() => onSelect(pages.length)} aria-label="Nächste leere Seite">
+              <Thumb page={spare} width={112} className="page-thumb" />
+            </button>
+            <span className="page-num">{pages.length + 1}</span>
+          </div>
+        )}
       </div>
       <button className="btn sidebar-add" onClick={() => actions.add(pages.length - 1)}>
         <Icon.plus /> Seite

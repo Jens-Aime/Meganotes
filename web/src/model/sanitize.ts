@@ -115,7 +115,6 @@ export function cleanFolders(v: unknown): Folder[] {
         createdAt: time(f.createdAt),
         parentId: id(f.parentId),
         ...(f.color !== undefined ? { color: color(f.color, "#7f95d6") } : {}),
-        kind: pick(f.kind, ["folder", "module"], "folder"),
       };
     }),
   );

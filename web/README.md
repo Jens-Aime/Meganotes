@@ -2,7 +2,7 @@
 
 Die Web-Version von Meganotes: Notizbücher mit Apple-Pencil-Schrift, PDF-Import/-Export und KI-Tutor (Claude).
 
-## Funktionen (Version 0.6)
+## Funktionen (Version 0.7)
 
 - Bibliothek mit Ordnern, Favoriten, Suche, Deckblättern, PDF-Import
 - Stifte (Füller, Kuli, Pinsel), Textmarker, Radierer (ganz/teilweise),

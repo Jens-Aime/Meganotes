@@ -89,8 +89,6 @@ export interface Folder {
   /** parent folder; null/undefined = top level */
   parentId?: string | null;
   color?: string;
-  /** a "module" is a folder for one course (Vorlesung, Übungen, …) */
-  kind?: "folder" | "module";
 }
 
 export const FOLDER_COLORS = ["#7f95d6", "#5aa38a", "#d98b5f", "#c96f8f", "#9a82cf", "#d1b14d", "#6aa9c9", "#8a8f99"];

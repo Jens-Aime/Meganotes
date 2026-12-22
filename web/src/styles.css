@@ -1522,27 +1522,6 @@ button:disabled {
   color: var(--text-2);
   margin: 0 2px;
 }
-.module-badge {
-  position: absolute;
-  left: 8px;
-  bottom: 14%;
-  font-size: 11px;
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-  color: #fff;
-  background: rgba(0, 0, 0, 0.25);
-  padding: 2px 7px;
-  border-radius: 8px;
-}
-.module-badge.inline {
-  position: static;
-  margin-left: 10px;
-  vertical-align: middle;
-  background: var(--accent-soft);
-  color: var(--accent);
-  font-size: 12px;
-}
 .folder-books {
   display: flex;
   gap: 6px;
@@ -2413,4 +2392,8 @@ body:has(.teacher-bar, .player, .grid-bar) .rec-pill {
 .settings-section > .btn,
 .settings-section .sign-in {
   margin-top: 10px;
+}
+
+.page-item.spare:not(.active) {
+  opacity: 0.55;
 }

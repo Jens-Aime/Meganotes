@@ -44,6 +44,7 @@ const pick = async (p, click, files) => {
 };
 const importPdfs = (p, files) => pick(p, () => p.locator("button:has-text('PDF')").last().click(), files);
 const inEditor = (p) => p.waitForFunction(() => window.__engine?.pages.length > 0);
+const eq = (a, b, msg) => ok(JSON.stringify(a) === JSON.stringify(b), `${msg}: ${JSON.stringify(a)} statt ${JSON.stringify(b)}`);
 const newNotebook = async (p, title = "Test", template = "Leer", group = "Schreiben") => {
   await p.click("text=Neues Notizbuch");
   await p.fill("input[placeholder=Titel]", title);
@@ -1120,6 +1121,116 @@ const tests = {
     });
     ok(more === "1,ton,audio/webm,bild,back,2", "Elemente, Ton oder Karten fehlen: " + more);
     await ctx.close();
+  },
+
+  async "Die nächste Seite wartet schon, gespeichert wird sie erst mit Inhalt"(p) {
+    await newNotebook(p, "Fluss", "Kariert", "Kariert");
+    const state = () =>
+      p.evaluate(async () => {
+        const e = window.__engine;
+        const d = await new Promise((r) => (indexedDB.open("meganotes").onsuccess = (x) => r(x.target.result)));
+        const all = (s) => new Promise((r) => (d.transaction(s).objectStore(s).getAll().onsuccess = (x) => r(x.target.result)));
+        const nb = (await all("notebooks"))[0];
+        const stored = await all("pages");
+        d.close();
+        return { pages: e.pages.map((x) => x.strokes.length), spare: e.spare && `${e.spare.template} ${e.spare.strokes.length}`, nb: nb.pageIds.length, stored: stored.length, same: nb.pageIds.join() === e.pages.map((x) => x.id).join() };
+      });
+    const pill = () => p.evaluate(() => document.querySelector(".page-pill span").textContent.replace(/\s/g, ""));
+    const pen = (i, dy = 0) =>
+      p.evaluate(
+        ([i, dy]) => {
+          const e = window.__engine;
+          e.scrollToPage(i);
+          const id = [...e.pages, e.spare][i].id;
+          const r = e.pageScreenRect(id);
+          const el = document.querySelectorAll(".canvas-host canvas")[1];
+          const box = el.getBoundingClientRect();
+          const ev = (t, x) => el.dispatchEvent(new PointerEvent("pointer" + t, { pointerId: 7, pointerType: "pen", pressure: 0.5, buttons: 1, clientX: box.left + r.x + 120 + x, clientY: box.top + r.y + 150 + dy, bubbles: true, cancelable: true }));
+          ev("down", 0);
+          for (let k = 1; k < 15; k++) ev("move", k * 6);
+          ev("up", 90);
+        },
+        [i, dy],
+      );
+    eq(await state(), { pages: [0], spare: "grid 0", nb: 1, stored: 1, same: true }, "neues Heft");
+    await pen(0);
+    await p.waitForTimeout(1000);
+    eq(await state(), { pages: [1], spare: "grid 0", nb: 1, stored: 1, same: true }, "Seite 1 beschrieben");
+    // write on without ever adding a page
+    await pen(1);
+    await pen(1, 40);
+    await pen(2);
+    await p.waitForTimeout(1200);
+    eq(await state(), { pages: [1, 2, 1], spare: "grid 0", nb: 3, stored: 3, same: true }, "weitergeschrieben");
+    ok((await pill()) === "3/3", "Anzeige: " + (await pill()));
+    ok((await p.locator(".page-item").count()) === 4, "Seitenleiste zeigt die wartende Seite nicht");
+    // look at the empty one, choose other paper for it: now it counts
+    await p.click("[aria-label='Nächste leere Seite']");
+    await p.waitForFunction(() => window.__engine.currentIndex() === 3);
+    ok((await pill()) === "4/4", "Anzeige auf der leeren Seite: " + (await pill()));
+    eq((await state()).nb, 3, "nur angesehen, trotzdem gespeichert");
+    await p.click("[aria-label=Mehr]");
+    ok((await p.locator(".menu >> text=Seite löschen").count()) === 0, "leere Seite lässt sich löschen");
+    await p.click(".menu >> text=Papier & Vorlage");
+    await p.click(".tpl-pop .tpl-groups >> text=Schreiben");
+    await p.click('.tpl-pop .tpl >> text="Liniert"');
+    await p.keyboard.press("Escape");
+    await p.waitForTimeout(500);
+    let s = await state();
+    ok(s.nb === 4 && s.spare === "lined-plain 0" && s.same, "Papier der leeren Seite: " + JSON.stringify(s));
+    // undo takes the stroke away, reading mode the spare page
+    await pen(4);
+    await p.keyboard.press("Control+z");
+    await p.waitForTimeout(1000);
+    s = await state();
+    ok(s.pages.join() === "1,2,1,0,0" && s.same, "Rückgängig: " + JSON.stringify(s));
+    await p.click("[aria-label=Lesemodus]");
+    ok((await state()).spare === null, "leere Seite im Lesemodus");
+    await p.click("[aria-label=Lesemodus]");
+    // the teacher's arrow keeps going, and what is there survives a restart
+    await p.click("[aria-label=Lehrermodus]");
+    for (let i = 0; i < 2; i++) await p.click("[aria-label='Nächste Seite']");
+    ok((await p.evaluate(() => window.__engine.currentIndex())) === 6, "Pfeil im Lehrermodus bleibt stehen");
+    await p.click("text=Beenden");
+    await p.waitForTimeout(1200);
+    s = await state();
+    ok(s.nb === 6 && s.same, "nach dem Blättern: " + JSON.stringify(s));
+    await exportAll(p, "fluss.pdf");
+    const n = (await PDFDocument.load(fs.readFileSync(file("fluss.pdf")))).getPageCount();
+    ok(n === 6, "Export mit " + n + " Seiten");
+    await library(p);
+    await p.waitForSelector("text=6 Seiten");
+  },
+
+  async "Nur Ordner, und Fenster gehen beim Danebentippen nicht zu"(p) {
+    ok((await p.locator("text=/Modul/").count()) === 0, "es gibt noch Module");
+    await p.click("text=Ersten Ordner anlegen");
+    await p.fill("[placeholder='z. B. Analysis 1']", "Lineare Algebra");
+    for (const [x, y] of [[20, 20], [1100, 700], [590, 800]]) await p.mouse.click(x, y);
+    ok((await p.inputValue("[placeholder='z. B. Analysis 1']")) === "Lineare Algebra", "Eingabe verloren");
+    await p.click("text=Abbrechen");
+    ok((await p.locator(".dialog").count()) === 0, "Abbrechen schließt nicht");
+    await p.click("text=Ersten Ordner anlegen");
+    await p.fill("[placeholder='z. B. Analysis 1']", "Lineare Algebra");
+    await p.click("text=Erstellen");
+    await p.waitForSelector("h1:has-text('Lineare Algebra')");
+    await p.click(".lib-quick >> text=Notizbuch");
+    await p.fill("input[placeholder=Titel]", "Übungen");
+    await p.mouse.click(20, 400);
+    await p.click("text=Erstellen");
+    await p.waitForFunction(() => window.__engine?.pages.length > 0);
+    await library(p);
+    // a module from an older version is simply a folder
+    await p.evaluate(async () => {
+      const d = await new Promise((r) => (indexedDB.open("meganotes").onsuccess = (e) => r(e.target.result)));
+      await new Promise((r) => (d.transaction("folders", "readwrite").objectStore("folders").put({ id: "alt", name: "Altes Modell", kind: "module", createdAt: 1, parentId: null }).onsuccess = r));
+      d.close();
+      sessionStorage.clear();
+    });
+    await p.reload();
+    await p.waitForSelector("text=Altes Modell");
+    await p.waitForSelector("text=1 Heft");
+    ok((await p.locator("text=/Modul/").count()) === 0, "alte Module heißen noch so");
   },
 
   async "Startet nach dem ersten Besuch ohne Internet"(p, b) {

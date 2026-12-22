@@ -280,12 +280,49 @@ export class NoteEngine {
 
   // ---------------------------------------------------------------- pages
 
+  /** Paper for the empty page that always waits at the end; null = none. Set by the editor. */
+  spareFor: (pages: Page[]) => Page | null = () => null;
+  /** That page. It isn't part of `pages` (and is saved nowhere) until something is on it. */
+  spare: Page | null = null;
+  /** everything on the desk: the pages and the spare one */
+  private sheets: Page[] = [];
+
+  private refreshSheets() {
+    const want = this.reading ? null : this.spareFor(this.pages);
+    const have = this.spare;
+    const fits =
+      want && have && !this.pages.some((p) => p.id === have.id) &&
+      (["template", "paper", "width", "height"] as const).every((k) => want[k] === have[k]);
+    if (!fits) this.spare = want;
+    this.sheets = this.spare ? [...this.pages, this.spare] : this.pages;
+    this.computeLayout();
+  }
+
+  /** Put the new version of a page in its place; the spare page becomes a real one. */
+  private replace(page: Page) {
+    if (page.id === this.spare?.id) {
+      this.pages = [...this.pages, page];
+      this.spare = null;
+      this.refreshSheets();
+      this.clampView();
+      this.requestRender();
+      return;
+    }
+    const i = this.pages.findIndex((p) => p.id === page.id);
+    if (i >= 0) this.pages[i] = this.sheets[i] = page;
+  }
+
+  /** The page someone is looking at (maybe the spare one). */
+  currentPage(): Page | undefined {
+    return this.sheets[this.currentIndex()];
+  }
+
   setPages(pages: Page[], keepView = true) {
     this.pages = pages;
-    for (const p of pages) if (!this.versions.has(p.id)) this.versions.set(p.id, 0);
-    for (const id of [...this.cache.keys()]) if (!pages.find((p) => p.id === id)) this.cache.delete(id);
-    if (this.selection && !pages.find((p) => p.id === this.selection!.pageId)) this.clearSelection();
-    this.computeLayout();
+    this.refreshSheets();
+    for (const p of this.sheets) if (!this.versions.has(p.id)) this.versions.set(p.id, 0);
+    for (const id of [...this.cache.keys()]) if (!this.page(id)) this.cache.delete(id);
+    if (this.selection && !this.page(this.selection.pageId)) this.clearSelection();
     if (!keepView || !this.fitted) this.fitWidth();
     this.clampView();
     this.requestRender();
@@ -294,10 +331,10 @@ export class NoteEngine {
   /** Other pages or another order, without moving what someone is looking at. */
   setPagesInPlace(pages: Page[]) {
     const i = this.currentIndex();
-    const id = this.pages[i]?.id;
+    const id = this.sheets[i]?.id;
     const y = this.layout[i]?.y ?? 0;
     this.setPages(pages);
-    const k = pages.findIndex((p) => p.id === id);
+    const k = this.sheets.findIndex((p) => p.id === id);
     if (k >= 0) this.offY += (y - this.layout[k].y) * this.zoom;
     this.clampView();
     this.requestRender();
@@ -305,14 +342,13 @@ export class NoteEngine {
 
   /** Call after a page's content changed outside the engine (e.g. tutor marks, template). */
   pageUpdated(page: Page, contentChanged = true) {
-    const i = this.pages.findIndex((p) => p.id === page.id);
-    if (i >= 0) this.pages[i] = page;
+    this.replace(page);
     if (contentChanged) {
       this.bump(page.id);
       const e = this.cache.get(page.id);
       if (e) e.base = null;
     }
-    this.computeLayout();
+    this.refreshSheets(); // the last page's paper may be different now
     this.requestRender();
   }
 
@@ -338,7 +374,7 @@ export class NoteEngine {
   }
 
   page(id: string) {
-    return this.pages.find((p) => p.id === id) ?? null;
+    return this.sheets.find((p) => p.id === id) ?? null;
   }
 
   private bump(id: string) {
@@ -369,6 +405,9 @@ export class NoteEngine {
   setReading(on: boolean) {
     this.reading = on;
     if (on) this.clearSelection();
+    this.refreshSheets();
+    this.clampView();
+    this.requestRender();
   }
 
   setDarkDesk(dark: boolean) {
@@ -377,9 +416,9 @@ export class NoteEngine {
   }
 
   private computeLayout() {
-    this.docW = Math.max(1, ...this.pages.map((p) => p.width));
+    this.docW = Math.max(1, ...this.sheets.map((p) => p.width));
     let y = 0;
-    this.layout = this.pages.map((p) => {
+    this.layout = this.sheets.map((p) => {
       const l = { x: (this.docW - p.width) / 2, y };
       y += p.height + GAP;
       return l;
@@ -436,7 +475,7 @@ export class NoteEngine {
 
   /** Scroll so that a region of a page (page coords) is visible. */
   revealRegion(pageId: string, r: BBox) {
-    const i = this.pages.findIndex((p) => p.id === pageId);
+    const i = this.sheets.findIndex((p) => p.id === pageId);
     const l = this.layout[i];
     if (!l) return;
     const top = (l.y + r.y) * this.zoom + this.offY;
@@ -485,8 +524,8 @@ export class NoteEngine {
   private hitPage(sx: number, sy: number, slack = 0): { page: Page; x: number; y: number } | null {
     const dx = (sx - this.offX) / this.zoom;
     const dy = (sy - this.offY) / this.zoom;
-    for (let i = 0; i < this.pages.length; i++) {
-      const p = this.pages[i];
+    for (let i = 0; i < this.sheets.length; i++) {
+      const p = this.sheets[i];
       const l = this.layout[i];
       if (dx >= l.x - slack && dx <= l.x + p.width + slack && dy >= l.y - slack && dy <= l.y + p.height + slack) {
         return { page: p, x: dx - l.x, y: dy - l.y };
@@ -496,17 +535,17 @@ export class NoteEngine {
   }
 
   private toPage(page: Page, sx: number, sy: number) {
-    const i = this.pages.findIndex((p) => p.id === page.id);
+    const i = this.sheets.findIndex((p) => p.id === page.id);
     const l = this.layout[i] ?? { x: 0, y: 0 };
     return { x: (sx - this.offX) / this.zoom - l.x, y: (sy - this.offY) / this.zoom - l.y };
   }
 
   pageScreenRect(page: Page | string) {
     const id = typeof page === "string" ? page : page.id;
-    const i = this.pages.findIndex((p) => p.id === id);
+    const i = this.sheets.findIndex((p) => p.id === id);
     const l = this.layout[i];
     if (!l) return null;
-    const p = this.pages[i];
+    const p = this.sheets[i];
     return {
       x: this.offX + l.x * this.zoom,
       y: this.offY + l.y * this.zoom,
@@ -611,8 +650,8 @@ export class NoteEngine {
     ctx.fillStyle = this.darkDesk ? DESK_DARK : DESK;
     ctx.fillRect(0, 0, this.main.width, this.main.height);
     const now = performance.now();
-    for (let i = 0; i < this.pages.length; i++) {
-      const page = this.pages[i];
+    for (let i = 0; i < this.sheets.length; i++) {
+      const page = this.sheets[i];
       const l = this.layout[i];
       const sx = this.offX + l.x * this.zoom;
       const sy = this.offY + l.y * this.zoom;
@@ -929,8 +968,7 @@ export class NoteEngine {
   }
 
   private commit(page: Page, np: Page, incremental?: Stroke) {
-    const i = this.pages.findIndex((p) => p.id === page.id);
-    if (i >= 0) this.pages[i] = np;
+    this.replace(np);
     const e = this.cache.get(page.id);
     const prev = this.versions.get(page.id) ?? 0;
     this.versions.set(page.id, prev + 1);
@@ -1111,7 +1149,7 @@ export class NoteEngine {
 
   /** Paste into the middle of what is visible of the current page and select it. */
   paste(c: { strokes: Stroke[]; items: PageItem[]; bbox: BBox }) {
-    const page = this.pages[this.currentIndex()];
+    const page = this.currentPage();
     if (!page) return;
     const v = this.visibleRegion(page);
     const fit = (want: number, size: number, max: number) => Math.max(0, Math.min(want, max - size));

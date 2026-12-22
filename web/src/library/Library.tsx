@@ -51,7 +51,7 @@ export function Library({ onOpen, onOpenSettings }: { onOpen: (id: string, page?
   });
   const [firstPages, setFirstPages] = useState<Record<string, Page | undefined>>({});
   const [creating, setCreating] = useState(false);
-  const [creatingFolder, setCreatingFolder] = useState<null | "folder" | "module">(null);
+  const [creatingFolder, setCreatingFolder] = useState(false);
   const [menu, setMenu] = useState<{ rect: DOMRect; items: MenuItem[] } | null>(null);
   const [query, setQuery] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
@@ -132,7 +132,7 @@ export function Library({ onOpen, onOpenSettings }: { onOpen: (id: string, page?
     if (folderId && notebooks && !folders.find((f) => f.id === folderId)) setFolderId(null);
   }, [folders, folderId, notebooks]);
 
-  // breadcrumb: Dokumente › Semester › Modul
+  // breadcrumb: Dokumente › Semester › Analysis
   const path: Folder[] = [];
   for (let f = folder; f; f = folders.find((x) => x.id === f!.parentId) ?? null) {
     path.unshift(f);
@@ -281,8 +281,7 @@ export function Library({ onOpen, onOpenSettings }: { onOpen: (id: string, page?
 
   const newItems: MenuItem[] = [
     { label: "Notizbuch", icon: <Icon.plus />, onClick: () => setCreating(true) },
-    { label: "Modul (Uni-Fach mit Heften)", icon: <Icon.pages />, onClick: () => setCreatingFolder("module") },
-    { label: "Ordner", icon: <Icon.folder />, onClick: () => setCreatingFolder("folder") },
+    { label: "Ordner", icon: <Icon.folder />, onClick: () => setCreatingFolder(true) },
     { label: "PDFs importieren", icon: <Icon.file />, onClick: () => fileRef.current?.click() },
   ];
 
@@ -387,7 +386,7 @@ export function Library({ onOpen, onOpenSettings }: { onOpen: (id: string, page?
         ),
     },
     {
-      label: f.kind === "module" ? "Modul löschen" : "Ordner löschen",
+      label: "Ordner löschen",
       danger: true,
       icon: <Icon.trash />,
       onClick: async () => {
@@ -457,7 +456,7 @@ export function Library({ onOpen, onOpenSettings }: { onOpen: (id: string, page?
         <button className="folder-btn" onClick={() => (setQuery(""), setFolderId(f.id))} aria-label={`${f.name} öffnen`}>
           <span className="folder-tab" style={{ background: color, filter: "brightness(0.9)" }} />
           <span className="folder-body" style={{ background: color }}>
-            {f.kind === "module" ? (
+            {nbs.length ? (
               <span className="folder-books">
                 {nbs.slice(0, 3).map((n) => (
                   <span key={n.id} className="folder-book" style={{ background: n.cover }} />
@@ -467,7 +466,6 @@ export function Library({ onOpen, onOpenSettings }: { onOpen: (id: string, page?
               <Icon.folder />
             )}
           </span>
-          {f.kind === "module" && <span className="module-badge">Modul</span>}
         </button>
         <div className="nb-meta">
           <div className="nb-title">{f.name}</div>
@@ -535,7 +533,6 @@ export function Library({ onOpen, onOpenSettings }: { onOpen: (id: string, page?
           )}
           <h1>
             {title}
-            {folder?.kind === "module" && !q && !trash && <span className="module-badge inline">Modul</span>}
           </h1>
         </div>
         <div className="lib-actions">
@@ -564,10 +561,7 @@ export function Library({ onOpen, onOpenSettings }: { onOpen: (id: string, page?
           <button className="btn primary" onClick={() => setCreating(true)}>
             <Icon.plus /> Notizbuch
           </button>
-          <button className="btn" onClick={() => setCreatingFolder("module")}>
-            <Icon.pages /> Modul
-          </button>
-          <button className="btn" onClick={() => setCreatingFolder("folder")}>
+          <button className="btn" onClick={() => setCreatingFolder(true)}>
             <Icon.folder /> Ordner
           </button>
           <button className="btn" onClick={() => fileRef.current?.click()}>
@@ -601,7 +595,7 @@ export function Library({ onOpen, onOpenSettings }: { onOpen: (id: string, page?
         {askBackup && (
           <div className="backup-hint">
             <span>
-              <b>Zeit für eine Sicherung.</b> Deine Hefte liegen nur auf diesem Gerät.
+              <b>Zeit für eine Sicherung.</b> {sync.code ? "So ist auch versehentlich Gelöschtes nicht verloren." : "Deine Hefte liegen nur auf diesem Gerät."}
             </span>
             <button className="btn primary" onClick={onOpenSettings}>
               Jetzt sichern
@@ -633,12 +627,11 @@ export function Library({ onOpen, onOpenSettings }: { onOpen: (id: string, page?
             <div className="empty-art" />
             <h2>Willkommen bei Meganotes</h2>
             <p>
-              Leg für jedes Fach ein <b>Modul</b> an. Darin liegen deine Hefte, z. B. Vorlesung, Übungen und Zusammenfassung.
-              Oder starte einfach mit einem Notizbuch.
+              Leg für jedes Fach einen <b>Ordner</b> an und sammle darin deine Hefte. Oder starte einfach mit einem Notizbuch.
             </p>
             <div className="row">
-              <button className="btn primary" onClick={() => setCreatingFolder("module")}>
-                Erstes Modul anlegen
+              <button className="btn primary" onClick={() => setCreatingFolder(true)}>
+                Ersten Ordner anlegen
               </button>
               <button className="btn" onClick={() => setCreating(true)}>
                 Neues Notizbuch
@@ -759,23 +752,11 @@ export function Library({ onOpen, onOpenSettings }: { onOpen: (id: string, page?
       )}
       {creatingFolder && (
         <NewFolderDialog
-          kind={creatingFolder}
-          onClose={() => setCreatingFolder(null)}
+          onClose={() => setCreatingFolder(false)}
           onCreate={async (o) => {
             const id = uid();
-            await saveFolder({ id, name: o.name, color: o.color, kind: o.kind, parentId: folderId, createdAt: Date.now() });
-            const t0 = Date.now() - o.notebooks.length;
-            for (const [i, b] of o.notebooks.entries()) {
-              await createNotebook({
-                title: b.title,
-                cover: o.color,
-                template: b.template,
-                paper: "#ffffff",
-                folderId: id,
-                createdAt: t0 + i,
-              });
-            }
-            setCreatingFolder(null);
+            await saveFolder({ id, ...o, parentId: folderId, createdAt: Date.now() });
+            setCreatingFolder(false);
             await reload();
             setFolderId(id);
           }}
