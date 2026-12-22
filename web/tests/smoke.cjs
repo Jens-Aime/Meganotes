@@ -116,6 +116,17 @@ async function onPdf(browser, name, fn, arg) {
   }
 }
 
+/** a sheet of paper lying on a table, photographed at an angle, half in the shade */
+async function sheetPhoto(browser, name) {
+  const p = await browser.newPage({ viewport: { width: 900, height: 1200 } });
+  await p.setContent(`<body style="margin:0;background:#6b4a30;perspective:1500px;height:1200px;display:grid;place-items:center">
+    <div style="width:595px;height:842px;background:#efece4;transform:rotateX(24deg) rotateZ(-7deg);padding:60px;box-sizing:border-box;font:22px/1.7 Georgia;color:#223">
+      <h1 style="font-size:34px">Übungsblatt 7</h1>${"<p>Bestimme die Ableitung von f(x) = x² · sin(x) und skizziere den Graphen.</p>".repeat(5)}<p style="color:#c22">Abgabe am Freitag</p></div>
+    <div style="position:fixed;inset:0;background:linear-gradient(115deg,transparent 30%,rgba(0,0,0,.5))"></div>`);
+  fs.writeFileSync(file(name), await p.screenshot({ type: "jpeg", quality: 90 }));
+  await p.close();
+}
+
 const tests = {
   async "PDF-Export sieht aus wie die Seite"(p, b) {
     await newNotebook(p);
@@ -1096,6 +1107,73 @@ const tests = {
     await p.click("text=Erstellen");
     await inEditor(p);
     ok(!(await p.evaluate(() => window.__engine.pages[0].template)).startsWith("cal"), "Kalender als Papier gemerkt");
+  },
+
+  async "Scannen: Blatt wird gefunden, entzerrt, aufgehellt und zur Seite"(p, b) {
+    await sheetPhoto(b, "blatt.jpg");
+    await newNotebook(p, "Scan");
+    await p.click("[aria-label=Einfügen]");
+    await pick(p, () => p.click("text=Blatt scannen"), "blatt.jpg");
+    await p.waitForSelector(".scan-result");
+    const corner = () => p.$$eval(".scan-handle:not(.edge)", (l) => l.map((x) => [parseFloat(x.style.left), parseFloat(x.style.top)]));
+    const found = await corner();
+    ok(found.every(([x, y]) => x > 5 && x < 95 && y > 3 && y < 97), "Blatt nicht gefunden: " + JSON.stringify(found));
+    // pull a corner, turn, and one more shot that is thrown away
+    const h = await p.locator("[aria-label='Ecke unten rechts']").boundingBox();
+    await p.mouse.move(h.x + 22, h.y + 22);
+    await p.mouse.down();
+    await p.mouse.move(h.x + 32, h.y + 30, { steps: 3 });
+    ok(await p.locator(".scan-loupe").isVisible(), "Lupe fehlt");
+    await p.mouse.move(h.x + 22, h.y + 22, { steps: 3 });
+    await p.mouse.up();
+    for (let i = 0; i < 4; i++) await p.click("[aria-label=Drehen]");
+    const again = await corner();
+    ok(again.every(([x, y], i) => Math.abs(x - found[i][0]) < 1 && Math.abs(y - found[i][1]) < 1), "vier Vierteldrehungen: " + JSON.stringify(again));
+    await pick(p, () => p.click("[aria-label='Weitere Aufnahme']"), "blatt.jpg");
+    await p.waitForSelector("[aria-label='Aufnahme 2']");
+    await p.click("[aria-label='Aufnahme löschen']");
+    await p.click(".dialog >> text=Fertig");
+    await p.waitForFunction(() => window.__engine.pages.length === 2 && !document.querySelector(".dialog"));
+    const page = await p.evaluate(() => { const x = window.__engine.pages[1]; return { pdf: !!x.pdf, r: x.height / x.width }; });
+    ok(page.pdf && Math.abs(page.r - Math.SQRT2) < 0.02, "Seite: " + JSON.stringify(page));
+    // the paper is white in every corner now
+    const light = () => p.evaluate(() => { const e = window.__engine; const c = document.querySelector(".canvas-host canvas"); const k = c.width / c.getBoundingClientRect().width; const r = e.pageScreenRect(e.pages[1]); const x = c.getContext("2d"); return [0.04, 0.96].map((f) => x.getImageData((r.x + r.w * f) * k, (r.y + Math.min(r.h, innerHeight * 0.5) * 0.5) * k, 1, 1).data[1]); });
+    for (let i = 0; i < 40 && !(await light()).every((v) => v > 240); i++) await p.waitForTimeout(100);
+    ok((await light()).every((v) => v > 240), "nicht weiß: " + (await light()));
+    // from the library: a notebook of its own
+    await library(p);
+    await p.click(".nb-new");
+    await pick(p, () => p.click(".menu >> text=Blatt scannen"), "blatt.jpg");
+    await p.waitForSelector(".scan-result");
+    await p.click(".dialog >> text=Fertig");
+    await inEditor(p);
+    ok((await p.textContent(".title-btn")).startsWith("Scan "), "Titel");
+  },
+
+  async "Bild zuschneiden: der Rest bleibt, wo er war"(p, b) {
+    await sheetPhoto(b, "bild.jpg");
+    await newNotebook(p, "Bild");
+    await p.click("[aria-label=Einfügen]");
+    await pick(p, () => p.click(".menu >> text=Bild"), "bild.jpg");
+    await p.waitForFunction(() => window.__engine.selection?.ids.size === 1);
+    const item = () => p.evaluate(() => window.__engine.pages[0].items[0]);
+    const before = await item();
+    await p.click("[aria-label='Mehr für die Auswahl']");
+    await p.click("text=Zuschneiden");
+    await p.locator("[aria-label='Kante links']").focus();
+    for (let i = 0; i < 25; i++) await p.keyboard.press("ArrowRight");
+    await p.locator("[aria-label='Kante unten']").focus();
+    for (let i = 0; i < 50; i++) await p.keyboard.press("ArrowUp");
+    await p.click(".dialog >> text=Fertig");
+    await p.waitForFunction((id) => window.__engine.pages[0].items[0].fileId !== id, before.fileId);
+    const now = await item();
+    const near = (x, y, what) => ok(Math.abs(x - y) < 1.5, `${what}: ${x} statt ${y}`);
+    near(now.x, before.x + before.w * 0.25, "x");
+    near(now.y, before.y, "y");
+    near(now.w, before.w * 0.75, "w");
+    near(now.h, before.h * 0.5, "h");
+    await p.click("[aria-label=Rückgängig]");
+    eq((await item()).fileId, before.fileId, "Rückgängig");
   },
 
   async "Tabelle einfügen: Größe ziehen, Linien bleiben einzeln"(p) {

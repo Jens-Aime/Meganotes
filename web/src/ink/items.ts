@@ -199,12 +199,19 @@ export function drawTextItem(ctx: CanvasRenderingContext2D, it: TextItem) {
 
 /** Prepare a picked image file: downscale big photos and store as JPEG/PNG. */
 export async function prepareImage(file: File): Promise<{ blob: Blob; width: number; height: number; type: string }> {
+  const c = await prepareCanvas(file, 2048);
+  const type = file.type === "image/png" ? "image/png" : "image/jpeg";
+  const blob = await new Promise<Blob>((res, rej) => c.toBlob((b) => (b ? res(b) : rej(new Error("toBlob"))), type, 0.9));
+  return { blob, width: c.width, height: c.height, type };
+}
+
+/** The picture the right way up and at most `max` pixels long. */
+export async function prepareCanvas(file: Blob, max: number) {
   const url = URL.createObjectURL(file);
   try {
     const img = new Image();
     img.src = url;
     await img.decode();
-    const max = 2048;
     const s = Math.min(1, max / Math.max(img.naturalWidth, img.naturalHeight));
     const w = Math.max(1, Math.round(img.naturalWidth * s));
     const h = Math.max(1, Math.round(img.naturalHeight * s));
@@ -218,9 +225,7 @@ export async function prepareImage(file: File): Promise<{ blob: Blob; width: num
       ctx.fillRect(0, 0, w, h);
     }
     ctx.drawImage(img, 0, 0, w, h);
-    const type = png ? "image/png" : "image/jpeg";
-    const blob = await new Promise<Blob>((res, rej) => c.toBlob((b) => (b ? res(b) : rej(new Error("toBlob"))), type, 0.9));
-    return { blob, width: w, height: h, type };
+    return c;
   } finally {
     URL.revokeObjectURL(url);
   }

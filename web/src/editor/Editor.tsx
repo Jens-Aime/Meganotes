@@ -19,7 +19,7 @@ import { TeacherBar } from "./TeacherBar";
 import { itemBBox, prepareImage, textHeight } from "../ink/items";
 import { strokeBBox, unionBBox, type BBox } from "../ink/geometry";
 import type { TutorHost } from "../tutor/tools";
-import { saveFile } from "../model/db";
+import { getFile, saveFile } from "../model/db";
 import { PageSidebar } from "./PageSidebar";
 import { PageGrid } from "./PageGrid";
 import { closeTab, openTab, useTabs } from "../model/tabs";
@@ -38,12 +38,14 @@ import { ClockButton } from "../ui/Clock";
 import { setPlace } from "../model/timer";
 import { RoomButton, TogetherDialog } from "../ui/Together";
 import { sharedRoom, useRooms } from "../model/rooms";
+import { CropDialog, ScanDialog } from "../ui/Scan";
 import { SendDialog } from "../ui/SendDialog";
 import { Dialog, Menu, Popover, type MenuItem } from "../ui/Menu";
 import { SizePicker, TemplatePicker, lastPaper, rememberPaper, type Paper } from "../ui/TemplatePicker";
 import { paperAfter, templateLeft } from "../ink/templates";
 import { isDark } from "../ink/render";
-import { PAPER_COLORS } from "../model/types";
+import { PAPER_COLORS, type ImageItem } from "../model/types";
+import type { Quad } from "../model/scan";
 
 const TOOLS_KEY = "meganotes.tools.v1";
 const LIVE_USAGE_KEY = "meganotes.live.usage";
@@ -135,6 +137,9 @@ export function Editor({
   const [editingText, setEditingText] = useState<{ pageId: string; item: TextItem; isNew: boolean } | null>(null);
   const imageRef = useRef<HTMLInputElement>(null);
   const cameraRef = useRef<HTMLInputElement>(null);
+  const scanRef = useRef<HTMLInputElement>(null);
+  const [scans, setScans] = useState<File[] | null>(null);
+  const [cropping, setCropping] = useState<{ pageId: string; item: ImageItem; file: Blob } | null>(null);
   const [insertMenu, setInsertMenu] = useState<DOMRect | null>(null);
   const [presets, setPresetState] = useState<Presets>(loadPresets);
   const setPresets = (p: Presets) => {
@@ -598,8 +603,10 @@ export function Editor({
       e.scrollToPage(at);
       flash(`${added.length} ${added.length === 1 ? "Seite" : "Seiten"} eingefügt.`);
       void pdfTexts(stored.id);
+      return true;
     } catch (err) {
       alert("Das PDF konnte nicht eingefügt werden: " + (err instanceof Error ? err.message : err));
+      return false;
     }
   };
 
@@ -671,6 +678,32 @@ export function Editor({
   const place = (c: Clip) => {
     setTools((t) => ({ ...t, tool: "lasso" }));
     setTimeout(() => engineRef.current?.paste(c), 0);
+  };
+
+  const selectedImage = () => {
+    const s = engineRef.current?.selection;
+    const it = s?.ids.size === 1 ? engineRef.current!.page(s.pageId)?.items?.find((i) => s.ids.has(i.id)) : undefined;
+    return it?.type === "image" ? { pageId: s!.pageId, item: it } : null;
+  };
+  const startCrop = async () => {
+    const it = selectedImage();
+    const f = it && (await getFile(it.item.fileId));
+    if (it && f) setCropping({ ...it, file: new Blob([f.data], { type: f.type }) });
+  };
+  const crop = async (r: { blob: Blob; width: number; height: number; quad: Quad }) => {
+    const { pageId, item } = cropping!;
+    const e = engineRef.current;
+    const now = e?.page(pageId)?.items?.find((i) => i.id === item.id);
+    if (!e || now?.type !== "image") return; // deleted elsewhere meanwhile
+    const fileId = uid();
+    await saveFile({ id: fileId, name: "Bild", type: r.blob.type, data: r.blob });
+    // what is left stays where it was
+    const xs = r.quad.map((c) => c[0]),
+      ys = r.quad.map((c) => c[1]);
+    const w = (Math.max(...xs) - Math.min(...xs)) * now.w;
+    const next = { ...now, fileId, w, h: (w * r.height) / r.width, x: now.x + Math.min(...xs) * now.w, y: now.y + Math.min(...ys) * now.h };
+    e.upsertItem(pageId, next);
+    e.selectIds(pageId, new Set([item.id]));
   };
 
   const keepAsElement = async () => {
@@ -1239,6 +1272,17 @@ export function Editor({
         }}
       />
       <input
+        ref={scanRef}
+        type="file"
+        accept="image/*"
+        multiple
+        hidden
+        onChange={(e) => {
+          if (e.target.files?.length) setScans([...e.target.files]);
+          e.target.value = "";
+        }}
+      />
+      <input
         ref={cameraRef}
         type="file"
         accept="image/*"
@@ -1421,6 +1465,7 @@ export function Editor({
           items={[
             { label: "Bild", icon: <Icon.image />, onClick: () => imageRef.current?.click() },
             { label: "Foto aufnehmen", icon: <Icon.camera />, onClick: () => cameraRef.current?.click() },
+            { label: "Blatt scannen", icon: <Icon.scan />, onClick: () => scanRef.current?.click() },
             { label: "PDF-Seiten", icon: <Icon.file />, onClick: () => pdfRef.current?.click() },
             { label: "Funktionsgraph", icon: <Icon.graph />, onClick: () => setGraph(insertMenu) },
             { label: "Tabelle", icon: <Icon.table />, onClick: () => setTable(insertMenu) },
@@ -1436,6 +1481,7 @@ export function Editor({
           anchor={selMore}
           onClose={() => setSelMore(null)}
           items={[
+            ...(selectedImage() ? [{ label: "Zuschneiden", icon: <Icon.crop />, onClick: () => void startCrop() }] : []),
             ...(narrow ? [{ label: "Duplizieren", icon: <Icon.copy />, onClick: () => engineRef.current?.duplicateSelection() }] : []),
             { label: "In Text umwandeln", icon: <Icon.text />, onClick: () => void selectionToText() },
             { label: "Karteikarte daraus machen", icon: <Icon.cards />, onClick: () => void cardFromSelection() },
@@ -1474,6 +1520,8 @@ export function Editor({
       )}
       {together && <TogetherDialog notebookId={notebookId} onClose={() => setTogether(false)} onFriends={() => (setTogether(false), onFriends())} />}
       {sending && <SendDialog notebookId={notebookId} onClose={() => setSending(false)} onFriends={() => (setSending(false), onFriends())} />}
+      {scans && <ScanDialog files={scans} onDone={(pdf) => insertPdf(pdf)} onClose={() => setScans(null)} />}
+      {cropping && <CropDialog file={cropping.file} onDone={crop} onClose={() => setCropping(null)} />}
       {table && (
         <Popover anchor={table} onClose={() => setTable(null)} width={264}>
           <TableForm

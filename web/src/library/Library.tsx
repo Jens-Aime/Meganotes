@@ -26,6 +26,7 @@ import { Faces, isWriting, others, TogetherDialog } from "../ui/Together";
 import { useRooms } from "../model/rooms";
 import { StudyDialog } from "../ui/Study";
 import type { Scope } from "../model/gather";
+import { ScanDialog } from "../ui/Scan";
 import { SendDialog } from "../ui/SendDialog";
 import { listCards } from "../model/cards";
 import { CardsDialog } from "../ui/Cards";
@@ -120,6 +121,8 @@ export function Library({
     }
   };
   const fileRef = useRef<HTMLInputElement>(null);
+  const scanRef = useRef<HTMLInputElement>(null);
+  const [scans, setScans] = useState<File[] | null>(null);
   const [learnView, setLearnView] = useState(() => {
     try {
       return sessionStorage.getItem(VIEW_KEY) === "lernen";
@@ -241,6 +244,7 @@ export function Library({
     })();
     if (files.length === 1 && created.length) onOpen(created[0].id);
     else void reload();
+    return !failed.length;
   };
 
   useEffect(() => {
@@ -343,6 +347,7 @@ export function Library({
     { label: "Notizbuch", icon: <Icon.plus />, onClick: () => setCreating(true) },
     { label: "Ordner", icon: <Icon.folder />, onClick: () => setCreatingFolder(true) },
     { label: "PDFs importieren", icon: <Icon.file />, onClick: () => fileRef.current?.click() },
+    { label: "Blatt scannen", icon: <Icon.scan />, onClick: () => scanRef.current?.click() },
     ...(account.share ? [{ label: "Heft empfangen", icon: <Icon.inbox />, onClick: () => onReceive({ folderId }) }] : []),
   ];
 
@@ -839,6 +844,18 @@ export function Library({
         )}
       </main>
 
+      <input
+        ref={scanRef}
+        type="file"
+        accept="image/*"
+        multiple
+        hidden
+        onChange={(e) => {
+          if (e.target.files?.length) setScans([...e.target.files]);
+          e.target.value = "";
+        }}
+      />
+      {scans && <ScanDialog files={scans} onDone={(pdf) => onPdfs([pdf])} onClose={() => setScans(null)} />}
       <input
         ref={fileRef}
         type="file"
