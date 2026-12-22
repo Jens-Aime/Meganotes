@@ -4,6 +4,7 @@
 // waits for React.
 
 import type { Page, PageItem, PenKind, Point, Stroke, TapeItem, TextItem, TutorMark } from "../model/types";
+import { mergeList, same } from "../sync/merge";
 import { uid } from "../model/ids";
 import { HAND_SLOP, HAND_TAPS, logInput, nearHand, PALM, PEN_BUSY, PEN_RECENT, PINCH_SLOP, restZoom, type Sample, SLOP, speed } from "./gestures";
 import { drawLiveStroke, drawStrokes, drawTemplate, isDark } from "../ink/render";
@@ -382,12 +383,42 @@ export class NoteEngine {
   pageFromElsewhere(page: Page) {
     const old = this.page(page.id);
     if (!old) return;
-    // undoing would bring back a state without the other device's changes
-    const mine = (op: Op) => op.pageId !== page.id;
-    this.undoStack = this.undoStack.filter(mine);
-    this.redoStack = this.redoStack.filter(mine);
-    this.cb.onHistory(this.undoStack.length > 0, this.redoStack.length > 0);
-    this.pageUpdated(page);
+    // undoing must only take back what was done here: put the others' changes into every step
+    const reuse = <T extends { id: string }>(now: T[], was: T[]) => {
+      const by = new Map(was.map((x) => [x.id, x]));
+      return now.map((x) => (same(by.get(x.id), x) ? by.get(x.id)! : x));
+    };
+    page = { ...page, strokes: reuse(page.strokes, old.strokes), items: reuse(page.items ?? [], old.items ?? []) };
+    const rebase = (s: Snap): Snap => ({
+      ...s,
+      strokes: mergeList(old.strokes, s.strokes, page.strokes, true),
+      items: mergeList(old.items ?? [], s.items ?? [], page.items ?? [], true),
+    });
+    for (const op of [...this.undoStack, ...this.redoStack]) {
+      if (op.pageId !== page.id) continue;
+      op.before = rebase(op.before);
+      op.after = rebase(op.after);
+    }
+    if (this.live?.page.id === page.id) this.live.page = page;
+    const sameBack = page.template === old.template && page.paper === old.paper && page.width === old.width && page.height === old.height && same(page.pdf, old.pdf);
+    const added = page.strokes.slice(old.strokes.length);
+    const onlyInk = sameBack && old.strokes.every((s, i) => page.strokes[i] === s) && same(page.items, old.items ?? []);
+    const e = this.cache.get(page.id);
+    const version = this.versions.get(page.id) ?? 0;
+    if (onlyInk && e && e.version === version && !page.items?.some((i) => i.type === "tape")) {
+      // someone is writing along: paint only the new strokes
+      this.replace(page);
+      const ctx = e.ink.getContext("2d")!;
+      ctx.setTransform(e.scale, 0, 0, e.scale, 0, 0);
+      drawStrokes(ctx, added, isDark(page.paper));
+      this.versions.set(page.id, version + 1);
+      e.version = version + 1;
+      this.requestRender();
+    } else if (sameBack) {
+      this.replace(page);
+      this.bump(page.id);
+      this.requestRender();
+    } else this.pageUpdated(page);
     if (this.selection?.pageId === page.id) {
       const there = new Set([...page.strokes, ...(page.items ?? [])].map((x) => x.id));
       this.setSelection(page, new Set([...this.selection.ids].filter((id) => there.has(id))));
@@ -397,6 +428,11 @@ export class NoteEngine {
   /** Is something being drawn, erased or moved right now? */
   get active() {
     return !!(this.live || this.taping || this.erasing || this.lasso || this.dragSel || this.shaping?.drag || this.ephLive);
+  }
+
+  /** In the middle of something that other people's strokes would disturb (writing isn't). */
+  get occupied() {
+    return this.active && !this.live;
   }
 
   page(id: string) {

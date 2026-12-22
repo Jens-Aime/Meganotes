@@ -352,6 +352,61 @@ test("Senden: weitergeben ohne Zugangscode, zurückziehen, Neustart überstehen"
   assert.equal(readdirSync(join(data, "shares")).length, 1);
 });
 
+test("Gemeinsame Hefte: anlegen, schreiben, zuhören, beenden", async () => {
+  const { s, data, cookie } = await syncServer({ ROOM_MB: "1" });
+  const same = { "sec-fetch-site": "same-origin" };
+  const go = (method, path, { cookie: c = "", body, ...h } = {}) => fetch(`${s.url}/api/room/${path}`, { method, headers: { ...same, cookie: c, ...h }, body });
+  const R = "r" + ID(5);
+  assert.equal((await go("POST", ID(1), { "x-kill": HASH("ende") })).status, 401);
+  assert.equal((await go("GET", ID(1) + "?since=0")).status, 404);
+  for (let i = 0; i < 2; i++) assert.equal((await go("POST", ID(1), { cookie, "x-kill": HASH("ende") })).status, 200);
+  assert.equal((await go("POST", ID(1), { cookie, "x-kill": HASH("x") })).status, 409);
+  assert.equal((await go("PUT", `${ID(1)}/${R}`, { "x-base": "0", body: "x" })).status, 401);
+  assert.equal((await fetch(`${s.url}/api/sync/${ID(1)}?since=0`, { headers: { cookie } })).status, 404, "Räume und Abgleich sind getrennt");
+  // whoever knows the room may join in
+  const guest = (await go("GET", ID(1) + "?since=0")).headers.get("set-cookie").split(";")[0];
+  const listen = async (client) => {
+    const ctl = new AbortController();
+    const r = await fetch(`${s.url}/api/room/live?client=${client}&rooms=${ID(1)},${ID(9)}`, { signal: ctl.signal });
+    const got = { text: "", ended: false, stop: () => ctl.abort(), status: r.status };
+    void (async () => {
+      try {
+        for await (const c of r.body) got.text += Buffer.from(c).toString();
+      } catch {}
+      got.ended = true;
+    })();
+    return got;
+  };
+  const wait = () => new Promise((ok) => setTimeout(ok, 80));
+  assert.equal((await listen("kurz")).status, 400);
+  const [a, b] = [await listen("aaaaaaaa"), await listen("bbbbbbbb")];
+  assert.equal((await go("PUT", `${ID(1)}/${R}`, { cookie: guest, "x-base": "0", "x-client": "bbbbbbbb", body: "seite" })).status, 200);
+  assert.equal((await go("POST", ID(1) + "/live", { cookie: guest, "x-client": "bbbbbbbb", "x-keep": "1", body: "hallo" })).status, 200);
+  assert.equal((await go("POST", ID(1) + "/live", { "x-client": "bbbbbbbb", body: "hallo" })).status, 401);
+  assert.equal((await go("POST", ID(1) + "/live", { cookie: guest, "x-client": "bbbbbbbb", body: "x".repeat(70_000) })).status, 413);
+  assert.equal((await go("POST", ID(1) + "/live", { cookie: guest, "x-client": "bbbbbbbb", body: "x", "sec-fetch-site": "cross-site" })).status, 403);
+  await wait();
+  const hello = `event: say\ndata: ${ID(1)} ${Buffer.from("hallo").toString("base64")}\n\n`;
+  assert.ok(a.text.includes(`event: rev\ndata: ${ID(1)} 1\n\n`) && a.text.includes(`event: end\ndata: ${ID(9)} \n\n`) && a.text.includes(hello), a.text);
+  assert.ok(!/event: (rev|say)/.test(b.text), "eigenes Echo");
+  const late = await listen("cccccccc");
+  await wait();
+  assert.ok(late.text.includes(hello), "wer später kommt, sieht niemanden");
+  a.stop();
+  // room for one megabyte only
+  assert.equal((await go("PUT", `${ID(1)}/r${ID(6)}`, { cookie: guest, "x-base": "0", body: Buffer.alloc(900_000) })).status, 200);
+  assert.equal((await go("PUT", `${ID(1)}/r${ID(7)}`, { cookie: guest, "x-base": "0", body: Buffer.alloc(200_000) })).status, 507);
+  assert.equal((await go("DELETE", ID(1), { cookie, "x-kill": "falsch" })).status, 403);
+  // still there after a restart
+  const s2 = await start({ DATA_DIR: data });
+  assert.equal((await (await fetch(`${s2.url}/api/room/${ID(1)}/${R}`)).text()), "seite");
+  assert.equal((await go("DELETE", ID(1), { cookie: guest, "x-kill": "ende" })).status, 200);
+  await wait();
+  assert.ok(late.text.includes(`event: end\ndata: ${ID(1)} `), "niemand erfährt vom Ende");
+  late.stop(), b.stop();
+  assert.equal((await go("GET", ID(1) + "?since=0")).status, 404);
+});
+
 test("Freunde: Zettel einwerfen darf, wer den Briefkasten kennt, lesen nur der Besitzer", async () => {
   const { s, data, cookie } = await syncServer();
   const go = (method, id, { cookie: c = "", body, ...h } = {}) => fetch(`${s.url}/api/box/${id}`, { method, headers: { "sec-fetch-site": "same-origin", cookie: c, ...h }, body });

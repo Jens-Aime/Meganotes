@@ -7,6 +7,10 @@ import { deriveKeys, newCode, open, readCode, seal } from "../sync/codec";
 import { refreshAccount, getAccount, setAccount } from "../tutor/account";
 import { readLink, sha, SignInNeeded, type SentLink } from "./links";
 
+/** Shared notebooks have longer codes, so both can be typed into the same field. */
+export const ROOM_CODE = 20;
+export const readRoomLink = (text: string) => readCode(/projekt=([\w-]+)/i.exec(text)?.[1] ?? text, ROOM_CODE);
+
 const KEY = "meganotes.friends.v1";
 const SALT = "meganotes-friend-1";
 const NOTE = "note";
@@ -19,7 +23,8 @@ export interface Friend {
 }
 export type Note =
   | { n: number; kind: "hello"; address: string; name: string }
-  | { n: number; kind: "heft"; address: string; name: string; code: string; title: string; pages: number };
+  | { n: number; kind: "heft"; address: string; name: string; code: string; title: string; pages: number }
+  | { n: number; kind: "room"; address: string; name: string; code: string; title: string };
 
 interface State {
   me: { address: string; secret: string; name: string } | null;
@@ -56,6 +61,7 @@ function set(patch: Partial<State>) {
   }
   listeners.forEach((l) => l());
 }
+export const getMe = () => state.me;
 export const useFriends = () =>
   useSyncExternalStore(
     (l) => {
@@ -107,7 +113,7 @@ export async function introduce(name: string) {
 const base = () => new URL("./", document.baseURI).href.split("#")[0];
 export const myInvitation = () => state.me && `${base()}#freund=${state.me.address}&name=${encodeURIComponent(state.me.name)}`;
 
-export type Scanned = { code: string } | { friend: Friend };
+export type Scanned = { room: string } | { code: string } | { friend: Friend };
 /** What a QR code, a link or a typed code stands for. */
 export function readInvitation(input: string): Scanned | null {
   const m = /[#&]freund=([\w-]+)&name=([^&\s]+)/i.exec(input);
@@ -121,6 +127,8 @@ export function readInvitation(input: string): Scanned | null {
     const friend = cleanFriend({ address: m[1], name })[0];
     return friend ? { friend } : null;
   }
+  const room = readRoomLink(input);
+  if (room) return { room };
   const code = readLink(input);
   return code ? { code } : null;
 }
@@ -145,6 +153,8 @@ export const removeFriend = (address: string) => set({ friends: state.friends.fi
 
 export const tellFriend = (f: Friend, link: SentLink, title: string, pages: number) => drop(f.address, { kind: "heft", code: link.code, title: title.slice(0, 200), pages });
 
+export const inviteFriend = (f: Friend, code: string, title: string) => drop(f.address, { kind: "room", code, title: title.slice(0, 200) });
+
 async function throwAway(n: number) {
   const { me } = state;
   if (me) await call(`${(await keysOf(me.address)).vault}/${n}`, { method: "DELETE", headers: { "x-read": me.secret } });
@@ -165,10 +175,12 @@ function understand(n: number, plain: string): Note | null {
   const f = cleanFriend({ address: v?.from, name: v?.name })[0];
   if (!f || f.address === state.me?.address) return null;
   if (v.kind === "hello") return isFriend(f.address) ? null : { n, kind: "hello", ...f };
-  const code = typeof v.code === "string" ? readCode(v.code, LENGTH) : null;
-  if (v.kind !== "heft" || !code) return null;
+  if (v.kind !== "heft" && v.kind !== "room") return null;
+  const code = typeof v.code === "string" ? readCode(v.code, v.kind === "room" ? ROOM_CODE : LENGTH) : null;
+  if (!code) return null;
   // under the name it has on this device
   const known = state.friends.find((x) => x.address === f.address);
+  if (known && v.kind === "room") return { n, kind: "room", ...known, code, title: text(v.title, 200) || "Heft" };
   return known ? { n, kind: "heft", ...known, code, title: text(v.title, 200) || "Heft", pages: Math.max(1, Math.min(5000, Math.round(Number(v.pages)) || 1)) } : null;
 }
 

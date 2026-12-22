@@ -8,7 +8,7 @@ import type { Page } from "./types";
 const DELAY = 800;
 const RETRY = 4000;
 /** set by the editor: true while the pencil is touching the page */
-export const pencil = { down: () => false };
+export const pencil = { down: () => false, busy: () => false };
 
 const pending = new Map<string, Page>();
 const timers = new Map<string, number>();

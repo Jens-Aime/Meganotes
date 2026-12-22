@@ -19,10 +19,11 @@ import { Transform } from "node:stream";
 export const MAX_PACKET = 9 * 1024 * 1024;
 const MAX_VAULTS = 20;
 const MAX_NAMES = 300_000;
-const PATH = /^\/api\/sync\/([0-9a-f]{32})(?:\/([cr][0-9a-f]{32}))?$/;
+const PATH = /^([0-9a-f]{32})(?:\/([cr][0-9a-f]{32}))?$/;
 const error = (status, message) => Object.assign(new Error(message), { status, shown: message });
 
-export async function openStore(dir, { keepFree = 80 * 1024 * 1024 } = {}) {
+/** `changed` is called after every write. */
+export async function openStore(dir, { keepFree = 80 * 1024 * 1024, base = "/api/sync/", maxVaults = MAX_VAULTS, maxBytes = Infinity, changed = () => {} } = {}) {
   const { DatabaseSync } = await import("node:sqlite");
   const blobs = join(dir, "packets");
   mkdirSync(blobs, { recursive: true });
@@ -45,6 +46,7 @@ export async function openStore(dir, { keepFree = 80 * 1024 * 1024 } = {}) {
     bump: db.prepare("UPDATE vaults SET rev = rev + 1 WHERE id = ? RETURNING rev"),
     since: db.prepare("SELECT name AS n, rev AS r, size AS s, file IS NULL AS d FROM packets WHERE vault = ? AND rev > ? ORDER BY rev"),
     count: db.prepare("SELECT count(*) AS n FROM packets WHERE vault = ?"),
+    bytes: db.prepare("SELECT coalesce(sum(size), 0) AS n FROM packets WHERE vault = ?"),
     get: db.prepare("SELECT rev, size, file FROM packets WHERE vault = ? AND name = ?"),
     put: db.prepare("INSERT INTO packets (vault, name, rev, size, file) VALUES (?, ?, ?, ?, ?) ON CONFLICT (vault, name) DO UPDATE SET rev = excluded.rev, size = excluded.size, file = excluded.file"),
     files: db.prepare("SELECT file FROM packets WHERE vault = ? AND file IS NOT NULL"),
@@ -80,11 +82,11 @@ export async function openStore(dir, { keepFree = 80 * 1024 * 1024 } = {}) {
 
   async function put(req, res, send, vault, name) {
     if (!/^\d{1,15}$/.test(req.headers["x-base"] ?? "")) throw error(400, "X-Base fehlt.");
-    const base = Number(req.headers["x-base"]);
+    const known = Number(req.headers["x-base"]);
     const check = () => {
       if (!q.vault.get(vault)) throw error(404, "Unbekannter Abgleich.");
       const now = q.get.get(vault, name);
-      if ((now?.rev ?? 0) === base) return now;
+      if ((now?.rev ?? 0) === known) return now;
       throw Object.assign(error(409, "Inzwischen geändert."), { data: { rev: now?.rev ?? 0, size: now?.size ?? 0, deleted: !!now && !now.file } });
     };
     const before = check();
@@ -94,6 +96,7 @@ export async function openStore(dir, { keepFree = 80 * 1024 * 1024 } = {}) {
     if (!gone) {
       if (Number(req.headers["content-length"] ?? 0) > MAX_PACKET) throw error(413, "Das Paket ist zu groß.");
       if (full()) throw error(507, "Der Speicher auf dem Server ist voll.");
+      if (maxBytes < Infinity && q.bytes.get(vault).n - (before?.size ?? 0) + Number(req.headers["content-length"] ?? MAX_PACKET) > maxBytes) throw error(507, "Dieses gemeinsame Heft ist zu groß.");
       if (!before && q.count.get(vault).n >= MAX_NAMES) throw error(507, "Zu viele Einträge auf dem Server.");
       file = randomBytes(16).toString("hex");
       const path = join(blobs, file);
@@ -127,20 +130,29 @@ export async function openStore(dir, { keepFree = 80 * 1024 * 1024 } = {}) {
       throw e;
     }
     remove(old);
+    changed(vault, rev, req);
     send(res, 200, { rev });
   }
 
+  const drop = (vault) => {
+    const files = q.files.all(vault);
+    transaction(() => (q.clear.run(vault), q.drop.run(vault)));
+    files.forEach((f) => remove(f.file));
+  };
+
   return {
+    drop,
+    create: (vault) => void q.create.run(vault),
     count: () => q.vaults.get().n,
     close: () => db.close(),
     /** Handles a request; the caller has already checked who is asking. */
     async handle(req, res, url, send) {
-      const m = PATH.exec(url.pathname);
+      const m = url.pathname.startsWith(base) ? PATH.exec(url.pathname.slice(base.length)) : null;
       if (!m) return send(res, 404, { error: "Nicht gefunden" });
       const [, vault, name] = m;
       try {
         if (!name && req.method === "POST") {
-          if (!q.vault.get(vault) && q.vaults.get().n >= MAX_VAULTS) throw error(507, "Zu viele Abgleiche auf dem Server.");
+          if (!q.vault.get(vault) && q.vaults.get().n >= maxVaults) throw error(507, "Zu viele Abgleiche auf dem Server.");
           q.create.run(vault);
           return send(res, 200, { ok: true });
         }
@@ -153,9 +165,7 @@ export async function openStore(dir, { keepFree = 80 * 1024 * 1024 } = {}) {
           return send(res, 200, { rev: v.rev, items: q.since.all(vault, since) });
         }
         if (!name && req.method === "DELETE") {
-          const files = q.files.all(vault);
-          transaction(() => (q.clear.run(vault), q.drop.run(vault)));
-          files.forEach((f) => remove(f.file));
+          drop(vault);
           return send(res, 200, { ok: true });
         }
         if (name && req.method === "GET") {

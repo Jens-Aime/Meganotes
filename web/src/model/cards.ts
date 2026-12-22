@@ -1,5 +1,5 @@
 // Flashcards with growing intervals (a simple form of the SM-2 method).
-import { db } from "./db";
+import { db, localChange } from "./db";
 import { uid } from "./ids";
 import type { Card } from "./types";
 
@@ -31,14 +31,19 @@ export async function addCards(notebookId: string, list: Pick<Card, "front" | "b
   const now = Date.now();
   list.forEach((c, i) => void tx.store.put({ ...c, id: uid(), notebookId, createdAt: now + i, due: now, interval: 0, ease: 2.5, reps: 0 }));
   await tx.done;
+  localChange(notebookId, { cards: true });
 }
 
 export async function saveCard(c: Card) {
   await (await db()).put("cards", c);
+  localChange(c.notebookId, { cards: true });
 }
 
 export async function deleteCard(id: string) {
-  await (await db()).delete("cards", id);
+  const d = await db();
+  const c = await d.get("cards", id);
+  await d.delete("cards", id);
+  if (c) localChange(c.notebookId, { cards: true });
 }
 
 /** Cards of one notebook, or of all that are not in the trash. */

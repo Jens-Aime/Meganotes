@@ -1,0 +1,162 @@
+// Shared notebooks: several people work on the same one. The contents are kept like those
+// of the device sync (sync.mjs): encrypted packets with meaningless names and revisions.
+// The name of a room is made from its code; whoever knows it is a member. On top of that
+// there is a live line, so members see each other's strokes and who is there.
+//
+//   POST   /api/room/{id}         set it up. X-Kill: SHA-256 of the secret for ending it
+//   DELETE /api/room/{id}         end it. X-Kill: the secret
+//   GET    /api/room/{id}?since=N, GET/PUT /api/room/{id}/{name}   as in sync.mjs
+//   GET    /api/room/live?client=…&rooms={id},{id}   events, all beginning with the id:
+//          "rev" (something was stored), "say" (from a member), "end"
+//   POST   /api/room/{id}/live    passes an encrypted message on to everybody else
+import { createHash, timingSafeEqual } from "node:crypto";
+import { mkdirSync } from "node:fs";
+import { join } from "node:path";
+import { openStore } from "./sync.mjs";
+
+const DAY = 86_400_000;
+const PATH = /^\/api\/room\/([0-9a-f]{32})(\/live)?$/;
+const ROOM = /^[0-9a-f]{32}$/;
+const HEX = /^[0-9a-f]{64}$/;
+const CLIENT = /^[\w-]{8,40}$/;
+const MAX_SAY = 64 * 1024;
+const MAX_LINES = 400;
+const MAX_LISTEN = 30;
+const PER_ROOM = 60;
+/** what a member said last is repeated to people who come later */
+const FRESH = 40_000;
+const error = (status, message) => Object.assign(new Error(message), { status, shown: message });
+
+export async function openRooms(dir, { keepFree, idle = 400, maxBytes = 300 * 1024 * 1024, maxRooms = 3000 } = {}) {
+  const { DatabaseSync } = await import("node:sqlite");
+  const home = join(dir, "rooms");
+  mkdirSync(home, { recursive: true });
+  const db = new DatabaseSync(join(home, "rooms.db"));
+  db.exec(`
+    PRAGMA journal_mode = WAL;
+    CREATE TABLE IF NOT EXISTS rooms (id TEXT PRIMARY KEY, kill TEXT NOT NULL, day INTEGER NOT NULL) STRICT;
+  `);
+  const q = {
+    get: db.prepare("SELECT kill, day FROM rooms WHERE id = ?"),
+    count: db.prepare("SELECT count(*) AS n FROM rooms"),
+    add: db.prepare("INSERT INTO rooms (id, kill, day) VALUES (?, ?, ?)"),
+    used: db.prepare("UPDATE rooms SET day = ? WHERE id = ?"),
+    drop: db.prepare("DELETE FROM rooms WHERE id = ?"),
+    idle: db.prepare("SELECT id FROM rooms WHERE day < ?"),
+  };
+  /** room → client → { res, last, at } */
+  const lines = new Map();
+  const open = new Set();
+  const write = (id, event, data, except) => {
+    for (const [client, l] of lines.get(id) ?? []) if (client !== except) l.res.write(`event: ${event}\ndata: ${id} ${data}\n\n`);
+  };
+  const store = await openStore(home, {
+    ...(keepFree ? { keepFree } : {}),
+    base: "/api/room/",
+    maxVaults: maxRooms,
+    maxBytes,
+    changed: (id, rev, req) => write(id, "rev", rev, String(req.headers["x-client"] ?? "")),
+  });
+  const today = () => Math.floor(Date.now() / DAY);
+  const end = (id) => {
+    write(id, "end", "");
+    lines.delete(id);
+    q.drop.run(id);
+    store.drop(id);
+  };
+  const tidy = () => q.idle.all(today() - idle).forEach((r) => end(r.id));
+  tidy();
+  const timers = [
+    setInterval(tidy, DAY / 4).unref(),
+    // proxies cut silent lines
+    setInterval(() => open.forEach((res) => res.write(":\n\n")), 20_000).unref(),
+  ];
+
+  function listen(req, res, url) {
+    const client = url.searchParams.get("client") ?? "";
+    const ids = [...new Set((url.searchParams.get("rooms") ?? "").split(","))];
+    if (!CLIENT.test(client) || ids.length > MAX_LISTEN || !ids.every((id) => ROOM.test(id))) throw error(400, "Ungültige Anfrage.");
+    if (open.size >= MAX_LINES) throw error(429, "Gerade sind zu viele Leute da.");
+    res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store", "x-accel-buffering": "no" });
+    res.write("retry: 3000\n\n");
+    open.add(res);
+    const mine = new Map();
+    for (const id of ids) {
+      if (!q.get.get(id)) {
+        res.write(`event: end\ndata: ${id} \n\n`);
+        continue;
+      }
+      const room = lines.get(id) ?? new Map();
+      if (room.size >= PER_ROOM && !room.has(client)) continue;
+      for (const [c, l] of room) if (c !== client && l.last && Date.now() - l.at < FRESH) res.write(`event: say\ndata: ${id} ${l.last}\n\n`);
+      const l = { res, last: null, at: 0 };
+      lines.set(id, room);
+      room.set(client, l);
+      mine.set(id, l);
+    }
+    // someone who reads too slowly must not fill the memory
+    const guard = setInterval(() => res.writableLength > 1024 * 1024 && res.destroy(), 2000).unref();
+    res.once("close", () => {
+      open.delete(res);
+      clearInterval(guard);
+      for (const [id, l] of mine) {
+        const room = lines.get(id);
+        if (room?.get(client) === l) room.delete(client);
+        if (room && !room.size) lines.delete(id);
+      }
+    });
+  }
+
+  return {
+    close() {
+      timers.forEach(clearInterval);
+      open.forEach((res) => res.end());
+      store.close();
+      db.close();
+    },
+    count: () => q.count.get().n,
+    /** `known`: may open rooms and write. `visited` is called when someone knows a room. */
+    async handle(req, res, url, send, { known, visited, readBytes }) {
+      const m = PATH.exec(url.pathname);
+      try {
+        if (url.pathname === "/api/room/live") return req.method === "GET" ? listen(req, res, url) : send(res, 405, { error: "Nicht erlaubt" });
+        const id = m?.[1] ?? url.pathname.split("/")[3];
+        const room = ROOM.test(id ?? "") ? q.get.get(id) : undefined;
+        const kill = String(req.headers["x-kill"] ?? "");
+        if (m && !m[2] && req.method === "POST") {
+          if (!known) throw error(401, "Bitte melde dich mit deinem Zugangscode an.");
+          if (!HEX.test(kill)) throw error(400, "Ungültige Anfrage.");
+          if (room && room.kill !== kill) throw error(409, "Vergeben.");
+          if (!room && q.count.get().n >= maxRooms) throw error(507, "Der Speicher auf dem Server ist voll.");
+          if (!room) q.add.run(id, kill, today());
+          store.create(id);
+          return send(res, 200, { ok: true });
+        }
+        if (!room) throw error(404, "Dieses gemeinsame Heft gibt es nicht mehr.");
+        if (room.day !== today()) q.used.run(today(), id);
+        if (m && !m[2] && req.method === "DELETE") {
+          if (!timingSafeEqual(createHash("sha256").update(kill).digest(), Buffer.from(room.kill, "hex"))) throw error(403, "Nicht erlaubt");
+          end(id);
+          return send(res, 200, { ok: true });
+        }
+        if (m?.[2]) {
+          const client = String(req.headers["x-client"] ?? "");
+          if (!CLIENT.test(client)) throw error(400, "Ungültige Anfrage.");
+          if (req.method !== "POST") return send(res, 405, { error: "Nicht erlaubt" });
+          if (!known) throw error(401, "Bitte melde dich mit deinem Zugangscode an.");
+          const text = (await readBytes(req, MAX_SAY)).toString("base64");
+          const line = lines.get(id)?.get(client);
+          if (line && req.headers["x-keep"] === "1") Object.assign(line, { last: text, at: Date.now() });
+          write(id, "say", text, client);
+          return send(res, 200, { ok: true });
+        }
+        if (req.method !== "GET" && !known) throw error(401, "Bitte melde dich mit deinem Zugangscode an.");
+        if (req.method === "GET") visited();
+        return await store.handle(req, res, url, send);
+      } catch (e) {
+        if (!e.shown || res.headersSent) throw e;
+        send(res, e.status, { error: e.shown });
+      }
+    },
+  };
+}

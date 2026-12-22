@@ -22,6 +22,7 @@ import { PageSidebar } from "./PageSidebar";
 import { PageGrid } from "./PageGrid";
 import { closeTab, openTab, useTabs } from "../model/tabs";
 import { TutorPanel, pushTutorMessage, type TutorRequest } from "../tutor/TutorPanel";
+import { useAccount } from "../tutor/account";
 import { errorText, hasKey, liveCheck, readHandwriting } from "../tutor/ai";
 import { addCards } from "../model/cards";
 import { CardEditor, CardsDialog } from "../ui/Cards";
@@ -33,6 +34,8 @@ import { exportPdf, exportImages, downloadBytes, shareFiles } from "../pdf/expor
 import { Icon } from "../ui/icons";
 import { ClockButton } from "../ui/Clock";
 import { setPlace } from "../model/timer";
+import { RoomButton, TogetherDialog } from "../ui/Together";
+import { sharedRoom, useRooms } from "../model/rooms";
 import { SendDialog } from "../ui/SendDialog";
 import { Dialog, Menu, Popover, type MenuItem } from "../ui/Menu";
 import { SizePicker, TemplatePicker, lastPaper, rememberPaper, type Paper } from "../ui/TemplatePicker";
@@ -159,6 +162,8 @@ export function Editor({
   const [playing, setPlaying] = useState<Recording | null>(null);
   /** handwriting turned into text, before it is used */
   const [readText, setReadText] = useState<{ text: string; pageId: string; ids: Set<string>; box: BBox } | null>(null);
+  const [together, setTogether] = useState(false);
+  const account = useAccount();
   const tabs = useTabs();
   const pdfRef = useRef<HTMLInputElement>(null);
   const thumbTimer = useRef(0);
@@ -252,6 +257,7 @@ export function Editor({
       },
       onScribbled: (n) => flash(n === 1 ? "Weggekritzelt." : `${n} Striche weggekritzelt.`),
       onStrokeDone: (page, stroke) => {
+        sharedRoom(notebookId)?.drew(page, stroke);
         const st = getSettings();
         if (!st.liveTutor || !hasKey(st)) return;
         const L = live.current;
@@ -271,6 +277,7 @@ export function Editor({
     });
     engineRef.current = engine;
     pencil.down = () => engine.active;
+    pencil.busy = () => engine.occupied;
     (window as unknown as { __engine?: NoteEngine }).__engine = engine; // for debugging/tests
     engine.setDarkDesk(getSettings().darkDesk);
     // the next page is always there already, with the same paper (after a PDF: its size)
@@ -305,6 +312,7 @@ export function Editor({
     return () => {
       alive = false;
       pencil.down = () => false;
+      pencil.busy = () => false;
       clearTimeout(thumbTimer.current);
       engine.destroy();
       engineRef.current = null;
@@ -1016,6 +1024,16 @@ export function Editor({
   useEffect(() => {
     if (loaded) setPlace({ folderId, notebookId });
   }, [folderId, notebookId, loaded]);
+  const shared = useRooms().has(notebookId);
+  const herePage = pages[current]?.id ?? null;
+  const hereRef = useRef(herePage);
+  hereRef.current = herePage;
+  useEffect(() => {
+    const room = shared && loaded ? sharedRoom(notebookId) : null;
+    room?.enter(hereRef.current);
+    return () => room?.leaveScreen();
+  }, [shared, loaded, notebookId]);
+  useEffect(() => sharedRoom(notebookId)?.at(herePage), [herePage, notebookId]);
   const toggleBeside = () => {
     if (beside) saveBeside(notebookId, null);
     else {
@@ -1115,6 +1133,7 @@ export function Editor({
           )}
         </div>
         <div className="nav-right">
+          <RoomButton notebookId={notebookId} pageIds={nb?.pageIds ?? []} onPage={(i) => engineRef.current?.scrollToPage(i)} onInvite={() => setTogether(true)} />
           <ClockButton />
           <button
             className={"icon-btn" + (reading ? " active" : "")}
@@ -1418,6 +1437,7 @@ export function Editor({
           </div>
         </Dialog>
       )}
+      {together && <TogetherDialog notebookId={notebookId} onClose={() => setTogether(false)} onFriends={() => (setTogether(false), onFriends())} />}
       {sending && <SendDialog notebookId={notebookId} onClose={() => setSending(false)} onFriends={() => (setSending(false), onFriends())} />}
       {graph && (
         <Popover anchor={graph} onClose={() => setGraph(null)} width={Math.min(440, window.innerWidth - 24)}>
@@ -1446,6 +1466,7 @@ export function Editor({
           anchor={shareMenu}
           onClose={() => setShareMenu(null)}
           items={[
+            ...(account.share ? [{ label: "Gemeinsam schreiben", icon: <Icon.people />, onClick: () => setTogether(true) }] : []),
             { label: "Heft senden", icon: <Icon.plane />, onClick: () => setSending(true) },
             { label: "Ganzes Notizbuch als PDF", icon: <Icon.share />, onClick: () => void doExport() },
             ...(onSpare

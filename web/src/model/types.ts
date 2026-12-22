@@ -182,6 +182,18 @@ export interface Session {
   parts?: { folderId: string | null; notebookId: string | null; ms: number }[];
 }
 
+/** A notebook that several people work on, see rooms.ts */
+export interface Room {
+  /** id of the notebook */
+  id: string;
+  code: string;
+  /** only whoever started it can end it for everybody */
+  kill?: string;
+  /** who this person is in the room */
+  member: string;
+  createdAt: number;
+}
+
 export interface PlanStep {
   id: string;
   /** YYYY-MM-DD */

@@ -22,6 +22,8 @@ import { readHeft } from "../model/heft";
 import { useAccount } from "../tutor/account";
 import type { Arrival } from "../ui/ReceiveDialog";
 import { Avatar } from "../ui/Friends";
+import { Faces, isWriting, others, TogetherDialog } from "../ui/Together";
+import { useRooms } from "../model/rooms";
 import { SendDialog } from "../ui/SendDialog";
 import { listCards } from "../model/cards";
 import { CardsDialog } from "../ui/Cards";
@@ -60,6 +62,8 @@ export function Library({
 }) {
   const account = useAccount();
   const { inbox } = useFriends();
+  const rooms = useRooms();
+  const [together, setTogether] = useState<string | null>(null);
   const [sending, setSending] = useState<string | null>(null);
   const [notebooks, setNotebooks] = useState<Notebook[] | null>(null);
   const [folders, setFolders] = useState<Folder[]>([]);
@@ -340,6 +344,7 @@ export function Library({
   ];
 
   const cardItems = (nb: Notebook, rect: DOMRect): MenuItem[] => [
+    ...(account.share ? [{ label: "Gemeinsam schreiben", icon: <Icon.people />, onClick: () => setTogether(nb.id) }] : []),
     { label: "Senden", icon: <Icon.plane />, onClick: () => setSending(nb.id) },
     {
       label: "Umbenennen",
@@ -453,8 +458,20 @@ export function Library({
     },
   ];
 
+  const badge = (nb: Notebook) => {
+    const room = nb.trashedAt ? undefined : rooms.get(nb.id);
+    if (!room) return null;
+    const there = others(room);
+    return (
+      <span className={"room-badge" + (there.length ? " live" : "")} title={there.map((h) => `${h.name} ${isWriting(h) ? "schreibt gerade" : "ist da"}`).join(", ") || "Gemeinsames Heft"}>
+        {there.length ? <Faces people={there} max={2} /> : <Icon.people />}
+        {room.news > 0 && <i aria-label={`${room.news} ${room.news === 1 ? "Seite" : "Seiten"} geändert`}>{room.news}</i>}
+      </span>
+    );
+  };
   const card = (nb: Notebook) => (
     <div key={nb.id} className="nb-card">
+      {badge(nb)}
       <button
         className="nb-cover-btn"
         onClick={(e) =>
@@ -674,10 +691,10 @@ export function Library({
               <Avatar {...x} />
               <span>
                 <b>{x.name}</b>
-                {x.kind === "heft" ? `${x.title} · ${x.pages} ${x.pages === 1 ? "Seite" : "Seiten"}` : "möchte dir Hefte schicken"}
+                {x.kind === "heft" ? `${x.title} · ${x.pages} ${x.pages === 1 ? "Seite" : "Seiten"}` : x.kind === "room" ? `lädt dich ein: ${x.title}` : "möchte dir Hefte schicken"}
               </span>
-              <button className="btn primary" onClick={() => (x.kind === "heft" ? onReceive({ code: x.code, note: x, folderId }) : dismiss(x, true))}>
-                {x.kind === "heft" ? "Ansehen" : "Annehmen"}
+              <button className="btn primary" onClick={() => (x.kind === "heft" ? onReceive({ code: x.code, note: x, folderId }) : x.kind === "room" ? onReceive({ room: x.code, note: x, folderId }) : dismiss(x, true))}>
+                {x.kind === "hello" ? "Annehmen" : "Ansehen"}
               </button>
               <button className="icon-btn" aria-label="Ablehnen" onClick={() => (x.kind === "hello" || confirm(`„${x.title}“ nicht annehmen?`)) && dismiss(x)}>
                 <Icon.close />
@@ -838,6 +855,7 @@ export function Library({
           }}
         />
       )}
+      {together && <TogetherDialog notebookId={together} onClose={() => setTogether(null)} onFriends={() => (setTogether(null), onReceive({ tab: "me" }))} />}
       {sending && <SendDialog notebookId={sending} onClose={() => setSending(null)} onFriends={() => (setSending(null), onReceive({ tab: "me" }))} />}
       {creating && (
         <NewNotebookDialog

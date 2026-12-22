@@ -29,11 +29,11 @@ export interface Heft {
 const book = (v: unknown) => v as Rec;
 
 /** A page as others get to see it, always in the same form so it can be compared. */
-function bare(p: Page): Page {
+export function bare(p: Page): Page {
   return cleanPage({ ...p, marks: [], strokes: p.strokes.map(({ t: _t, ...s }) => s) })!;
 }
 
-const filesOf = (pages: Page[]) =>
+export const filesOf = (pages: Page[]) =>
   new Set(pages.flatMap((p) => [...(p.pdf ? [p.pdf.fileId] : []), ...(p.items ?? []).flatMap((i) => (i.type === "image" ? [i.fileId] : []))]));
 
 export async function makeHeft(id: string): Promise<Heft> {
@@ -128,7 +128,7 @@ async function prune(index: { getAll(id: string): Promise<Version[]> }, notebook
   all.sort((a, b) => b.at - a.at).slice(KEEP).forEach((v) => drop(v.id));
 }
 
-const content = (p: Page) => ({ ...p, updatedAt: 0 });
+export const content = (p: Page) => ({ ...p, updatedAt: 0 });
 
 /** Three-way merge of the pages; `mine` keep what is only theirs (tutor notes, times). */
 export function joinPages(mine: Page[], theirs: Page[], base: { pageIds: string[]; pages: Page[] } | null): Page[] {
@@ -151,15 +151,20 @@ export function joinPages(mine: Page[], theirs: Page[], base: { pageIds: string[
     if (!r) return [o];
     const m = merge("pages", B.has(id) ? book(B.get(id)) : null, book(l), book(r)) as unknown as Page;
     if (same(content(m), content(l))) return [o];
-    const plain = new Map(l.strokes.map((s) => [s.id, s])),
-      full = new Map(o.strokes.map((s) => [s.id, s]));
-    const strokes = m.strokes.map((s): Stroke => {
-      const f = full.get(s.id);
-      if (!f) return s;
-      return same(plain.get(s.id), s) ? f : f.t === undefined ? s : { ...s, t: f.t };
-    });
-    return [{ ...m, strokes, marks: o.marks, updatedAt: Math.max(o.updatedAt, r.updatedAt) + 1 }];
+    return [adopt(o, l, m, r.updatedAt)];
   });
+}
+
+/** `m` with what is only `o`'s: tutor notes and times of writing. `l` is `o` without them. */
+export function adopt(o: Page, l: Page, m: Page, theirs: number): Page {
+  const plain = new Map(l.strokes.map((s) => [s.id, s])),
+    full = new Map(o.strokes.map((s) => [s.id, s]));
+  const strokes = m.strokes.map((s): Stroke => {
+    const f = full.get(s.id);
+    if (!f) return s;
+    return same(plain.get(s.id), s) ? f : f.t === undefined ? s : { ...s, t: f.t };
+  });
+  return { ...m, strokes, marks: o.marks, updatedAt: Math.max(o.updatedAt, theirs) + 1 };
 }
 
 /** The own copy of a notebook that has arrived, if there is one. */

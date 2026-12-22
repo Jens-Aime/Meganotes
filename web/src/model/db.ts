@@ -1,5 +1,5 @@
 import { openDB, unwrap, type DBSchema, type IDBPDatabase } from "idb";
-import type { Card, Exam, Folder, Notebook, Page, Point, Recording, SavedElement, Session, StoredFile, Stroke, Template, Todo } from "./types";
+import type { Card, Exam, Folder, Notebook, Page, Point, Recording, Room, SavedElement, Session, StoredFile, Stroke, Template, Todo } from "./types";
 import { A4 } from "./types";
 import { uid } from "./ids";
 import { trackChanges } from "../sync/track";
@@ -31,6 +31,9 @@ interface MegaDB extends DBSchema {
   sessions: { key: string; value: Session };
   exams: { key: string; value: Exam };
   todos: { key: string; value: Todo };
+  /** shared notebooks and what this device knows about their packets, see rooms.ts */
+  rooms: { key: string; value: Room };
+  roomState: { key: string; value: RoomState; indexes: { byRoom: string } };
   /** what a notebook looked like when it was last sent or received, see heft.ts */
   versions: { key: string; value: Version; indexes: { byNotebook: string } };
 }
@@ -57,6 +60,22 @@ export interface SyncState {
   /** pieces of a file and its size */
   parts?: number;
   size?: number;
+}
+/** One packet of a shared notebook as it was when both sides last agreed. */
+export interface RoomState {
+  /** "room/name" */
+  key: string;
+  room: string;
+  name: string;
+  rev: number;
+  kind: string;
+  id: string;
+  /** content on the server; pages are packed */
+  base?: Rec;
+  gone?: boolean;
+  /** who changed it last and when it arrived here */
+  by?: string;
+  at?: number;
 }
 export type MegaDatabase = IDBPDatabase<MegaDB>;
 
@@ -96,7 +115,7 @@ let dbp: Promise<IDBPDatabase<MegaDB>> | null = null;
 
 export function db() {
   if (!dbp) {
-    dbp = openDB<MegaDB>("meganotes", 7, {
+    dbp = openDB<MegaDB>("meganotes", 8, {
       upgrade(d, oldVersion) {
         if (oldVersion < 1) {
           d.createObjectStore("notebooks", { keyPath: "id" });
@@ -123,6 +142,10 @@ export function db() {
         }
         if (oldVersion < 6) d.createObjectStore("versions", { keyPath: "id" }).createIndex("byNotebook", "notebookId");
         if (oldVersion < 7) for (const s of ["sessions", "exams", "todos"] as const) d.createObjectStore(s, { keyPath: "id" });
+        if (oldVersion < 8) {
+          d.createObjectStore("rooms", { keyPath: "id" });
+          d.createObjectStore("roomState", { keyPath: "key" }).createIndex("byRoom", "room");
+        }
       },
       // a newer version of the app wants to upgrade in another tab: let it
       blocking(_cur, _next, ev) {
@@ -154,6 +177,14 @@ export function onRemoteChanges(fn: (c: RemoteChange[]) => void) {
   remoteListeners.add(fn);
   return () => void remoteListeners.delete(fn);
 }
+
+const localListeners = new Set<(notebookId: string, what: { page?: string; cards?: boolean }) => void>();
+/** Something in a notebook was saved on this device. */
+export function onLocalChanges(fn: (notebookId: string, what: { page?: string; cards?: boolean }) => void) {
+  localListeners.add(fn);
+  return () => void localListeners.delete(fn);
+}
+export const localChange = (notebookId: string, what: { page?: string; cards?: boolean } = {}) => localListeners.forEach((l) => l(notebookId, what));
 
 let applying: Promise<RemoteChange[]> | null = null;
 
@@ -205,6 +236,7 @@ export async function getNotebook(id: string) {
 
 export async function saveNotebook(nb: Notebook) {
   await (await db()).put("notebooks", await rebased("notebooks", nb));
+  localChange(nb.id);
 }
 
 export async function getPages(nb: Notebook): Promise<Page[]> {
@@ -220,6 +252,7 @@ export async function getPage(id: string) {
 
 export async function savePage(p: Page) {
   await (await db()).put("pages", packPage(await rebased("pages", p)));
+  localChange(p.notebookId, { page: p.id });
 }
 
 export async function deletePage(id: string) {
@@ -229,7 +262,7 @@ export async function deletePage(id: string) {
 /** Permanently removes a notebook with everything that belongs only to it. */
 export async function deleteNotebook(nb: Notebook) {
   const d = await db();
-  const tx = d.transaction(["notebooks", "pages", "files", "thumbs", "texts", "ink", "audio", "audioChunks", "cards", "versions"], "readwrite");
+  const tx = d.transaction(["notebooks", "pages", "files", "thumbs", "texts", "ink", "audio", "audioChunks", "cards", "versions", "rooms", "roomState"], "readwrite");
   const mine = new Set(nb.pageIds);
   const fileIds = new Set<string>();
   const stillUsed = new Set<string>();
@@ -252,6 +285,8 @@ export async function deleteNotebook(nb: Notebook) {
   }
   for (const id of await tx.objectStore("cards").index("byNotebook").getAllKeys(nb.id)) void tx.objectStore("cards").delete(id);
   for (const id of await tx.objectStore("versions").index("byNotebook").getAllKeys(nb.id)) void tx.objectStore("versions").delete(id);
+  for (const key of await tx.objectStore("roomState").index("byRoom").getAllKeys(nb.id)) void tx.objectStore("roomState").delete(key);
+  if (await tx.objectStore("rooms").getKey(nb.id)) void tx.objectStore("rooms").delete(nb.id);
   void tx.objectStore("notebooks").delete(nb.id);
   await tx.done;
 }
@@ -275,6 +310,7 @@ export async function addPages(nb: Notebook, pages: Page[], file?: StoredFile) {
   for (const p of pages) void tx.objectStore("pages").put(packPage(p));
   void tx.objectStore("notebooks").put(nb);
   await tx.done;
+  for (const p of pages) localChange(nb.id, { page: p.id });
 }
 
 export async function listFolders(): Promise<Folder[]> {

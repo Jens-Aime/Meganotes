@@ -8,10 +8,14 @@ import { Icon } from "./icons";
 import { Dialog } from "./Menu";
 import { Scanner } from "./Qr";
 import { HeftHead } from "./SendDialog";
+import { JoinRoom } from "./Together";
+import { roomLink } from "../model/rooms";
 
 /** what to receive: nothing yet, a link, a notebook from a file or a new friend */
 export interface Arrival {
   code?: string;
+  /** invitation to a shared notebook */
+  room?: string;
   heft?: Heft;
   friend?: Friend;
   /** the note it came with */
@@ -23,11 +27,12 @@ export interface Arrival {
 /** On the iPad a link opens in Safari, which knows nothing of the app on the home screen. */
 const besideApp = () => navigator.maxTouchPoints > 1 && !(navigator as Navigator & { standalone?: boolean }).standalone && !matchMedia("(display-mode: standalone)").matches;
 
-export function ReceiveDialog({ arrival, onOpen, onClose }: { arrival: Arrival; onOpen: (id: string, page: number) => void; onClose: () => void }) {
+export function ReceiveDialog({ arrival, onOpen, onClose }: { arrival: Arrival; onOpen: (id: string, page?: number) => void; onClose: () => void }) {
   const { me } = useFriends();
   const [tab, setTab] = useState(arrival.tab ?? "scan");
   const [text, setText] = useState("");
   const [code, setCode] = useState(arrival.code);
+  const [room, setRoom] = useState(arrival.room);
   const [heft, setHeft] = useState<Heft | null>(null);
   const [friend, setFriend] = useState<Friend | null>(null);
   const [added, setAdded] = useState(false);
@@ -66,7 +71,8 @@ export function ReceiveDialog({ arrival, onOpen, onClose }: { arrival: Arrival; 
   const take = (input: string) => {
     const s = readInvitation(input);
     if (!s) return false;
-    void ("code" in s ? fetchIt(s.code) : meet(s.friend));
+    if ("room" in s) setRoom(s.room);
+    else void ("code" in s ? fetchIt(s.code) : meet(s.friend));
     return true;
   };
   const typed = (input: string) => {
@@ -106,6 +112,20 @@ export function ReceiveDialog({ arrival, onOpen, onClose }: { arrival: Arrival; 
   const waiting = busy && !heft && !friend;
   const direct = !!(arrival.code || arrival.heft || arrival.friend);
   const body = () => {
+    if (room)
+      return (
+        <>
+          <JoinRoom
+            code={room}
+            folderId={arrival.folderId ?? null}
+            onJoined={(id) => {
+              if (arrival.note) dismiss(arrival.note);
+              onOpen(id);
+            }}
+          />
+          {arrival.room && !arrival.note && forApp(roomLink(room))}
+        </>
+      );
     if (heft)
       return (
         <>
@@ -195,11 +215,11 @@ export function ReceiveDialog({ arrival, onOpen, onClose }: { arrival: Arrival; 
 
   return (
     <Dialog
-      title={friend ? "Neuer Freund" : tab === "me" && !direct && !heft ? "Mein Code" : "Empfangen"}
+      title={room ? "Gemeinsames Heft" : friend ? "Neuer Freund" : tab === "me" && !direct && !heft ? "Mein Code" : "Empfangen"}
       onClose={onClose}
-      cancel={!added && !(tab === "me" && !heft && !friend)}
+      cancel={!added && !(tab === "me" && !heft && !friend && !room)}
       footer={
-        added || (tab === "me" && !heft && !friend) ? (
+        added || (tab === "me" && !heft && !friend && !room) ? (
           <button className="link strong" onClick={onClose}>
             Fertig
           </button>

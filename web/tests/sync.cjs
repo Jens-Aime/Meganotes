@@ -126,6 +126,29 @@ const write = (p, x, y) =>
   );
 const strokes = (p, i = 0) => p.evaluate((i) => window.__engine.pages[i].strokes.length, i);
 const saved = (p) => p.waitForTimeout(1100);
+const count = (p, n, i = 0) => p.waitForFunction(([i, n]) => window.__engine.pages[i].strokes.length === n, [i, n], { timeout: 15000 }).catch(async () => ok(false, `${await strokes(p, i)} statt ${n} Striche`));
+/** Opens the notebook on screen for others and returns the link. */
+async function together(p, name) {
+  await p.click("[aria-label=Exportieren]");
+  await p.click(".menu >> text=Gemeinsam schreiben");
+  await p.fill("[aria-label='Dein Name']", name);
+  await p.click(".dialog button:has-text('Weiter')");
+  await p.click("text=Los geht’s");
+  await p.waitForSelector("[aria-label='QR-Code zum Mitmachen']");
+  const code = await p.evaluate(() => window.__rooms.views().values().next().value.code);
+  await p.click(".dialog >> text=Fertig");
+  return `${p.url().split("#")[0]}#projekt=${code}`;
+}
+async function roomSettle(...devices) {
+  for (let i = 0; i < 2; i++)
+    for (const p of devices)
+      await p.evaluate(async () => {
+        for (const id of window.__rooms.views().keys()) {
+          while (window.__rooms.get(id).running) await new Promise((r) => setTimeout(r, 20));
+          await window.__rooms.sync(id);
+        }
+      });
+}
 /** Sends the open notebook over the dialog and returns the link. */
 async function sendLink(p) {
   await p.click("[aria-label=Exportieren]");
@@ -568,6 +591,132 @@ const tests = {
     await library(d);
     const books = (await dump(d)).notebooks;
     eq([books.length, new Set(books.flatMap((n) => n.pageIds)).size], [2, 4], "eigene Kopie teilt sich Seiten");
+  },
+
+  async "Gemeinsam: einladen, zusammen schreiben, sehen wer da ist"(b, s) {
+    const [a, c] = await Promise.all([device(b, s), device(b, s, null, true)]);
+    await create(a, "Referat");
+    await write(a, 200, 200);
+    await a.evaluate(() => window.__engine.pages.length);
+    await saved(a);
+    const link = await together(a, "Jens");
+    await c.goto("about:blank");
+    await c.goto(link);
+    await c.waitForSelector(".heft-head:has-text('Referat')");
+    await c.fill("[aria-label='Dein Name']", "Peter");
+    await c.click(".dialog button:has-text('Weiter')");
+    await c.click("text=Mitmachen");
+    await c.waitForFunction(() => window.__engine?.pages[0]?.strokes.length === 1);
+    await a.waitForSelector(".room-news:has-text('Peter')");
+    await a.waitForSelector("[aria-label*='Peter ist da']");
+    await c.waitForSelector("[aria-label*='Jens ist da']");
+    // appears at once, long before anything is saved
+    const t = Date.now();
+    await write(c, 200, 300);
+    await count(a, 2);
+    if (!process.env.BROWSER) ok(Date.now() - t < 900, `Strich erst nach ${Date.now() - t} ms da`);
+    await a.waitForSelector("[aria-label*='Peter schreibt gerade']");
+    // both at the same time
+    await Promise.all([write(a, 200, 400), write(c, 200, 500)]);
+    await Promise.all([count(a, 4), count(c, 4)]);
+    // undoing takes back the own stroke, never the others'
+    await a.click("[aria-label=Rückgängig]");
+    await Promise.all([count(a, 3), count(c, 3)]);
+    const ys = (p) => p.evaluate(() => window.__engine.pages[0].strokes.map((x) => Math.round(x.points[0][1])).sort((x, y) => x - y));
+    eq(await ys(c), await ys(a), "verschiedene Striche");
+    await a.click("[aria-label=Wiederholen]");
+    await Promise.all([count(a, 4), count(c, 4)]);
+    // written and taken back before it was saved: no ghost stays
+    await write(c, 200, 600);
+    await c.click("[aria-label=Rückgängig]");
+    await c.waitForTimeout(1500);
+    await roomSettle(a, c);
+    eq([await strokes(a), await strokes(c)], [4, 4], "zurückgenommener Strich ist noch da");
+    // new page, title and cards
+    await c.click("[aria-label=Mehr]");
+    await c.click(".menu >> text=Seite danach einfügen");
+    await a.waitForFunction(() => window.__engine.pages.length === 2);
+    await a.click(".title-btn");
+    await a.fill(".title-input", "Referat Bio");
+    await a.keyboard.press("Enter");
+    await c.waitForSelector(".title-btn:has-text('Referat Bio')");
+    // in the library: who is there and what is new
+    await library(a);
+    await a.waitForSelector(".room-badge.live .avatar");
+    await library(c);
+    await a.waitForSelector(".room-badge:not(.live)");
+    await openNb(c, "Referat Bio");
+    await a.waitForSelector(".room-badge.live");
+    await write(c, 500, 500);
+    await saved(c);
+    await a.waitForSelector(".room-badge > i");
+    // no longer taking part: everyone keeps their copy
+    c.removeAllListeners("dialog");
+    c.on("dialog", (d) => d.accept());
+    await c.click("[aria-label^='Jens'], .room-btn");
+    await c.click(".room-pop >> text=Einladen");
+    await c.click("text=Nicht mehr mitmachen");
+    await c.waitForFunction(() => !document.querySelector(".room-btn"));
+    await write(c, 500, 600);
+    await saved(c);
+    await openNb(a, "Referat Bio");
+    await roomSettle(a);
+    const sum = (p) => p.evaluate(() => window.__engine.pages.reduce((n, x) => n + x.strokes.length, 0));
+    eq([await sum(a), await sum(c)], [5, 6], "nach dem Aussteigen");
+  },
+
+  async "Gemeinsam: offline weiterschreiben, eigene Geräte, beenden"(b, s) {
+    const [[a, a2], c, d] = await Promise.all([pair(b, s), device(b, s, null, true), device(b, s, null, true)]);
+    await create(a, "Projekt");
+    await write(a, 200, 200);
+    await saved(a);
+    const link = await together(a, "Jens");
+    for (const [p, name] of [[c, "Mia"], [d, "Paul"]]) {
+      await p.goto("about:blank");
+      await p.goto(link);
+      await p.fill("[aria-label='Dein Name']", name);
+      await p.click(".dialog button:has-text('Weiter')");
+      await p.click("text=Mitmachen");
+      await p.waitForFunction(() => window.__engine?.pages[0]?.strokes.length === 1);
+    }
+    // the second device of the same person takes part by itself
+    await settle(a, a2);
+    await a2.waitForFunction(() => window.__rooms.views().size === 1);
+    await openNb(a2, "Projekt");
+    await write(a2, 200, 300);
+    await Promise.all([a, c, d].map((p) => count(p, 2)));
+    // two are offline and go on
+    await Promise.all([c, d].map((p) => p.context().setOffline(true)));
+    await write(c, 200, 400);
+    await write(d, 200, 500);
+    await d.click("[aria-label=Mehr]");
+    await d.click(".menu >> text=Seite danach einfügen");
+    await write(a, 200, 600);
+    await Promise.all([saved(a), saved(c), saved(d)]);
+    await Promise.all([c, d].map((p) => p.context().setOffline(false)));
+    await roomSettle(c, d, a, a2);
+    await Promise.all([a, a2, c, d].map((p) => count(p, 5)));
+    await settle(a, a2);
+    await roomSettle(a, a2, c, d);
+    const same = async (p) => {
+      const x = await dump(p);
+      return { pages: x.pages.map((y) => ({ ...y, marks: 0 })), order: x.notebooks[0].pageIds, title: x.notebooks[0].title };
+    };
+    const want = await same(a);
+    eq(want.order.length, 2, "Seiten");
+    for (const p of [a2, c, d]) eq(await same(p), want, "Geräte sind verschieden");
+    // ended by whoever started it
+    await a.click(".room-btn");
+    await a.click(".room-pop >> text=Einladen");
+    await a.click("text=Beenden");
+    await a.waitForFunction(() => !document.querySelector(".room-btn"));
+    await c.waitForFunction(() => window.__rooms.views().values().next().value.problem === "ended");
+    await write(c, 400, 400);
+    await saved(c);
+    eq([await strokes(c), await strokes(a)], [6, 5], "nach dem Ende");
+    await c.goto("about:blank");
+    await c.goto(link);
+    await c.waitForSelector(".dialog [role=alert]:has-text('gibt es nicht mehr')");
   },
 
   async "Freunde: einmal scannen, dann genügt ein Tipp auf den Namen"(b, s) {

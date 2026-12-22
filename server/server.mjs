@@ -19,6 +19,7 @@ import { extname, join, relative, sep } from "node:path";
 import { Readable } from "node:stream";
 import { gzipSync } from "node:zlib";
 import { openBoxes } from "./box.mjs";
+import { openRooms } from "./room.mjs";
 import { openShares } from "./share.mjs";
 import { openStore } from "./sync.mjs";
 
@@ -54,12 +55,14 @@ if (ROOT_USER && env.RUN_AS) {
 
 let store = null,
   shares = null,
-  boxes = null;
+  boxes = null,
+  rooms = null;
 if (env.DATA_DIR) {
   try {
     const options = env.KEEP_FREE_MB ? { keepFree: Number(env.KEEP_FREE_MB) * 1024 * 1024 } : {};
     store = await openStore(env.DATA_DIR, options);
     boxes = await openBoxes(env.DATA_DIR);
+    rooms = await openRooms(env.DATA_DIR, env.ROOM_MB ? { ...options, maxBytes: Number(env.ROOM_MB) * 1024 * 1024 } : options);
     shares = await openShares(env.DATA_DIR, env.SHARE_GUEST_MB ? { ...options, guestMax: Number(env.SHARE_GUEST_MB) * 1024 * 1024 } : options);
   } catch (e) {
     // the app itself has to work without it
@@ -476,6 +479,16 @@ async function box(req, res, url) {
   });
 }
 
+const roomsPerIp = limiter(20_000, 10 * MINUTE);
+
+async function room(req, res, url) {
+  if (!rooms || !LOGIN) return send(res, 503, { error: "Gemeinsame Hefte sind auf dem Server nicht eingerichtet." });
+  const ip = req.headers["fly-client-ip"] ?? req.socket.remoteAddress;
+  if (!roomsPerIp(ip)) return res.setHeader("retry-after", "5"), send(res, 429, { error: "Der Server ist gerade beschäftigt." });
+  const known = !!session(req) || !!pass(req);
+  await rooms.handle(req, res, url, send, { known, readBytes, visited: () => known || setCookie(res, newPass(), SESSION_DAYS * 86400, PASS) });
+}
+
 // ------------------------------------------------------------------ routes
 
 /** Requests that change something must come from our own page. */
@@ -510,6 +523,10 @@ const server = createServer(async (req, res) => {
       if (req.method !== "GET" && !sameOrigin(req)) return send(res, 403, { error: "Nicht erlaubt" });
       return await share(req, res, url);
     }
+    if (path.startsWith("/api/room/")) {
+      if (req.method !== "GET" && !sameOrigin(req)) return send(res, 403, { error: "Nicht erlaubt" });
+      return await room(req, res, url);
+    }
     if (path.startsWith("/api/box/")) {
       if (req.method !== "GET" && !sameOrigin(req)) return send(res, 403, { error: "Nicht erlaubt" });
       return await box(req, res, url);
@@ -533,4 +550,4 @@ server.requestTimeout = 5 * MINUTE;
 server.headersTimeout = 20_000;
 server.keepAliveTimeout = 65_000; // longer than the browser waits, so no request hits a closing connection
 server.listen(Number(env.PORT ?? 8080), () => console.log(`Meganotes on port ${server.address().port}, AI ${AI ? "on" : "off"}, syncing ${store ? "on" : "off"}`));
-for (const s of ["SIGTERM", "SIGINT"]) process.on(s, () => (server.close(() => (store?.close(), shares?.close(), boxes?.close(), process.exit(0))), setTimeout(() => process.exit(0), 8000).unref()));
+for (const s of ["SIGTERM", "SIGINT"]) process.on(s, () => (rooms?.close(), server.close(() => (store?.close(), shares?.close(), boxes?.close(), process.exit(0))), setTimeout(() => process.exit(0), 8000).unref()));

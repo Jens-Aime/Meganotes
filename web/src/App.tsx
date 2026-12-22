@@ -8,6 +8,8 @@ import { RecordingPill } from "./editor/Audio";
 import { startSync } from "./sync/sync";
 import { readInvitation, startPost } from "./model/friends";
 import { ReceiveDialog, type Arrival } from "./ui/ReceiveDialog";
+import { RoomNews } from "./ui/Together";
+import { startRooms } from "./model/rooms";
 import { ClockOverlay } from "./ui/Clock";
 import { useTimerEngine } from "./model/timer";
 import { SettingsDialog } from "./ui/SettingsDialog";
@@ -20,7 +22,7 @@ function readHash(): string | null {
 
 /** …#heft=CODE or …#freund=CODE&name=… Taken out of the address at once, so it doesn't stay in the history. */
 function arrivedLink(): Arrival | null {
-  if (!/^#(heft|freund)=/i.test(location.hash)) return null;
+  if (!/^#(heft|freund|projekt)=/i.test(location.hash)) return null;
   const s = readInvitation(location.hash);
   history.replaceState(null, "", location.pathname + location.search);
   return s ?? {};
@@ -58,6 +60,7 @@ export function App() {
   useEffect(() => {
     void refreshAccount();
     startSync();
+    startRooms();
     startUpdates();
     return startPost();
   }, []);
@@ -84,7 +87,7 @@ export function App() {
       )}
       {arrival && (
         <ReceiveDialog
-          key={arrival.code ?? arrival.friend?.address ?? "neu"}
+          key={arrival.room ?? arrival.code ?? arrival.friend?.address ?? "neu"}
           arrival={arrival}
           onClose={() => setArrival(null)}
           onOpen={(id, page) => {
@@ -95,6 +98,7 @@ export function App() {
       )}
       <RecordingPill />
       <ClockOverlay />
+      <RoomNews openId={openId} onOpen={(id) => void open(id)} />
       {ready && (
         <div className="toast action">
           {ready.length === 1 ? "Die Datei ist fertig" : `${ready.length} Dateien sind fertig`}
