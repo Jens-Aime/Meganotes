@@ -621,17 +621,19 @@ const tests = {
       await d.put("pages", { ...(await d.get("pages", "p2")), updatedAt: 2, strokes: [{ id: "s", kind: "pen", color: "#111111", size: 2, points: new Float32Array([1, 2, 0.5, 30, 40, 0.5]) }] });
     });
     // the first device gets through with one of its two changes, then the connection is slow
-    let sent = 0,
-      go;
-    const wait = new Promise((r) => (go = r));
-    await a.route("**/*", async (r) => {
-      if (r.request().method() === "PUT" && ++sent > 1) await wait;
-      await r.fallback();
+    await a.evaluate(() => {
+      const real = window.fetch;
+      const wait = new Promise((r) => (window.__go = r));
+      window.__sent = 0;
+      window.fetch = async (...x) => {
+        if (x[1]?.method === "PUT" && ++window.__sent > 1) await wait;
+        return real(...x);
+      };
     });
     const slow = sync(a);
-    while (sent < 2) await a.waitForTimeout(20);
+    await a.waitForFunction(() => window.__sent > 1);
     eq(await sync(c), null, "Abgleich dazwischen");
-    go();
+    await a.evaluate(() => window.__go());
     await slow;
     await settle(a, c);
     const d = await equal(a, c);
@@ -1384,7 +1386,8 @@ const tests = {
       const t = Date.now();
       const own = Object.assign(Object.create(s), { contexts: [] });
       try {
-        await fn(b, own);
+        let limit;
+        await Promise.race([fn(b, own), new Promise((_, no) => (limit = setTimeout(() => no(new Error("hängt")), 240_000)))]).finally(() => clearTimeout(limit));
         console.log(`✓ ${name} (${((Date.now() - t) / 1000).toFixed(1)} s)`);
       } catch (e) {
         failed++;
