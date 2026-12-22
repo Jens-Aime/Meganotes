@@ -14,6 +14,7 @@ import { Calculator } from "./Calculator";
 import { ElementPicker } from "./ElementPicker";
 import { findTarget, linkAt } from "./follow";
 import { FormulaDialog } from "./FormulaDialog";
+import { DrillDialog } from "../ui/DrillDialog";
 import { GraphForm } from "./GraphForm";
 import { PageHistory } from "./PageHistory";
 import { LinkDialog } from "./LinkDialog";
@@ -204,7 +205,7 @@ export function Editor({
   const [grid, setGrid] = useState<null | "view" | "select">(null);
   const [linkMenu, setLinkMenu] = useState<{ rect: DOMRect; url: string } | null>(null);
   const [dragging, setDragging] = useState(false);
-  const [dialog, setDialog] = useState<null | "cards" | "audio" | "history">(null);
+  const [dialog, setDialog] = useState<null | "cards" | "audio" | "history" | "drill">(null);
   const [newCard, setNewCard] = useState<Blob | null>(null);
   const [cardText, setCardText] = useState<string | null>(null);
   const [playing, setPlaying] = useState<Recording | null>(null);
@@ -776,6 +777,19 @@ export function Editor({
     }
   };
 
+  /** Pages made by the app, after the current one; the solutions go to the end. */
+  const insertDrill = async ([sheet, solutions]: Page[]) => {
+    const e = engineRef.current!;
+    const n = nbRef.current!;
+    const at = Math.min(e.currentIndex() + 1, e.pages.length);
+    const [a, b] = [sheet, solutions].map((p) => ({ ...p, notebookId: n.id }));
+    const ps = [...e.pages.slice(0, at), a, ...e.pages.slice(at), b];
+    const nn = { ...n, pageIds: ps.map((x) => x.id), updatedAt: Date.now() };
+    await addPages(nn, [a, b]);
+    setAllPages(ps, nn);
+    setTimeout(() => e.scrollToPage(at), 30);
+  };
+
   const movePage = (i: number, j: number) => {
     const e = engineRef.current!;
     const n = nbRef.current!;
@@ -1337,6 +1351,7 @@ export function Editor({
     ...(reading ? [] : [{ label: zoomWin ? "Zoomfenster schließen" : "Zoomfenster", icon: <Icon.magnify />, onClick: () => setZoomWin(!zoomWin) }]),
     { label: "Seite danach einfügen", icon: <Icon.plus />, onClick: () => void addPage() },
     { label: "PDF-Seiten einfügen", icon: <Icon.file />, onClick: () => pdfRef.current?.click() },
+    { label: "Rechenaufgaben", icon: <Icon.formula />, onClick: () => setDialog("drill") },
     { label: "Aufnahmen", icon: <Icon.mic />, onClick: () => setDialog("audio") },
     { label: "Karteikarten", icon: <Icon.cards />, onClick: () => setDialog("cards") },
     ...(onSpare
@@ -1842,6 +1857,15 @@ export function Editor({
             if (linking.selected) return engineRef.current?.linkSelection(link);
             const t: TextItem = { id: uid(), ...linkBox(label, link) };
             place({ strokes: [], items: [t], bbox: contentBox([], [t]) });
+          }}
+        />
+      )}
+      {dialog === "drill" && (
+        <DrillDialog
+          onClose={() => setDialog(null)}
+          onDone={(made) => {
+            setDialog(null);
+            void insertDrill(made).catch((err) => void tell("Die Aufgaben konnten nicht eingefügt werden", errorOf(err)));
           }}
         />
       )}

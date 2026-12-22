@@ -173,7 +173,7 @@ function split(text: string, size: number, w: number, max: number): string[] {
   return [...split(join(lines.slice(0, half)), size, w, max), ...split(join(lines.slice(half)), size, w, max)];
 }
 
-export async function keepSheet(sheet: Sheet, title: string, made: NonNullable<Notebook["made"]>, folderId: string | null): Promise<string> {
+export async function keepSheet(sheet: Pick<Sheet, "pages">, title: string, made: NonNullable<Notebook["made"]>, folderId: string | null): Promise<string> {
   const nb = await createNotebook({ title, cover: made === "sheet" ? "#d9a43a" : "#5aa3c8", template: "blank", paper: "#ffffff", pages: sheet.pages, folderId });
   await addPages({ ...nb, made }, []);
   return nb.id;

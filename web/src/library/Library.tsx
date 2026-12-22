@@ -1,3 +1,5 @@
+import { DrillDialog } from "../ui/DrillDialog";
+import { keepSheet } from "../model/gather";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { COVER_COLORS, FOLDER_COLORS, type Folder, type Notebook } from "../model/types";
 import {
@@ -89,6 +91,7 @@ export function Library({
   const [faces, setFaces] = useState<{ round: number; of: Awaited<ReturnType<typeof getFaces>> }>({ round: 0, of: new Map() });
   const [creating, setCreating] = useState(false);
   const [creatingFolder, setCreatingFolder] = useState(false);
+  const [drilling, setDrilling] = useState(false);
   const [menu, setMenu] = useState<{ rect: DOMRect; items: MenuItem[] } | null>(null);
   const [query, setQuery] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
@@ -456,6 +459,7 @@ export function Library({
     { label: "Ordner", icon: <Icon.folder />, onClick: () => setCreatingFolder(true) },
     { label: "PDF oder ZIP importieren", icon: <Icon.file />, onClick: () => fileRef.current?.click() },
     { label: "Blatt scannen", icon: <Icon.scan />, onClick: () => scanRef.current?.click() },
+    { label: "Rechenaufgaben", icon: <Icon.formula />, onClick: () => setDrilling(true) },
     ...(account.share ? [{ label: "Heft empfangen", icon: <Icon.inbox />, onClick: () => onReceive({ folderId }) }] : []),
   ];
 
@@ -1095,6 +1099,15 @@ export function Library({
             const nb = await createNotebook({ ...rest, folderId, ...(base ? { file: base.file, pages: [{ ...newPage("", "blank", "#ffffff", own.sheet), pdf: base.pdf }] } : {}) });
             setCreating(false);
             onOpen(nb.id);
+          }}
+        />
+      )}
+      {drilling && (
+        <DrillDialog
+          onClose={() => setDrilling(false)}
+          onDone={(pages, name) => {
+            setDrilling(false);
+            void keepSheet({ pages }, name, "tasks", folderId).then((id) => onOpen(id), (e) => void tell("Die Aufgaben konnten nicht gespeichert werden", (e as Error).message));
           }}
         />
       )}

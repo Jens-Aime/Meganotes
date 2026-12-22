@@ -1671,6 +1671,52 @@ z.close()`;
     ok((await page0(p)).s.length === before + 1, "schreibt nicht mehr");
   },
 
+  async "Rechenaufgaben: neues Blatt aus der Übersicht, Einfügen ins Heft, Lösungen am Ende"(p) {
+    await newNotebook(p, "Erstes");
+    await library(p);
+    await p.click(".nb-new");
+    await p.click(".menu >> text=Rechenaufgaben");
+    await p.click(".drill-topics >> text=Lineare Gleichungen");
+    await p.click(".drill-how >> text=Mittel");
+    await p.click(".drill-how >> text=16");
+    ok((await p.locator(".drill-shown canvas").count()) === 3, "Beispiele fehlen");
+    await p.click(".dialog >> text=Fertig");
+    await p.waitForFunction(() => window.__engine?.pages.length === 2 && window.__engine.pages[1].bookmark);
+    const look = () => p.evaluate(() => window.__engine.pages.map((q) => ({ mark: q.bookmark, w: q.width, h: q.height, f: (q.items ?? []).filter((i) => i.math).map((i) => ({ t: i.text, x: i.x, y: i.y, w: i.w })) })));
+    const [a, b] = await look();
+    ok(a.f.length === 16 && b.f.length === 16 && b.mark === "Lösungen", `${a.f.length} ${b.f.length} ${b.mark}`);
+    ok(a.f.every((f) => f.x > 0 && f.x + f.w < a.w && f.y > 60 && f.y < a.h - 40), "Aufgabe neben dem Blatt");
+    a.f.forEach((f, i) => {
+      const x = Number(b.f[i].t.slice(4));
+      const [l, r] = f.t.split(" = ").map((s) => Function("x", "return " + s.replace(/(\d)x/g, "$1*(x)"))(x));
+      ok(Math.abs(l - r) < 1e-9, `${f.t} hat nicht die Lösung ${x}`);
+    });
+    ok((await p.textContent(".title-btn")) === "Lineare Gleichungen", "Titel");
+    // into a notebook: the choice is remembered, the solutions go to the end
+    await library(p);
+    await p.click(".nb-new");
+    await p.click(".menu >> text=Notizbuch");
+    await p.fill("input[placeholder=Titel]", "Nachhilfe");
+    await p.click("text=Erstellen");
+    await p.waitForFunction(() => window.__engine?.pages.length === 1 && document.querySelector(".title-btn")?.textContent === "Nachhilfe");
+    await p.click("[aria-label=Mehr]");
+    await p.click(".menu >> text=Seite danach einfügen");
+    await p.waitForFunction(() => window.__engine.pages.length === 2);
+    await p.evaluate(() => window.__engine.scrollToPage(0));
+    await p.waitForTimeout(400);
+    await p.click("[aria-label=Mehr]");
+    await p.click(".menu >> text=Rechenaufgaben");
+    ok((await p.getAttribute(".drill-topics button:has-text('Lineare Gleichungen')", "aria-pressed")) === "true", "Auswahl nicht gemerkt");
+    await p.click(".drill-topics >> text=Integrale");
+    await p.click(".dialog >> text=Fertig");
+    await p.waitForFunction(() => window.__engine.pages.length === 4);
+    const all = await look();
+    ok(all.map((q) => q.f.length).join() === "0,16,0,16" && all[3].mark === "Lösungen", JSON.stringify(all.map((q) => [q.f.length, q.mark])));
+    await p.waitForTimeout(600);
+    await p.reload();
+    await p.waitForFunction(() => window.__engine?.pages.length === 4 && window.__engine.pages[1].items?.length === 33);
+  },
+
   async "Formel: Tastenfeld, antippen und ändern, aus Text, vergrößern, in der PDF"(p) {
     await newNotebook(p, "Formeln");
     await p.click("[aria-label=Einfügen]");
@@ -1702,7 +1748,11 @@ z.close()`;
         const k = c.width / c.clientWidth;
         const d = c.getContext("2d").getImageData(b.x * k, b.y * k, b.w * k, b.h * k).data;
         let n = 0;
-        for (let j = 0; j < d.length; j += 4) if (d[j + 3] > 200 && d[j] + d[j + 1] + d[j + 2] < 200) n++;
+        for (let j = 0; j < d.length; j += 4) {
+          // the amount of ink: thin lines come out black or grey, depending on where they fall
+          const v = d[j] + d[j + 1] + d[j + 2];
+          if (d[j + 3] > 200 && v < 540) n += 1 - v / 765;
+        }
         ok(n);
       }, 300));
     });
