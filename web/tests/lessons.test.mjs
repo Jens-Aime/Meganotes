@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { lanes, nextSlot, nowOrNext, weekday } from "../src/model/lessons.ts";
+import { inWeek, lanes, nextSlot, nowOrNext, onDate, weekday, weekNumber } from "../src/model/lessons.ts";
 
 const l = (day, from, to, id = `${day}${from}`) => ({ id, day, from, to, title: id });
 
@@ -27,4 +27,14 @@ test("Stundenplan: was jetzt ist und was kommt", () => {
   assert.equal(weekday(at(8, 0, 27)), 7);
   const ids = (d) => ((x) => [x.on?.id, x.next?.id])(nowOrNext(all, d));
   assert.deepEqual([ids(at(7, 0)), ids(at(8, 44)), ids(at(8, 45)), ids(at(9, 30)), ids(at(8, 10, 23))], [[undefined, "a"], ["a", "b"], ["b", undefined], [undefined, undefined], ["c", undefined]]);
+});
+
+test("Stundenplan: alle zwei Wochen", () => {
+  const kw = (y, m, d) => weekNumber(new Date(y, m - 1, d, 23, 30));
+  assert.deepEqual([kw(2026, 1, 1), kw(2026, 12, 22), kw(2026, 12, 31), kw(2027, 1, 3), kw(2027, 1, 4), kw(2024, 12, 30), kw(2023, 1, 1), kw(2026, 3, 29), kw(2026, 3, 30)], [1, 52, 53, 53, 1, 1, 52, 13, 14]);
+  const all = [l(2, "08:00", "08:45", "jede"), { ...l(2, "09:00", "09:45", "gerade"), odd: false }, { ...l(2, "09:00", "09:45", "ungerade"), odd: true }];
+  assert.deepEqual(onDate(all, new Date(2026, 11, 22)).map((x) => x.id), ["jede", "gerade"]);
+  assert.deepEqual(onDate(all, new Date(2026, 11, 29)).map((x) => x.id), ["jede", "ungerade"]);
+  assert.equal(nowOrNext(all, new Date(2026, 11, 29, 9, 10)).on.id, "ungerade");
+  assert.ok(inWeek(all[0], 1) && inWeek(all[0], 2));
 });

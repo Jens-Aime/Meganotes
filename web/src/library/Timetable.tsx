@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { uid } from "../model/ids";
-import { clock, lanes, minutes, nextSlot, nowOrNext, onDay, weekday } from "../model/lessons";
+import { clock, inWeek, lanes, minutes, nextSlot, nowOrNext, onDate, onDay, weekday, weekNumber } from "../model/lessons";
 import { remove, save, useAll } from "../model/log";
 import type { Folder, Lesson, Notebook } from "../model/types";
 import { Icon } from "../ui/icons";
@@ -21,7 +21,7 @@ export function Timetable({ folders, notebooks, onOpen }: { folders: Folder[]; n
   }, []);
   if (!all) return null;
   const day = weekday(now);
-  const list = onDay(all, day);
+  const list = onDate(all, now);
   const { on, next } = nowOrNext(all, now);
   const time = clock(now.getHours() * 60 + now.getMinutes());
   const open = (l: Lesson) => {
@@ -64,14 +64,16 @@ export function Timetable({ folders, notebooks, onOpen }: { folders: Folder[]; n
           ))}
         </ol>
       )}
-      {week && <Week all={all} folders={folders} today={day} onClose={() => setWeek(false)} />}
+      {week && <Week all={all} folders={folders} now={now} onClose={() => setWeek(false)} />}
     </section>
   );
 }
 
 const colorOf = (l: Lesson, folders: Folder[]) => folders.find((f) => f.id === l.folderId)?.color ?? l.color ?? PLAIN;
 
-function Week({ all, folders, today, onClose }: { all: Lesson[]; folders: Folder[]; today: number; onClose: () => void }) {
+function Week({ all, folders, now, onClose }: { all: Lesson[]; folders: Folder[]; now: Date; onClose: () => void }) {
+  const today = weekday(now);
+  const number = weekNumber(now);
   const [edit, setEdit] = useState<Lesson | null>(null);
   const [weekend, setWeekend] = useState(false);
   if (edit) return <LessonEditor lesson={edit} isNew={!all.some((l) => l.id === edit.id)} folders={folders} onClose={() => setEdit(null)} />;
@@ -83,7 +85,7 @@ function Week({ all, folders, today, onClose }: { all: Lesson[]; folders: Folder
   const add = (day: number) => setEdit({ id: uid(), day, title: "", room: "", folderId: null, ...nextSlot(all, day) });
   return (
     <Dialog
-      title="Stundenplan"
+      title={`Stundenplan · KW ${number}`}
       onClose={onClose}
       cancel={false}
       wide
@@ -118,8 +120,8 @@ function Week({ all, folders, today, onClose }: { all: Lesson[]; folders: Folder
                 return (
                   <button
                     key={l.id}
-                    className="plan-lesson"
-                    aria-label={`${l.title}, ${LONG[i]} ${l.from} bis ${l.to}`}
+                    className={"plan-lesson" + (inWeek(l, number) ? "" : " other")}
+                    aria-label={`${l.title}, ${LONG[i]} ${l.from} bis ${l.to}${l.odd === undefined ? "" : l.odd ? ", ungerade Wochen" : ", gerade Wochen"}`}
                     style={{ top: pct(minutes(l.from)), height: `calc(${(100 * (minutes(l.to) - minutes(l.from))) / (last - first)}% - 2px)`, left: `${(100 * lane) / of}%`, width: `calc(${100 / of}% - 2px)`, background: colorOf(l, folders) }}
                     onClick={() => setEdit(l)}
                   >
@@ -183,6 +185,19 @@ function LessonEditor({ lesson, isNew, folders, onClose }: { lesson: Lesson; isN
           –
           <input className="text-input" type="time" aria-label="Ende" value={l.to} onChange={(e) => setL({ ...l, to: e.target.value })} />
           <input className="text-input" placeholder="Raum" aria-label="Raum" maxLength={30} value={l.room} onChange={(e) => setL({ ...l, room: e.target.value })} />
+        </div>
+        <div className="seg lesson-weeks" role="group" aria-label="Wochen">
+          {(
+            [
+              ["Jede Woche", undefined],
+              ["Gerade KW", false],
+              ["Ungerade KW", true],
+            ] as const
+          ).map(([label, odd]) => (
+            <button key={label} className={"seg-btn" + (l.odd === odd ? " active" : "")} aria-pressed={l.odd === odd} onClick={() => setL(({ odd: _o, ...rest }) => (odd === undefined ? rest : { ...rest, odd }))}>
+              {label}
+            </button>
+          ))}
         </div>
         {!isNew && (
           <button className="link danger" onClick={() => void remove("lessons", l.id).then(onClose)}>

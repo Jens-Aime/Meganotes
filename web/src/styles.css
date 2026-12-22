@@ -916,6 +916,9 @@ button:disabled {
   box-shadow: var(--shadow);
   overflow: hidden;
   min-width: 220px;
+  /* the same width wherever it ends up, so it can be measured before it is moved */
+  width: max-content;
+  max-width: calc(100vw - 16px);
 }
 .menu {
   display: flex;
@@ -964,11 +967,13 @@ button:disabled {
   display: grid;
   grid-template-columns: 1fr auto 1fr;
   align-items: center;
+  gap: 10px;
   padding: 14px 16px;
   border-bottom: 1px solid var(--border);
 }
 .dialog-head h2 {
   margin: 0;
+  text-align: center;
   font-size: 17px;
 }
 .dialog-head > .link {
@@ -2693,6 +2698,22 @@ body:has(.teacher-bar, .player, .grid-bar) .rec-pill {
   .nav-right {
     gap: 0;
   }
+  .dialog-head {
+    padding: 12px;
+    gap: 8px;
+  }
+  .dialog-head h2 {
+    font-size: 16px;
+  }
+  /* the way out must not be scrolled away */
+  .teacher-exit {
+    position: sticky;
+    right: -6px;
+    margin-right: -6px;
+    padding-right: 14px;
+    align-self: stretch;
+    background: var(--surface);
+  }
   .nav .title-btn {
     max-width: 100%;
     padding: 6px 4px;
@@ -3196,6 +3217,31 @@ body:has(.teacher-bar, .player, .grid-bar) .rec-pill {
   font-size: 32px;
   font-variant-numeric: tabular-nums;
   color: var(--text);
+}
+.sounds {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 8px;
+  width: 100%;
+}
+.sounds button {
+  display: grid;
+  justify-items: center;
+  gap: 3px;
+  padding: 8px 2px 7px;
+  border-radius: 12px;
+  color: var(--text-2);
+}
+.sounds button svg {
+  width: 21px;
+  height: 21px;
+}
+.sounds button span {
+  font-size: 12px;
+}
+.sounds button.active {
+  background: var(--accent-soft);
+  color: var(--accent);
 }
 .clock-foot {
   width: 100%;
@@ -4308,6 +4354,16 @@ body:has(.teacher-bar, .player, .grid-bar) .rec-pill {
 }
 .plan-lesson small {
   font-size: 11px;
+}
+.plan-lesson.other {
+  opacity: 0.4;
+}
+.seg.lesson-weeks {
+  display: flex;
+  margin: 0;
+}
+.lesson-weeks .seg-btn {
+  flex: 1;
 }
 .lesson-folders {
   display: flex;

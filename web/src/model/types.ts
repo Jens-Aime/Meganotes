@@ -238,6 +238,8 @@ export interface Lesson {
   /** the folder of the subject */
   folderId: string | null;
   color?: string;
+  /** only in calendar weeks with an odd (even) number; missing: every week */
+  odd?: boolean;
 }
 
 export interface Todo {

@@ -1,6 +1,8 @@
 // The learning clock. Everything is worked out from points in time, so it stays right when
 // the iPad sleeps or the app is closed in between.
 import { useEffect, useSyncExternalStore } from "react";
+import { nowPlaying, play, sound, wakeSound, type Ambient } from "./ambient";
+import { getRecording } from "./audio";
 import { logSession } from "./log";
 import { MIN } from "./study";
 import type { Session } from "./types";
@@ -55,10 +57,12 @@ interface State {
   last: { id: RhythmId; work: number; rest: number; count: number };
   goal: number;
   sound: boolean;
+  /** background while learning */
+  ambient: Ambient | null;
 }
 
 const KEY = "meganotes.timer.v1";
-let state: State = { timer: null, last: { id: "pomodoro", work: 30, rest: 5, count: 90 }, goal: 60, sound: true };
+let state: State = { timer: null, last: { id: "pomodoro", work: 30, rest: 5, count: 90 }, goal: 60, sound: true, ambient: null };
 try {
   state = { ...state, ...JSON.parse(localStorage.getItem(KEY) ?? "{}") };
 } catch {
@@ -73,6 +77,7 @@ function set(patch: Partial<State>) {
     /* runs on until the app is closed */
   }
   listeners.forEach((l) => l());
+  background();
 }
 const subscribe = (l: () => void) => {
   listeners.add(l);
@@ -98,34 +103,39 @@ export function clockText(ms: number) {
 
 // ------------------------------------------------------------------ sound
 
-let audio: AudioContext | null = null;
-/** Has to be called from a tap, otherwise Safari stays silent. */
-function wakeSound() {
-  try {
-    audio ??= new AudioContext();
-    void audio.resume();
-  } catch {
-    /* no sound then */
-  }
-}
 function ring(up: boolean) {
-  if (!state.sound || !audio || audio.state !== "running") return;
+  const audio = sound();
+  if (!state.sound || !audio) return;
   const notes = up ? [523, 659, 784] : [784, 659, 523];
   notes.forEach((f, i) => {
-    const at = audio!.currentTime + i * 0.22;
-    const o = audio!.createOscillator(),
-      g = audio!.createGain();
+    const at = audio.currentTime + i * 0.22;
+    const o = audio.createOscillator(),
+      g = audio.createGain();
     o.type = "sine";
     o.frequency.value = f;
     g.gain.setValueAtTime(0, at);
     g.gain.linearRampToValueAtTime(0.16, at + 0.02);
     g.gain.exponentialRampToValueAtTime(0.0001, at + 1.1);
-    o.connect(g).connect(audio!.destination);
+    o.connect(g).connect(audio.destination);
     o.start(at);
     o.stop(at + 1.2);
   });
 }
 export const setSound = (sound: boolean) => (wakeSound(), set({ sound }));
+/** until when a sound is played to try it out */
+let trial = 0;
+export function setAmbient(ambient: Ambient | null) {
+  wakeSound();
+  trial = ambient && !state.timer ? Date.now() + 6000 : 0;
+  set({ ambient });
+}
+/** Only while learning: quiet in the break, and never in a recording. */
+function background() {
+  const t = state.timer;
+  if (t) trial = 0;
+  const on = (t ? t.phase === "work" && !t.held : Date.now() < trial) && !getRecording();
+  play(on ? state.ambient : null);
+}
 export const setGoal = (goal: number) => set({ goal: Math.max(5, Math.min(600, goal)) });
 
 // ------------------------------------------------------------------ running
@@ -234,17 +244,24 @@ async function keepAwake() {
 export function useTimerEngine() {
   const running = !!useClock().timer;
   useEffect(() => {
-    if (!running) return void keepAwake();
     const tick = () => {
+      background();
       look();
       void keepAwake();
     };
     tick();
-    const t = setInterval(tick, 500);
+    const t = setInterval(tick, running ? 500 : 2000);
     document.addEventListener("visibilitychange", tick);
+    // after a restart or a phone call the sound needs a tap to come back
+    const tap = () => state.timer && !sound() && (wakeSound(), setTimeout(background, 300));
+    document.addEventListener("click", tap);
     return () => {
       clearInterval(t);
       document.removeEventListener("visibilitychange", tick);
+      document.removeEventListener("click", tap);
     };
   }, [running]);
 }
+
+// for tests
+Object.assign(window, { __sound: nowPlaying });

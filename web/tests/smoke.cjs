@@ -989,6 +989,13 @@ const tests = {
     await p.click("[aria-label=Mehr]");
     await p.click(".menu >> text=Lesemodus");
     await p.click("[aria-label=Lesemodus]");
+    await p.click("[aria-label=Mehr]");
+    const menu = await p.locator(".popover").evaluate((e) => [e.getBoundingClientRect().left, e.getBoundingClientRect().right]);
+    ok(menu[0] >= 7 && menu[1] <= 368, "Menü klebt am Rand: " + menu);
+    await p.click(".menu >> text=Lehrermodus");
+    const exit = await p.locator(".teacher-exit").boundingBox();
+    ok(exit.x + exit.width <= 375, "Lehrermodus: Beenden ist nicht zu sehen");
+    await p.click(".teacher-exit");
     await library(p);
     const top = await check(".library header button, .library header input");
     ok(!top.length, "Bibliothek: " + top.join(", "));
@@ -1277,6 +1284,35 @@ const tests = {
     eq((await p.textContent(".grown")).trim(), "1", "gewachsen");
   },
 
+  async "Lernuhr: Hintergrundklang nur beim Lernen"(p) {
+    await newNotebook(p, "Heft");
+    const plays = (want) => p.waitForFunction((w) => window.__sound() === w, want, { timeout: 5000 });
+    await p.click("[aria-label=Lernuhr]");
+    await p.click(".sounds >> text=Meer");
+    await plays("meer"); // to try it out
+    await p.click(".sounds >> text=Regen");
+    await plays("regen");
+    await p.click(".clock-pop >> text=Start");
+    await p.waitForTimeout(6500); // goes on after the trial
+    await plays("regen");
+    await p.click(".clock-btn");
+    await p.click("text=Anhalten");
+    await plays(null);
+    await p.click(".clock-pop >> text=Weiter");
+    await plays("regen");
+    await p.click(".clock-pop >> text=Pause");
+    await plays(null);
+    await p.click(".big-clock >> text=Weiterlernen");
+    await plays("regen");
+    await p.click(".clock-btn");
+    await p.click(".sounds >> text=Regen");
+    await plays(null);
+    await p.click(".sounds >> text=Feuer");
+    await plays("feuer");
+    await p.click("text=Beenden");
+    await plays(null);
+  },
+
   async "Lernuhr: vergessene Stoppuhr und lange Abwesenheit"(p) {
     await p.clock.install();
     await p.goto(BASE);
@@ -1385,6 +1421,13 @@ const tests = {
       await p.click(".dialog >> text=Sichern");
       await p.waitForSelector(`.plan-lesson:has-text('${name}')`);
     }
+    // only every other week: the 3rd of March 2026 is in week 10
+    await p.click("[aria-label='Neue Stunde am Dienstag']");
+    await p.fill("[aria-label='Name der Stunde']", "Labor");
+    await p.click(".lesson-weeks >> text=Ungerade KW");
+    await p.click(".dialog >> text=Sichern");
+    await p.waitForSelector(".plan-lesson.other:has-text('Labor')");
+    ok((await p.textContent(".dialog h2")).includes("KW 10"), "Kalenderwoche");
     await p.click("[aria-label^='Sport']");
     await p.click(".lesson-folders >> text=Mathe"); // the name they typed stays
     await p.click(".dialog >> text=Sichern");

@@ -88,13 +88,11 @@ export function CardsDialog({ notebookId, notebookIds, title, onClose }: { noteb
       {cards && (
         <>
           <div className="row cards-top">
-            <button
-              className="btn primary"
-              disabled={!cards.length}
-              onClick={() => setRound({ way: "flip", cards: pick })}
-            >
-              <Icon.cards /> {due.length ? `${due.length} lernen` : "Trotzdem wiederholen"}
-            </button>
+            {cards.length > 0 && (
+              <button className="btn primary" onClick={() => setRound({ way: "flip", cards: pick })}>
+                <Icon.cards /> {due.length ? `${due.length} lernen` : "Trotzdem wiederholen"}
+              </button>
+            )}
             {notebookId && (
               <button className="btn" onClick={() => setEdit("new")}>
                 <Icon.plus /> Neue Karte

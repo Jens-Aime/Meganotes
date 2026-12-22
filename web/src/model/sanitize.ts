@@ -223,7 +223,7 @@ export function cleanLesson(v: unknown): Lesson | null {
     to = at(l.to),
     title = text(l.title, 60).trim();
   if (!key || !from || !to || from >= to || !title) return null;
-  return { id: key, day: Math.round(num(l.day, 1, 7, 1)), from, to, title, room: text(l.room, 30), folderId: id(l.folderId), ...(typeof l.color === "string" && /^#[0-9a-f]{6}$/i.test(l.color) ? { color: l.color } : {}) };
+  return { id: key, day: Math.round(num(l.day, 1, 7, 1)), from, to, title, room: text(l.room, 30), folderId: id(l.folderId), ...(typeof l.color === "string" && /^#[0-9a-f]{6}$/i.test(l.color) ? { color: l.color } : {}), ...(typeof l.odd === "boolean" ? { odd: l.odd } : {}) };
 }
 
 export function cleanTodo(v: unknown): Todo | null {

@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { clockText, elapsed, finish, nextRound, planned, remaining, RHYTHMS, setSound, start, takeBreak, togglePause, useClock, type RhythmId, type Timer } from "../model/timer";
+import { clockText, elapsed, finish, nextRound, planned, remaining, RHYTHMS, setAmbient, setSound, start, takeBreak, togglePause, useClock, type RhythmId, type Timer } from "../model/timer";
+import { AMBIENTS } from "../model/ambient";
 import { Popover } from "./Menu";
 import { Icon } from "./icons";
 
@@ -84,6 +85,7 @@ function Controls({ t, onDone }: { t: Timer; onDone: () => void }) {
           </button>
         )}
       </div>
+      <Sounds />
       <div className="row clock-foot">
         <button className="link" onClick={() => (setBig(true), onDone())}>
           Vollbild
@@ -103,6 +105,25 @@ function SoundButton() {
     <button className="icon-btn" aria-label={sound ? "Ton ausschalten" : "Ton einschalten"} aria-pressed={sound} onClick={() => setSound(!sound)}>
       {sound ? <Icon.bell /> : <Icon.bellOff />}
     </button>
+  );
+}
+
+const LOOK = { regen: Icon.rain, meer: Icon.wave, feuer: Icon.flame, rauschen: Icon.wind };
+/** Background sound while learning; tapping the chosen one again turns it off. */
+function Sounds() {
+  const { ambient } = useClock();
+  return (
+    <div className="sounds" role="group" aria-label="Hintergrundklang">
+      {AMBIENTS.map(({ id, name }) => {
+        const Look = LOOK[id];
+        return (
+          <button key={id} className={ambient === id ? "active" : ""} aria-pressed={ambient === id} onClick={() => setAmbient(ambient === id ? null : id)}>
+            <Look />
+            <span>{name}</span>
+          </button>
+        );
+      })}
+    </div>
   );
 }
 
@@ -165,6 +186,7 @@ export function StartClock({ onStart }: { onStart?: () => void }) {
           <Minutes label="Minuten" value={count} min={1} max={360} step={count < 5 ? 1 : 5} onChange={setCount} />
         </div>
       )}
+      <Sounds />
       <button className="btn primary wide" onClick={go}>
         <Icon.play /> Start
       </button>
