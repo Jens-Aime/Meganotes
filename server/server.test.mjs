@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash, createHmac } from "node:crypto";
-import { chmodSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer, request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -411,14 +411,12 @@ test("Freunde: Zettel einwerfen darf, wer den Briefkasten kennt, lesen nur der B
   const { s, data, cookie } = await syncServer();
   const go = (method, id, { cookie: c = "", body, ...h } = {}) => fetch(`${s.url}/api/box/${id}`, { method, headers: { "sec-fetch-site": "same-origin", cookie: c, ...h }, body });
   const read = { "x-read": "lesen" };
-  assert.equal((await go("PUT", ID(1), { "x-read": HASH("lesen") })).status, 401, "ohne Anmeldung angelegt");
   assert.equal((await go("PUT", ID(1), { cookie, "x-read": "kurz" })).status, 400);
   for (let i = 0; i < 2; i++) assert.equal((await go("PUT", ID(1), { cookie, "x-read": HASH("lesen") })).status, 200);
   assert.equal((await go("PUT", ID(1), { cookie, "x-read": HASH("fremd") })).status, 409, "übernommen");
   // knocking on a door that isn't there opens nothing
   const none = await go("GET", ID(9));
   assert.deepEqual([none.status, none.headers.get("set-cookie")], [404, null]);
-  assert.equal((await go("POST", ID(1), { body: "x" })).status, 401);
   const pass = (await go("GET", ID(1))).headers.get("set-cookie").split(";")[0];
   assert.equal((await go("POST", ID(1), { cookie: pass, body: "eins" })).status, 200);
   assert.equal((await go("POST", ID(1), { cookie: pass, body: "zwei" })).status, 200);
@@ -439,6 +437,87 @@ test("Freunde: Zettel einwerfen darf, wer den Briefkasten kennt, lesen nur der B
   assert.deepEqual([codes[98], codes[99]], [200, 507]);
   assert.equal((await go("DELETE", ID(1), read)).status, 200);
   assert.equal((await go("POST", ID(1), { cookie: pass, body: "x" })).status, 404);
+});
+
+test("Benutzername: gehört nur einem, verrät keinen Briefkasten und lässt niemanden herein", async () => {
+  const { s, data, cookie } = await syncServer();
+  const at = (srv, path, method, { cookie: c = "", body, ...h } = {}) => fetch(`${srv.url}/api/${path}`, { method, headers: { "sec-fetch-site": "same-origin", cookie: c, ...h }, body });
+  const box = (method, id, o) => at(s, `box/${id}`, method, o);
+  const name = (method, n, o) => at(s, `name/${n}`, method, o);
+  const KEY = (n) => Buffer.concat([Buffer.from([4]), Buffer.alloc(64, n)]);
+  const own = (n, secret) => ({ "x-box": ID(n), "x-read": secret, body: KEY(n) });
+  assert.equal((await box("PUT", ID(1), { cookie, "x-read": HASH("a") })).status, 200);
+  // two people without an access code
+  for (const n of [2, 3]) assert.equal((await box("PUT", ID(n), { "x-read": HASH("s" + n) })).status, 200);
+  assert.equal((await name("PUT", "lena", own(1, "a"))).status, 200);
+  assert.equal((await name("PUT", "lena", own(1, "a"))).status, 200, "noch einmal derselbe");
+  assert.equal((await name("PUT", "lena", own(2, "s2"))).status, 409);
+  assert.equal((await name("PUT", "mia", own(2, "falsch"))).status, 403);
+  assert.equal((await name("PUT", "mia", own(7, "s7"))).status, 403, "ohne Briefkasten");
+  assert.equal((await name("PUT", "mia", { ...own(2, "s2"), "sec-fetch-site": "cross-site" })).status, 403);
+  for (const n of ["ab", "a..b", ".abc", "abc.", "a".repeat(16)]) assert.equal((await name("PUT", n, own(2, "s2"))).status, 400, n);
+  for (const n of ["Mia", "m%C3%BCller", "a-b", ""]) assert.equal((await name("PUT", n, own(2, "s2"))).status, 404, n);
+  for (const n of ["admin", "meganotes", "support1"]) assert.equal((await name("PUT", n, own(2, "s2"))).status, 409, n);
+  assert.equal((await name("PUT", "mia", { ...own(2, "s2"), body: "kurz" })).status, 400);
+  assert.equal((await name("PUT", "mia", own(2, "s2"))).status, 200);
+  // whoever knows a name gets the public key, not the box, and no permission to send notebooks
+  const r = await name("GET", "lena");
+  assert.deepEqual([r.status, r.headers.get("set-cookie"), await r.json()], [200, null, { key: KEY(1).toString("base64") }]);
+  assert.equal((await name("GET", "niemand")).status, 404);
+  assert.equal((await name("POST", "lena", { body: "hallo", "sec-fetch-site": "cross-site" })).status, 403);
+  const asked = await name("POST", "lena", { body: "hallo" });
+  assert.deepEqual([asked.status, asked.headers.get("set-cookie")], [200, null]);
+  assert.equal((await name("POST", "niemand", { body: "hallo" })).status, 404);
+  const read = async (n, secret, c = "") => (await box("GET", ID(n), { cookie: c, "x-read": secret })).json();
+  const got = await read(1, "a", cookie);
+  assert.deepEqual([got.name, got.notes.map((x) => Buffer.from(x.body, "base64").toString())], ["lena", ["hallo"]]);
+  // guests know their own box: that must not open anything either
+  for (const id of [ID(2), ID(3)]) assert.equal((await box("GET", id)).headers.get("set-cookie"), null, "Gast lässt sich selbst herein");
+  // Lena says yes and gives away her box; now the guest is in, and so is who the guest knows
+  assert.equal((await box("POST", ID(2), { cookie, body: "ja" })).status, 200);
+  const pass = (await box("GET", ID(1))).headers.get("set-cookie").split(";")[0];
+  assert.equal((await read(2, "s2", pass)).name, "mia");
+  assert.ok((await box("GET", ID(2))).headers.get("set-cookie"));
+  assert.equal((await box("GET", ID(3))).headers.get("set-cookie"), null);
+  // a full box of requests still takes notes from friends
+  const codes = [];
+  for (let i = 0; i < 20; i++) codes.push((await name("POST", "lena", { cookie, body: "x" })).status);
+  assert.deepEqual([codes[18], codes[19]], [200, 507]);
+  assert.equal((await box("POST", ID(1), { cookie: pass, body: "Heft" })).status, 200);
+  // a new name; nobody else gets the old one, but its owner can take it back
+  assert.equal((await name("PUT", "lena_2", own(1, "a"))).status, 200);
+  assert.equal((await name("GET", "lena")).status, 404);
+  assert.equal((await name("PUT", "lena", own(2, "s2"))).status, 409, "alter Name sofort frei");
+  const s2 = await start({ DATA_DIR: data });
+  assert.equal((await at(s2, "name/lena_2", "GET")).status, 200);
+  assert.equal((await at(s2, "name/lena", "PUT", own(1, "a"))).status, 200);
+  assert.equal((await at(s2, "name/lena_2", "GET")).status, 404);
+  assert.equal((await at(s2, `box/${ID(1)}`, "DELETE", { "x-read": "a" })).status, 200);
+  assert.equal((await at(s2, "name/lena", "GET")).status, 404);
+  assert.equal((await at(s2, "name/lena", "PUT", own(2, "s2"))).status, 409);
+  // trying out names is slowed down
+  const tries = [];
+  for (let i = 0; i < 95; i++) tries.push((await at(s2, "name/x" + i, "GET")).status);
+  assert.equal(tries.at(-1), 429);
+});
+
+test("Freunde: ein Verzeichnis von früher bekommt die neuen Spalten", async () => {
+  const { DatabaseSync } = await import("node:sqlite");
+  const { data, cookie } = await syncServer();
+  const { rmSync } = await import("node:fs");
+  const dir = join(data, "alt");
+  mkdirSync(dir);
+  const d = new DatabaseSync(join(dir, "boxes.db"));
+  d.exec(`CREATE TABLE boxes (id TEXT PRIMARY KEY, read TEXT NOT NULL, day INTEGER NOT NULL) STRICT;
+    CREATE TABLE notes (n INTEGER PRIMARY KEY AUTOINCREMENT, box TEXT NOT NULL, body BLOB NOT NULL, at INTEGER NOT NULL) STRICT;
+    INSERT INTO boxes VALUES ('${ID(1)}', '${HASH("a")}', ${Math.floor(Date.now() / 86400000)});
+    INSERT INTO notes (box, body, at) VALUES ('${ID(1)}', x'61', ${Date.now()});`);
+  d.close();
+  const s = await start({ DATA_DIR: dir });
+  const r = await fetch(`${s.url}/api/box/${ID(1)}`, { headers: { "x-read": "a", cookie } });
+  assert.deepEqual([r.status, (await r.json()).notes.length], [200, 1]);
+  assert.ok((await fetch(`${s.url}/api/box/${ID(1)}`)).headers.get("set-cookie"), "alter Briefkasten zählt als Gast");
+  rmSync(dir, { recursive: true, force: true });
 });
 
 test("Senden: fremde Seiten, falsche Namen, zu große und abgelaufene Hefte", async () => {

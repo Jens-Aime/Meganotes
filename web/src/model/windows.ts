@@ -3,7 +3,7 @@
 import type { RemoteChange } from "./db";
 import type { Rec } from "../sync/merge";
 
-const TOLD = new Set(["pages", "notebooks", "folders", "elements", "cards", "sessions", "exams", "todos", "lessons", "grades"]);
+const TOLD = new Set(["pages", "notebooks", "folders", "elements", "cards", "sessions", "exams", "todos", "lessons", "grades", "people"]);
 
 type Message = "hello" | "here" | "bye" | { changes: RemoteChange[] };
 const channel = typeof BroadcastChannel === "undefined" ? null : new BroadcastChannel("meganotes-windows");

@@ -1,5 +1,5 @@
 import { openDB, unwrap, type DBSchema, type IDBPDatabase, type IDBPObjectStore, type StoreNames } from "idb";
-import type { Card, Exam, Lesson, Folder, Grade, Notebook, Page, Point, Recording, Room, SavedElement, Session, StoredFile, Stroke, Template, Todo } from "./types";
+import type { Card, Exam, Lesson, Folder, Grade, Notebook, Page, Person, Point, Recording, Room, SavedElement, Session, StoredFile, Stroke, Template, Todo } from "./types";
 import { A4 } from "./types";
 import { calendarPages } from "../ink/calendar";
 import { uid } from "./ids";
@@ -37,6 +37,8 @@ interface MegaDB extends DBSchema {
   todos: { key: string; value: Todo };
   lessons: { key: string; value: Lesson };
   grades: { key: string; value: Grade };
+  /** who this person is for others, and the friends, see friends.ts */
+  people: { key: string; value: Person };
   /** shared notebooks and what this device knows about their packets, see rooms.ts */
   rooms: { key: string; value: Room };
   roomState: { key: string; value: RoomState; indexes: { byRoom: string } };
@@ -179,7 +181,7 @@ function wakeUp() {
 export function db() {
   if (lost()) dbp = opened = null;
   if (!dbp) {
-    const start = () => openDB<MegaDB>("meganotes", 12, {
+    const start = () => openDB<MegaDB>("meganotes", 13, {
       upgrade(d, oldVersion) {
         if (oldVersion < 1) {
           d.createObjectStore("notebooks", { keyPath: "id" });
@@ -213,6 +215,7 @@ export function db() {
         if (oldVersion < 9) d.createObjectStore("lessons", { keyPath: "id" });
         if (oldVersion < 10) d.createObjectStore("grades", { keyPath: "id" });
         if (oldVersion < 11) d.createObjectStore("bin", { keyPath: "id" }).createIndex("byNotebook", "notebookId");
+        if (oldVersion < 13) d.createObjectStore("people", { keyPath: "id" });
         if (oldVersion < 12) d.createObjectStore("history", { keyPath: ["id", "at"] }).createIndex("byNotebook", "notebookId");
       },
       // a newer version of the app wants to upgrade in another tab: let it

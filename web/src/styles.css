@@ -5827,3 +5827,44 @@ body:has(.teacher-bar, .player, .grid-bar) .rec-pill {
 .palace-view.long {
   position: static;
 }
+
+/* ---- user names ---- */
+.handle {
+  padding: 4px 12px;
+  border-radius: 999px;
+  color: var(--accent);
+  background: var(--accent-soft);
+  font-weight: 600;
+}
+.handle-form {
+  display: grid;
+  gap: 8px;
+  width: min(360px, 100%);
+}
+.handle-form .row {
+  flex-wrap: nowrap;
+}
+.at {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+}
+.at > span {
+  position: absolute;
+  left: 13px;
+  top: 50%;
+  transform: translateY(-52%);
+  color: var(--text-2);
+}
+.at > input {
+  width: 100%;
+  padding-left: 32px;
+}
+.friend-list small,
+.post small {
+  display: block;
+  color: var(--text-2);
+}
+.friend-list .asked {
+  opacity: 0.7;
+}

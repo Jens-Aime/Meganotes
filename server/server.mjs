@@ -504,6 +504,22 @@ async function share(req, res, url) {
 const boxesPerIp = limiter(3000, 10 * MINUTE);
 const newBoxes = limiter(300, 60 * MINUTE);
 const notesPerIp = limiter(600, 60 * MINUTE);
+// people nobody has let in yet; a school class may sign up at once
+const guestBoxes = limiter(40, 60 * MINUTE);
+const guestBoxesAll = limiter(400, 60 * MINUTE);
+const guestNotes = limiter(60, 60 * MINUTE);
+const guestNotesAll = limiter(1500, 60 * MINUTE);
+// names can be guessed, but not all of them tried
+const looksPerIp = limiter(90, 10 * MINUTE);
+const asksPerIp = limiter(60, 60 * MINUTE);
+const namesPerIp = limiter(60, 60 * MINUTE);
+
+async function name(req, res, url) {
+  if (!boxes || !LOGIN) return send(res, 503, { error: "Freunde sind auf dem Server nicht eingerichtet." });
+  const ip = network(req);
+  const known = !!session(req) || !!pass(req);
+  await boxes.handleName(req, res, url, send, { known, readBytes, mayLook: () => looksPerIp(ip), mayAsk: () => asksPerIp(ip) && (known || guestNotesAll("all")), mayName: () => namesPerIp(ip) });
+}
 
 async function box(req, res, url) {
   if (!boxes || !LOGIN) return send(res, 503, { error: "Freunde sind auf dem Server nicht eingerichtet." });
@@ -513,8 +529,8 @@ async function box(req, res, url) {
   await boxes.handle(req, res, url, send, {
     known,
     readBytes,
-    mayAdd: () => newBoxes(ip),
-    mayDrop: () => notesPerIp(ip),
+    mayAdd: () => (known ? newBoxes(ip) : guestBoxes(ip) && guestBoxesAll("all")),
+    mayDrop: () => (known ? notesPerIp(ip) : guestNotes(ip) && guestNotesAll("all")),
     // knowing somebody's box is like having been sent something by them
     visited: () => known || setCookie(res, newPass(), SESSION_DAYS * 86400, PASS),
   });
@@ -572,6 +588,10 @@ const server = createServer(async (req, res) => {
     if (path.startsWith("/api/box/")) {
       if (req.method !== "GET" && !sameOrigin(req)) return send(res, 403, { error: "Nicht erlaubt" });
       return await box(req, res, url);
+    }
+    if (path.startsWith("/api/name/")) {
+      if (req.method !== "GET" && !sameOrigin(req)) return send(res, 403, { error: "Nicht erlaubt" });
+      return await name(req, res, url);
     }
     if (req.method !== "POST") return send(res, 405, { error: "Nicht erlaubt" });
     if (!sameOrigin(req)) return send(res, 403, { error: "Nicht erlaubt" });

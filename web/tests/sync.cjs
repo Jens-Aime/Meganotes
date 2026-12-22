@@ -241,7 +241,7 @@ async function sendLink(p) {
 }
 async function receive(p, link, button) {
   await p.click(".library button:has-text('mpfangen')");
-  await p.fill("[aria-label='Link oder Code']", link);
+  await p.fill("[aria-label='Benutzername, Link oder Code']", link);
   await p.click(".dialog button:has-text('Weiter')");
   await p.click(`.dialog button:has-text('${button}')`);
   await p.waitForFunction(() => window.__engine?.pages.length > 0);
@@ -1752,7 +1752,7 @@ const tests = {
     }
     await c.click(".library button:has-text('mpfangen')");
     if (process.env.BROWSER) {
-      await c.fill("[aria-label='Link oder Code']", invitation);
+      await c.fill("[aria-label='Benutzername, Link oder Code']", invitation);
       await c.click(".dialog button:has-text('Weiter')");
     }
     await c.waitForSelector(".meet b:has-text('Lena <3')");
@@ -1830,6 +1830,156 @@ const tests = {
     await own?.close();
   },
 
+  async "Benutzername: tippen, anfragen, annehmen; auf allen eigenen Geräten"(b, s) {
+    // nobody has let c and x in yet
+    const [[a, a2], c, x] = await Promise.all([pair(b, s), device(b, s, null, true), device(b, s, null, true)]);
+    const mine = async (p, name, handle) => {
+      await p.click(".library button:has-text('mpfangen')");
+      await p.click("text=Mein Code");
+      await p.fill("[aria-label='Dein Name']", name);
+      await p.click(".dialog button:has-text('Weiter')");
+      await p.fill("[aria-label=Benutzername]", handle);
+      await p.click("text=Sichern");
+    };
+    await mine(a, "Lena", "@Léna.M");
+    await a.waitForSelector(".handle:has-text('@lena.m')");
+    await mine(c, "Mia", "lena.m");
+    await c.waitForSelector("[role=alert]:has-text('vergeben')");
+    await c.fill("[aria-label=Benutzername]", "mia");
+    await c.click("text=Sichern");
+    await c.waitForSelector(".handle:has-text('@mia')");
+    await c.click(".dialog >> text=Fertig");
+    const ask = async (p, text) => {
+      await p.click(".library button:has-text('mpfangen')");
+      await p.fill("[aria-label='Benutzername, Link oder Code']", text);
+      await p.click(".dialog button:has-text('Weiter')");
+    };
+    await ask(c, "niemand");
+    await c.waitForSelector("[role=alert]:has-text('Diesen Namen gibt es nicht')");
+    await c.click(".dialog >> text=Abbrechen");
+    await ask(c, "Lena.M");
+    await c.click("text=Anfragen");
+    await c.click(".dialog >> text=Fertig");
+    // a second one, who is turned down
+    await ask(x, "lena.m");
+    await x.fill("[aria-label='Dein Name']", "Fremd");
+    await x.click(".dialog button:has-text('Weiter')");
+    await x.click("text=Anfragen");
+    await x.click(".dialog >> text=Fertig");
+    const maySend = (p) => p.evaluate(async () => (await (await fetch("./api/status")).json()).maySend);
+    eq([await maySend(c), await maySend(x)], [false, false], "eine Anfrage allein lässt schon herein");
+    const people = (p) => p.evaluate(() => { const f = JSON.parse(localStorage.getItem("meganotes.friends.v1")); return { me: `${f.me.name}/${f.me.handle ?? ""}`, address: f.me.address, friends: f.friends.map((y) => `${y.name}/${y.handle ?? ""}`) }; });
+    // the other own device is the same person and can answer
+    await settle(a, a2);
+    const [p1, p2] = [await people(a), await people(a2)];
+    eq([p2.me, p2.address], ["Lena/lena.m", p1.address], "zweites Gerät ist jemand anderes");
+    const post = (p) => p.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    await a.click(".dialog >> text=Fertig");
+    await post(a2);
+    await a2.waitForSelector(".post:has-text('@mia')");
+    await a2.click(".post:has-text('Fremd') >> [aria-label=Ablehnen]");
+    await a2.click(".post:has-text('Mia') >> text=Annehmen");
+    await a2.waitForSelector(".post", { state: "detached" });
+    await settle(a2, a);
+    eq((await people(a)).friends, ["Mia/mia"], "Freunde auf dem ersten Gerät");
+    await post(c);
+    await until(c, () => JSON.parse(localStorage.getItem("meganotes.friends.v1")).friends.length === 1, "Antwort kommt nicht an");
+    eq((await people(c)).friends, ["Lena/lena.m"], "Freunde nach der Antwort");
+    await until(c, async () => (await (await fetch("./api/status")).json()).maySend, "angenommen, darf aber nichts senden");
+    await post(x);
+    await x.waitForTimeout(500);
+    eq([(await people(x)).friends, await maySend(x)], [[], false], "abgelehnt und doch dabei");
+    // from now on one tap, in both directions and from every device
+    await create(c, "Chemie");
+    await write(c, 300, 200);
+    await saved(c);
+    await c.click("[aria-label=Exportieren]");
+    await c.click(".menu >> text=Heft senden");
+    await c.click("[aria-label='An Lena senden']");
+    await c.waitForSelector(".send-friends i");
+    await post(a);
+    await a.waitForSelector(".post:has-text('Chemie')");
+    // a new user name on one device is the new one everywhere, and the old one is nobody's
+    await a2.click(".library button:has-text('mpfangen')");
+    await a2.click("text=Mein Code");
+    await a2.click("[aria-label='Benutzernamen ändern']");
+    await a2.fill("[aria-label=Benutzername]", "lena2");
+    await a2.click("text=Sichern");
+    await a2.waitForSelector(".handle:has-text('@lena2')");
+    await settle(a2, a);
+    eq((await people(a)).me, "Lena/lena2", "neuer Name auf dem ersten Gerät");
+    const taken = await x.evaluate(async () => (await fetch("./api/name/lena.m")).status);
+    eq(taken, 404, "alter Name führt noch hin");
+    // not even the server can read who asks whom
+    const disk = fs.readdirSync(s.data).filter((f) => /^boxes/.test(f)).map((f) => fs.readFileSync(path.join(s.data, f)).toString("latin1")).join();
+    for (const word of ["Lena", "Mia", "Fremd", "hello", p1.address]) ok(!disk.includes(word), "lesbar auf dem Server: " + word);
+  },
+
+  async "Freunde: zwei Geräte, die vorher jedes für sich Freunde hatten, werden eine Person"(b, s) {
+    const [a, a2, c, d] = await Promise.all([device(b, s), device(b, s), device(b, s), device(b, s)]);
+    const names = { a: "Lena", a2: "Lena iPhone", c: "Mia", d: "Tom" };
+    const old = async (p, name) => {
+      await p.click(".library button:has-text('mpfangen')");
+      await p.click("text=Mein Code");
+      await p.fill("[aria-label='Dein Name']", name);
+      await p.click(".dialog button:has-text('Weiter')");
+      await p.waitForSelector("[aria-label='Mein QR-Code']");
+      await p.click(".dialog >> text=Fertig");
+    };
+    await Promise.all(Object.entries({ a, a2, c, d }).map(([k, p]) => old(p, names[k])));
+    // as version 0.48 left it: everything only in the settings of this browser
+    const link = {};
+    for (const [k, p] of Object.entries({ a, a2, c, d })) {
+      link[k] = await p.evaluate(() => { const { me } = JSON.parse(localStorage.getItem("meganotes.friends.v1")); return { address: me.address, name: me.name }; });
+    }
+    const befriend = async (p, friends) => {
+      await p.evaluate(async (friends) => {
+        const { me } = JSON.parse(localStorage.getItem("meganotes.friends.v1"));
+        await (await window.__sync.db()).clear("people");
+        localStorage.setItem("meganotes.friends.v1", JSON.stringify({ me: { address: me.address, secret: me.secret, name: me.name }, friends }));
+      }, friends);
+      await p.reload();
+      await until(p, async () => (await (await window.__sync.db()).count("people")) > 2, "nicht übernommen");
+    };
+    await befriend(a, [link.c]);
+    await befriend(a2, [link.d]);
+    await befriend(c, [link.a]);
+    await befriend(d, [link.a2]);
+    // now both devices are kept in step
+    await settings(a);
+    await a.locator("button", { hasText: /^(Abgleich einschalten|Neu anfangen)$/ }).click();
+    const code = (await a.locator("output").textContent()).replace(/-/g, "");
+    await a.click("text=Fertig");
+    await a2.evaluate((code) => localStorage.setItem("meganotes.sync.v1", JSON.stringify({ code })), code);
+    await a2.reload();
+    await a2.waitForSelector(".library");
+    await settle(a, a2, a);
+    const friends = (p) => p.evaluate(() => JSON.parse(localStorage.getItem("meganotes.friends.v1")).friends.map((x) => x.name).join());
+    eq([await friends(a), await friends(a2)], ["Mia,Tom", "Mia,Tom"], "Freunde nicht zusammengeführt");
+    const post = (p) => p.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    const send = async (p, title, to) => {
+      await create(p, title);
+      await write(p, 300, 200);
+      await saved(p);
+      await p.click("[aria-label=Exportieren]");
+      await p.click(".menu >> text=Heft senden");
+      await p.click(`[aria-label='An ${to} senden']`);
+      await p.waitForSelector(".send-friends i");
+      await p.click(".dialog >> text=Fertig");
+      await library(p);
+    };
+    // Tom only knows the address of the second device; whatever the first one sends arrives all the same
+    await send(a, "Von eins", "Tom");
+    await post(d);
+    await d.waitForSelector(".post:has-text('Von eins')");
+    await send(d, "Zurück", "Lena iPhone");
+    await post(a);
+    await a.waitForSelector(".post:has-text('Zurück')");
+    await send(a2, "Von zwei", "Mia");
+    await post(c);
+    await c.waitForSelector(".post:has-text('Von zwei')");
+  },
+
   async "Senden: Link kommt in das offene Heft, wird mit abgeglichen, lässt sich löschen"(b, s) {
     const [a, a2] = await pair(b, s);
     const c = await device(b, s, null, true);
@@ -1858,9 +2008,9 @@ const tests = {
     await a.waitForFunction(() => !document.querySelector(".old-links"));
     await a.click(".dialog >> text=Abbrechen");
     const d = await device(b, s, null, true);
-    for (const [text, want] of [[link, "abgelaufen oder wurde gelöscht"], ["0000-0000-0000-0000", "abgelaufen oder wurde gelöscht"], ["hallo", "kein Link zu einem Heft"]]) {
+    for (const [text, want] of [[link, "abgelaufen oder wurde gelöscht"], ["0000-0000-0000-0000", "abgelaufen oder wurde gelöscht"], ["hallo", "Diesen Namen gibt es nicht"], ["https://example.org/hallo", "kein Link zu einem Heft"]]) {
       await d.click(".library button:has-text('mpfangen')");
-      await d.fill("[aria-label='Link oder Code']", text);
+      await d.fill("[aria-label='Benutzername, Link oder Code']", text);
       await d.click(".dialog button:has-text('Weiter')");
       await d.waitForSelector(`.dialog [role=alert]:has-text('${want}')`);
       await d.click(".dialog >> text=Abbrechen");

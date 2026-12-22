@@ -1,11 +1,12 @@
 import { useEffect, useState } from "react";
-import { cleanName, dismiss, introduce, lookForPost, myInvitation, removeFriend, useFriends } from "../model/friends";
+import { accept, cancelAsk, cleanName, dismiss, introduce, lookForPost, myInvitation, removeFriend, takeHandle, useFriends } from "../model/friends";
 import { SignInNeeded } from "../model/links";
+import { suggestHandle } from "../model/names";
 import { SignIn } from "../tutor/SignIn";
 import { useAccount } from "../tutor/account";
 import { Icon } from "./icons";
 import { Qr } from "./Qr";
-import { sure } from "./ask";
+import { sure, tell } from "./ask";
 
 const HUES = [225, 160, 20, 340, 265, 45, 195, 100];
 
@@ -68,9 +69,57 @@ export function AskName({ onDone }: { onDone?: () => void }) {
   );
 }
 
+/** The user name others can type; it belongs to nobody else. */
+function Handle() {
+  const { me } = useFriends();
+  const [editing, setEditing] = useState(false);
+  const [text, setText] = useState(() => me?.handle ?? suggestHandle(me?.name ?? ""));
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  if (me?.handle && !editing)
+    return (
+      <button className="handle" onClick={() => (setText(me.handle!), setEditing(true))} aria-label="Benutzernamen ändern">
+        @{me.handle}
+      </button>
+    );
+  return (
+    <form
+      className="handle-form"
+      onSubmit={async (e) => {
+        e.preventDefault();
+        if (busy || !text.trim()) return;
+        setBusy(true);
+        setError(null);
+        try {
+          await takeHandle(text);
+          setEditing(false);
+        } catch (err) {
+          setError(err instanceof Error ? err.message : String(err));
+        }
+        setBusy(false);
+      }}
+    >
+      <div className="row">
+        <label className="at">
+          <span aria-hidden="true">@</span>
+          <input className="text-input" placeholder="Benutzername" aria-label="Benutzername" autoComplete="off" autoCapitalize="none" autoCorrect="off" spellCheck={false} maxLength={30} value={text} onChange={(e) => (setText(e.target.value), setError(null))} />
+        </label>
+        <button className="btn primary" disabled={busy || !text.trim()}>
+          Sichern
+        </button>
+      </div>
+      {error && (
+        <p className="hint error" role="alert">
+          {error}
+        </p>
+      )}
+    </form>
+  );
+}
+
 /** The own QR code and everybody who has scanned it. */
 export function MyCode() {
-  const { me, friends, inbox } = useFriends();
+  const { me, friends, asked, inbox } = useFriends();
   const [renaming, setRenaming] = useState(false);
   // someone is probably scanning it right now
   useEffect(() => {
@@ -84,6 +133,7 @@ export function MyCode() {
       <button className="link" onClick={() => setRenaming(true)} aria-label="Namen ändern">
         {me.name}
       </button>
+      <Handle />
       {inbox.map(
         (x) =>
           x.kind === "hello" && (
@@ -91,8 +141,9 @@ export function MyCode() {
               <Avatar {...x} />
               <span>
                 <b>{x.name}</b>
+                {x.handle && <small>@{x.handle}</small>}
               </span>
-              <button className="btn primary" onClick={() => dismiss(x, true)}>
+              <button className="btn primary" onClick={() => void accept(x).catch((e) => tell("Das hat nicht geklappt", e instanceof Error ? e.message : ""))}>
                 Annehmen
               </button>
               <button className="icon-btn" aria-label="Ablehnen" onClick={() => dismiss(x)}>
@@ -101,14 +152,29 @@ export function MyCode() {
             </div>
           ),
       )}
-      {friends.length > 0 && (
+      {friends.length + asked.length > 0 && (
         <ul className="friend-list" aria-label="Freunde">
           {friends.map((f) => (
             <li key={f.address}>
               <Avatar {...f} />
-              <span>{f.name}</span>
+              <span>
+                {f.name}
+                {f.handle && <small>@{f.handle}</small>}
+              </span>
               <button className="icon-btn small" aria-label={`${f.name} entfernen`} onClick={async () => (await sure(`${f.name} entfernen?`, "Entfernen", "Ihr könnt euch dann keine Hefte mehr direkt schicken.")) && removeFriend(f.address)}>
                 <Icon.trash />
+              </button>
+            </li>
+          ))}
+          {asked.map((a) => (
+            <li key={a.token} className="asked">
+              <Avatar name={a.handle} address={a.token} />
+              <span>
+                @{a.handle}
+                <small>angefragt</small>
+              </span>
+              <button className="icon-btn small" aria-label={`Anfrage an ${a.handle} zurückziehen`} onClick={() => void cancelAsk(a.token)}>
+                <Icon.close />
               </button>
             </li>
           ))}

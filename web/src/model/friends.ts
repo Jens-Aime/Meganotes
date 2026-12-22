@@ -1,11 +1,18 @@
 // Friends without accounts. Everybody has a letterbox on the server whose address is only
-// passed on by QR code. Whoever knows an address can drop encrypted notes into it: "I'd
-// like to be your friend" or "here is a notebook". Notebooks of strangers are thrown away
-// unseen, and nobody becomes a friend without a tap on this device.
+// passed on by QR code or to people who were accepted. Whoever knows an address can drop
+// encrypted notes into it: "I'd like to be your friend" or "here is a notebook". Notebooks of
+// strangers are thrown away unseen, and nobody becomes a friend without a tap on this device.
+//
+// A user name leads to a public key only. A request by name is encrypted for that key and holds
+// the address of whoever asks; the answer ("yes") goes there and brings the other address.
+// Names, letterboxes and friends are kept in the database and shared with the own devices.
 import { useSyncExternalStore } from "react";
 import { deriveKeys, newCode, open, readCode, seal } from "../sync/codec";
-import { refreshAccount, getAccount, setAccount } from "../tutor/account";
+import { refreshAccount, setAccount } from "../tutor/account";
+import { db, onRemoteChanges } from "./db";
 import { readLink, sha, SignInNeeded, type SentLink } from "./links";
+import { cleanHandle, openFor, newKeyPair, sealFor } from "./names";
+import type { Person } from "./types";
 
 /** Shared notebooks have longer codes, so both can be typed into the same field. */
 export const ROOM_CODE = 20;
@@ -16,19 +23,33 @@ const SALT = "meganotes-friend-1";
 const NOTE = "note";
 const LENGTH = 16;
 const EVERY = 60_000;
+/** a request nobody answered; the server has thrown it away by then */
+const FORGET = 45 * 86_400_000;
 
 export interface Friend {
   address: string;
   name: string;
+  handle?: string;
 }
-export type Note =
-  | { n: number; kind: "hello"; address: string; name: string }
-  | { n: number; kind: "heft"; address: string; name: string; code: string; title: string; pages: number }
-  | { n: number; kind: "room"; address: string; name: string; code: string; title: string };
+interface Came {
+  n: number;
+  address: string;
+  name: string;
+  /** the own letterbox it was in */
+  box: string;
+}
+export type Note = Came &
+  ({ kind: "hello"; handle?: string; token?: string } | { kind: "heft"; code: string; title: string; pages: number } | { kind: "room"; code: string; title: string });
+
+type Own = Extract<Person, { kind: "own" }>;
+type Asked = Extract<Person, { kind: "asked" }>;
+type Known = Extract<Person, { kind: "friend" }>;
 
 interface State {
-  me: { address: string; secret: string; name: string } | null;
+  me: { address: string; name: string; handle?: string } | null;
   friends: Friend[];
+  /** asked by user name, no answer yet */
+  asked: { token: string; handle: string }[];
   inbox: Note[];
 }
 
@@ -41,26 +62,92 @@ const cleanFriend = (v: unknown): Friend[] => {
   return address && name ? [{ address, name }] : [];
 };
 
-let state: State = { me: null, friends: [], inbox: [] };
+// ------------------------------------------------------------------ what is known
+
+let people = new Map<string, Person>();
+let state: State = { me: null, friends: [], asked: [], inbox: [] };
+const listeners = new Set<() => void>();
+
+const owns = () => [...people.values()].filter((p): p is Own => "kind" in p && p.kind === "own").sort((a, b) => Number(!!b.handle) - Number(!!a.handle) || a.since - b.since || (a.address < b.address ? -1 : 1));
+const knows = () => [...people.values()].filter((p): p is Known => "kind" in p && p.kind === "friend");
+const asks = () => [...people.values()].filter((p): p is Asked => "kind" in p && p.kind === "asked");
+
+function show(inbox = state.inbox) {
+  const [main] = owns();
+  const mine = new Set(owns().map((o) => o.address));
+  const name = (people.get("me") as { name?: string } | undefined)?.name;
+  state = {
+    me: main && name ? { address: main.address, name, ...(main.handle ? { handle: main.handle } : {}) } : null,
+    friends: knows()
+      .filter((f) => !mine.has(f.address))
+      .map(({ address, name, handle }) => ({ address, name, ...(handle ? { handle } : {}) }))
+      .sort((a, b) => a.name.localeCompare(b.name, "de")),
+    asked: asks()
+      .sort((a, b) => a.at - b.at)
+      .map(({ token, handle }) => ({ token, handle })),
+    inbox,
+  };
+  listeners.forEach((l) => l());
+}
+/** So the names are there at once when the app starts. */
+function remember() {
+  try {
+    localStorage.setItem(KEY, JSON.stringify({ me: state.me && { ...state.me, secret: owns()[0].secret }, friends: state.friends, people: [...people.values()] }));
+  } catch {
+    /* they are in the database */
+  }
+}
+
+let before: { me?: { address: string; secret: string; name: string }; friends?: unknown[]; people?: Person[] } = {};
 try {
-  const s = JSON.parse(localStorage.getItem(KEY) ?? "{}");
-  const me = cleanFriend(s.me)[0];
-  state = { ...state, me: me && typeof s.me.secret === "string" ? { ...me, secret: s.me.secret } : null, friends: Array.isArray(s.friends) ? s.friends.flatMap(cleanFriend) : [] };
+  before = JSON.parse(localStorage.getItem(KEY) ?? "{}") ?? {};
+  if (Array.isArray(before.people)) people = new Map(before.people.map((p) => [p.id, p]));
+  show();
 } catch {
   /* start anew */
 }
-const listeners = new Set<() => void>();
-function set(patch: Partial<State>) {
-  state = { ...state, ...patch };
-  if (patch.me !== undefined || patch.friends) {
-    try {
-      localStorage.setItem(KEY, JSON.stringify({ me: state.me, friends: state.friends }));
-    } catch {
-      /* stays until the app is closed */
+
+const read = async () => new Map((await (await db()).getAll("people")).map((p) => [p.id, p]));
+const ready: Promise<void> = read()
+  .then(async (stored) => {
+    const me = cleanFriend(before.me)[0];
+    // until 0.48 all this was only in this browser's settings
+    if (!stored.size && me && typeof before.me?.secret === "string" && !before.people) {
+      const old: Person[] = [
+        { id: "me", name: me.name },
+        { id: `own:${me.address}`, kind: "own", address: me.address, secret: before.me.secret, since: Date.now(), key: await newKeyPair() },
+        ...(Array.isArray(before.friends) ? before.friends.flatMap(cleanFriend) : []).map((f): Person => ({ id: `friend:${f.address}`, kind: "friend", ...f, as: me.address })),
+      ];
+      const tx = (await db()).transaction("people", "readwrite");
+      for (const p of old) void tx.store.put(p);
+      await tx.done;
+      stored = await read();
     }
-  }
-  listeners.forEach((l) => l());
+    people = stored;
+    show();
+    remember();
+  })
+  .catch(() => {});
+
+onRemoteChanges((c) => {
+  if (!c.some((x) => x.store === "people")) return;
+  void read().then((p) => {
+    people = p;
+    show();
+    remember();
+    void lookForPost();
+  });
+});
+
+async function change(put: Person[], remove: string[] = []) {
+  const tx = (await db()).transaction("people", "readwrite");
+  for (const p of put) void tx.store.put(p), people.set(p.id, p);
+  for (const id of remove) void tx.store.delete(id), people.delete(id);
+  await tx.done;
+  show();
+  remember();
 }
+
 export const getMe = () => state.me;
 export const useFriends = () =>
   useSyncExternalStore(
@@ -71,12 +158,14 @@ export const useFriends = () =>
     () => state,
   );
 
+// ------------------------------------------------------------------ talking to the server
+
 class Gone extends Error {}
 
 async function call(path: string, init: RequestInit = {}) {
   let r: Response;
   try {
-    r = await fetch(`./api/box/${path}`, { cache: "no-store", ...init });
+    r = await fetch(`./api/${path}`, { cache: "no-store", ...init });
   } catch {
     throw new Error("Keine Verbindung. Bist du online?");
   }
@@ -90,24 +179,44 @@ async function call(path: string, init: RequestInit = {}) {
 }
 
 const keysOf = (address: string) => deriveKeys(address, SALT);
+const boxOf = async (address: string) => `box/${(await keysOf(address)).vault}`;
+const setUp = async (o: Own) => void (await call(await boxOf(o.address), { method: "PUT", headers: { "x-read": await sha(o.secret) } }));
+const binary = { "content-type": "application/octet-stream" };
 
-async function drop(address: string, note: Record<string, unknown>) {
+/** `as`: the own address the other one knows */
+async function drop(address: string, note: Record<string, unknown>, as = (people.get(`friend:${address}`) as Known | undefined)?.as) {
   const keys = await keysOf(address);
-  const { me } = state;
-  const body = await seal(keys, NOTE, new TextEncoder().encode(JSON.stringify({ ...note, from: me!.address, name: me!.name })));
-  await call(keys.vault, { method: "POST", body, headers: { "content-type": "application/octet-stream" } });
+  const from = (owns().find((o) => o.address === as) ?? owns()[0]).address;
+  const body = await seal(keys, NOTE, new TextEncoder().encode(JSON.stringify({ ...note, from, name: state.me!.name })));
+  await call(`box/${keys.vault}`, { method: "POST", body, headers: binary });
 }
 
 /** Sets up the own letterbox (once) under a name others will see. */
 export async function introduce(name: string) {
+  await ready;
   const clean = cleanName(name);
   if (!clean) return;
-  if (state.me) return set({ me: { ...state.me, name: clean } });
-  await refreshAccount();
-  if (!getAccount().maySend) throw new SignInNeeded();
-  const me = { address: newCode(LENGTH), secret: newCode(), name: clean };
-  await call((await keysOf(me.address)).vault, { method: "PUT", headers: { "x-read": await sha(me.secret) } });
-  set({ me });
+  if (owns().length) return change([{ id: "me", name: clean }]);
+  const address = newCode(LENGTH);
+  const o: Own = { id: `own:${address}`, kind: "own", address, secret: newCode(), since: Date.now(), key: await newKeyPair() };
+  await setUp(o);
+  await change([{ id: "me", name: clean }, o]);
+}
+
+/** Takes a user name; nobody else can have it from then on. */
+export async function takeHandle(input: string) {
+  await ready;
+  const handle = cleanHandle(input);
+  if (!handle) throw new Error("3 bis 15 Zeichen: Buchstaben, Zahlen, Punkt und _.");
+  const [o] = owns();
+  if (o.handle === handle) return;
+  await claim(o, handle);
+  await change([{ ...o, handle }]);
+}
+async function claim(o: Own, handle: string) {
+  const send = async () => call(`name/${handle}`, { method: "PUT", body: Uint8Array.from(atob(o.key.pub), (c) => c.charCodeAt(0)), headers: { ...binary, "x-box": (await keysOf(o.address)).vault, "x-read": o.secret } });
+  // the server may have lost the letterbox
+  await send().catch(async () => (await setUp(o), send()));
 }
 
 const base = () => new URL("./", document.baseURI).href.split("#")[0];
@@ -135,80 +244,153 @@ export function readInvitation(input: string): Scanned | null {
 
 /** Knocks: is there such a person? Also lets a new device in (see server.mjs). */
 export async function knock(f: Friend) {
-  await call((await keysOf(f.address)).vault);
-  setAccount({ maySend: true });
+  await call(await boxOf(f.address));
+  await refreshAccount();
 }
 
 const isFriend = (address: string) => state.friends.some((f) => f.address === address);
-const add = ({ address, name }: Friend) => set({ friends: [...state.friends.filter((f) => f.address !== address), { address, name }].sort((a, b) => a.name.localeCompare(b.name, "de")) });
+const add = (f: Friend, as: string) => change([{ id: `friend:${f.address}`, kind: "friend", address: f.address, name: f.name, ...(f.handle ? { handle: f.handle } : {}), as }]);
 
 /** Asks someone whose code was scanned. They still have to agree. */
 export async function befriend(f: Friend) {
-  if (f.address === state.me?.address) throw new Error("Das ist dein eigener Code.");
-  await drop(f.address, { kind: "hello" });
-  add(f);
+  await ready;
+  if (owns().some((o) => o.address === f.address)) throw new Error("Das ist dein eigener Code.");
+  const [o] = owns();
+  await drop(f.address, { kind: "hello" }, o.address);
+  await add(f, o.address);
 }
 
-export const removeFriend = (address: string) => set({ friends: state.friends.filter((f) => f.address !== address) });
+/** Is there somebody with this user name? */
+export async function findHandle(handle: string) {
+  await ready;
+  if (owns().some((o) => o.handle === handle)) throw new Error("Das bist du selbst.");
+  if (state.friends.some((f) => f.handle === handle)) throw new Error("Ihr seid schon befreundet.");
+  await call(`name/${handle}`);
+}
+
+/** Asks somebody by user name. Their address comes with the answer. */
+export async function askHandle(handle: string) {
+  await findHandle(handle);
+  if (asks().some((a) => a.handle === handle)) return;
+  const { key } = await (await call(`name/${handle}`)).json();
+  const [o] = owns();
+  const token = newCode(LENGTH);
+  const note = { kind: "hello", from: o.address, name: state.me!.name, token, ...(o.handle ? { handle: o.handle } : {}) };
+  await call(`name/${handle}`, { method: "POST", body: await sealFor(key, new TextEncoder().encode(JSON.stringify(note))), headers: binary });
+  await change([{ id: `asked:${token}`, kind: "asked", handle, token, at: Date.now() }]);
+}
+export const cancelAsk = (token: string) => change([], [`asked:${token}`]);
+
+export const removeFriend = (address: string) => change([], [`friend:${address}`]);
 
 export const tellFriend = (f: Friend, link: SentLink, title: string, pages: number) => drop(f.address, { kind: "heft", code: link.code, title: title.slice(0, 200), pages });
 
 export const inviteFriend = (f: Friend, code: string, title: string) => drop(f.address, { kind: "room", code, title: title.slice(0, 200) });
 
-async function throwAway(n: number) {
-  const { me } = state;
-  if (me) await call(`${(await keysOf(me.address)).vault}/${n}`, { method: "DELETE", headers: { "x-read": me.secret } });
+async function throwAway(note: { n: number; box: string }) {
+  const o = owns().find((x) => x.address === note.box);
+  if (o) await call(`${await boxOf(o.address)}/${note.n}`, { method: "DELETE", headers: { "x-read": o.secret } });
 }
 
+/** Someone who asked is a friend now. Whoever asked by name still needs the address. */
+export async function accept(note: Note & { kind: "hello" }) {
+  if (note.token) await answer(note);
+  await add(note, note.box);
+  dismiss(note);
+  // whoever knows somebody who is in is in, too
+  void knock(note).catch(() => {});
+}
+const answer = (note: Note & { kind: "hello" }) => drop(note.address, { kind: "yes", token: note.token }, note.box);
+
 /** Done with a note, whatever came of it. */
-export function dismiss(note: Note, accept = false) {
-  if (accept && note.kind === "hello") add(note);
+export function dismiss(note: Note) {
   done.add(note.n);
-  set({ inbox: state.inbox.filter((x) => x.n !== note.n) });
-  void throwAway(note.n).catch(() => {});
+  show(state.inbox.filter((x) => x.n !== note.n));
+  void throwAway(note).catch(() => {});
 }
 /** answered here, but maybe not yet thrown away on the server */
 const done = new Set<number>();
 
-function understand(n: number, plain: string): Note | null {
+/** What a note says; `byName`: it was encrypted for the user name, so only a request can be in it. */
+async function understand(o: Own, n: number, plain: string, byName: boolean): Promise<Note | null> {
   const v = JSON.parse(plain);
   const f = cleanFriend({ address: v?.from, name: v?.name })[0];
-  if (!f || f.address === state.me?.address) return null;
-  if (v.kind === "hello") return isFriend(f.address) ? null : { n, kind: "hello", ...f };
+  if (!f || owns().some((x) => x.address === f.address)) return null;
+  const came = { n, box: o.address, ...f };
+  if (v.kind === "hello") {
+    const handle = typeof v.handle === "string" ? cleanHandle(v.handle) : null;
+    const token = typeof v.token === "string" && byName ? readCode(v.token, LENGTH) : null;
+    const hello: Note = { ...came, kind: "hello", ...(handle ? { handle } : {}), ...(token ? { token } : {}) };
+    if (!isFriend(f.address)) return hello;
+    // already friends here, but the other side has lost the address
+    if (token) await answer(hello as Note & { kind: "hello" });
+    return null;
+  }
+  if (byName) return null;
+  if (v.kind === "yes") {
+    const a = asks().find((x) => x.token === v.token);
+    if (!a) return null;
+    await add({ ...f, handle: a.handle }, o.address);
+    await cancelAsk(a.token);
+    await knock(f).catch(() => {});
+    return null;
+  }
   if (v.kind !== "heft" && v.kind !== "room") return null;
   const code = typeof v.code === "string" ? readCode(v.code, v.kind === "room" ? ROOM_CODE : LENGTH) : null;
-  if (!code) return null;
   // under the name it has on this device
   const known = state.friends.find((x) => x.address === f.address);
-  if (known && v.kind === "room") return { n, kind: "room", ...known, code, title: text(v.title, 200) || "Heft" };
-  return known ? { n, kind: "heft", ...known, code, title: text(v.title, 200) || "Heft", pages: Math.max(1, Math.min(5000, Math.round(Number(v.pages)) || 1)) } : null;
+  if (!code || !known) return null;
+  came.name = known.name;
+  if (v.kind === "room") return { ...came, kind: "room", code, title: text(v.title, 200) || "Heft" };
+  return { ...came, kind: "heft", code, title: text(v.title, 200) || "Heft", pages: Math.max(1, Math.min(5000, Math.round(Number(v.pages)) || 1)) };
+}
+
+async function empty(o: Own): Promise<Note[]> {
+  const keys = await keysOf(o.address);
+  const r = await call(`box/${keys.vault}`, { headers: { "x-read": o.secret } }).catch(async (e) => {
+    // the server lost the box (or cleared it after a long time): put it back
+    if (e instanceof Gone) await setUp(o);
+    else throw e;
+  });
+  const got = r ? await r.json() : { notes: [], name: null };
+  const now = people.get(o.id) as Own | undefined;
+  // the server knows best: the name may have been changed on another device
+  if (now && got.name && got.name !== now.handle) await change([{ ...now, handle: got.name }]);
+  else if (now?.handle && !got.name) await claim(now, now.handle).catch(() => change([{ ...now, handle: undefined }]));
+  const inbox: Note[] = [];
+  for (const { n, body } of got.notes as { n: number; body: string }[]) {
+    if (done.has(n)) {
+      void throwAway({ n, box: o.address }).catch(() => {});
+      continue;
+    }
+    const bytes = Uint8Array.from(atob(body), (c) => c.charCodeAt(0));
+    let note: Note | null = null;
+    try {
+      const forName = await openFor(o.key.priv, bytes);
+      note = await understand(o, n, new TextDecoder().decode(forName ?? (await open(keys, NOTE, bytes, 20_000))), !!forName);
+    } catch (e) {
+      // no connection while answering: next time
+      if (!navigator.onLine || (e instanceof Error && e.message.startsWith("Keine Verbindung"))) continue;
+    }
+    // a friend may ask twice; everything else that isn't for this device goes
+    if (!note || inbox.some((x) => x.kind === "hello" && note.kind === "hello" && x.address === note.address)) void throwAway({ n, box: o.address }).catch(() => {});
+    else inbox.push(note);
+  }
+  return inbox;
 }
 
 let looking = false;
 export async function lookForPost() {
-  const { me } = state;
-  if (!me || looking || !navigator.onLine) return;
+  await ready;
+  if (!state.me || looking || !navigator.onLine) return;
   looking = true;
   try {
-    const keys = await keysOf(me.address);
-    const { notes } = await (await call(keys.vault, { headers: { "x-read": me.secret } })).json();
-    const inbox: Note[] = [];
-    for (const { n, body } of notes as { n: number; body: string }[]) {
-      if (done.has(n)) {
-        void throwAway(n).catch(() => {});
-        continue;
-      }
-      const note = await open(keys, NOTE, Uint8Array.from(atob(body), (c) => c.charCodeAt(0)), 20_000)
-        .then((b) => understand(n, new TextDecoder().decode(b)))
-        .catch(() => null);
-      // a friend may ask twice; everything else that isn't for this device goes
-      if (!note || inbox.some((x) => x.kind === "hello" && note.kind === "hello" && x.address === note.address)) void throwAway(n).catch(() => {});
-      else inbox.push(note);
-    }
-    if (JSON.stringify(inbox) !== JSON.stringify(state.inbox)) set({ inbox });
-  } catch (e) {
-    // the server lost the box (or cleared it after a long time): put it back
-    if (e instanceof Gone) await call((await keysOf(me.address)).vault, { method: "PUT", headers: { "x-read": await sha(me.secret) } }).catch(() => {});
+    const all: Note[] = [];
+    for (const o of owns()) all.push(...(await empty(o).catch(() => state.inbox.filter((x) => x.box === o.address))));
+    const inbox = all.filter((x) => !done.has(x.n));
+    if (JSON.stringify(inbox) !== JSON.stringify(state.inbox)) show(inbox);
+    const old = asks().filter((a) => a.at < Date.now() - FORGET);
+    if (old.length) await change([], old.map((a) => a.id));
   } finally {
     looking = false;
   }

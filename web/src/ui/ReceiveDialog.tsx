@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { befriend, dismiss, knock, readInvitation, useFriends, type Friend, type Note } from "../model/friends";
+import { askHandle, befriend, dismiss, findHandle, knock, readInvitation, useFriends, type Friend, type Note } from "../model/friends";
+import { cleanHandle } from "../model/names";
 import { ownHeft, takeHeft, type Heft } from "../model/heft";
 import { fetchLink, linkFor } from "../model/links";
 import { saveErrorText } from "../model/saver";
@@ -35,6 +36,8 @@ export function ReceiveDialog({ arrival, onOpen, onClose }: { arrival: Arrival; 
   const [room, setRoom] = useState(arrival.room);
   const [heft, setHeft] = useState<Heft | null>(null);
   const [friend, setFriend] = useState<Friend | null>(null);
+  /** a user name that was typed */
+  const [handle, setHandle] = useState<string | null>(null);
   const [added, setAdded] = useState(false);
   const [own, setOwn] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -76,7 +79,10 @@ export function ReceiveDialog({ arrival, onOpen, onClose }: { arrival: Arrival; 
     return true;
   };
   const typed = (input: string) => {
-    if (!take(input)) setError("Das ist kein Link zu einem Heft.");
+    if (take(input)) return;
+    const name = cleanHandle(input);
+    if (!name) return setError(/[/:#]|\s\S/.test(input.trim()) || input.trim().length > 15 ? "Das ist kein Link zu einem Heft." : "Diesen Namen gibt es nicht.");
+    void run(async () => (await findHandle(name), setHandle(name)));
   };
   useEffect(() => {
     if (started.current) return;
@@ -109,7 +115,7 @@ export function ReceiveDialog({ arrival, onOpen, onClose }: { arrival: Arrival; 
       </div>
     );
 
-  const waiting = busy && !heft && !friend;
+  const waiting = busy && !heft && !friend && !handle && !!code;
   const direct = !!(arrival.code || arrival.heft || arrival.friend);
   const body = () => {
     if (room)
@@ -160,6 +166,22 @@ export function ReceiveDialog({ arrival, onOpen, onClose }: { arrival: Arrival; 
           {!added && arrival.friend && forApp(`${new URL("./", document.baseURI).href.split("#")[0]}#freund=${friend.address}&name=${encodeURIComponent(friend.name)}`)}
         </div>
       );
+    if (handle)
+      return (
+        <div className="meet">
+          <Avatar name={handle} address={handle} />
+          <b>@{handle}</b>
+          {added ? (
+            <Icon.check />
+          ) : me ? (
+            <button className="btn primary wide" disabled={busy} onClick={() => void run(async () => (await askHandle(handle), setAdded(true)))}>
+              Anfragen
+            </button>
+          ) : (
+            <AskName />
+          )}
+        </div>
+      );
     if (waiting)
       return (
         <p className="hint" role="status">
@@ -191,16 +213,19 @@ export function ReceiveDialog({ arrival, onOpen, onClose }: { arrival: Arrival; 
             >
               <input
                 className="text-input receive-code"
-                placeholder="Link oder Code"
-                aria-label="Link oder Code"
+                placeholder="Benutzername, Link oder Code"
+                aria-label="Benutzername, Link oder Code"
                 autoComplete="off"
-                autoCapitalize="characters"
+                autoCapitalize="none"
+                autoCorrect="off"
                 spellCheck={false}
                 value={text}
                 onChange={(e) => (setText(e.target.value), setError(null))}
               />
               {text.trim() ? (
-                <button className="btn primary">Weiter</button>
+                <button className="btn primary" disabled={busy}>
+                  Weiter
+                </button>
               ) : (
                 <button type="button" className="btn" onClick={() => void paste()}>
                   <Icon.paste /> Einsetzen
@@ -215,11 +240,11 @@ export function ReceiveDialog({ arrival, onOpen, onClose }: { arrival: Arrival; 
 
   return (
     <Dialog
-      title={room ? "Gemeinsames Heft" : friend ? "Neuer Freund" : tab === "me" && !direct && !heft ? "Mein Code" : "Empfangen"}
+      title={room ? "Gemeinsames Heft" : friend || handle ? "Neuer Freund" : tab === "me" && !direct && !heft ? "Mein Code" : "Empfangen"}
       onClose={onClose}
-      cancel={!added && !(tab === "me" && !heft && !friend && !room)}
+      cancel={!added && !(tab === "me" && !heft && !friend && !handle && !room)}
       footer={
-        added || (tab === "me" && !heft && !friend && !room) ? (
+        added || (tab === "me" && !heft && !friend && !handle && !room) ? (
           <button className="link strong" onClick={onClose}>
             Fertig
           </button>

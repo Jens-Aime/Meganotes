@@ -23,7 +23,7 @@ import { problemText, useSync } from "../sync/sync";
 import { readPages, searchPages, unreadPages, type Hit, type Unread } from "../model/search";
 import { getSettings } from "../model/settings";
 import { errorText, hasKey } from "../tutor/ai";
-import { dismiss, useFriends } from "../model/friends";
+import { accept, dismiss, useFriends } from "../model/friends";
 import { readHeft } from "../model/heft";
 import { useAccount } from "../tutor/account";
 import type { Arrival } from "../ui/ReceiveDialog";
@@ -865,9 +865,10 @@ export function Library({
               <Avatar {...x} />
               <span>
                 <b>{x.name}</b>
-                {x.kind === "heft" ? `${x.title} · ${x.pages} ${x.pages === 1 ? "Seite" : "Seiten"}` : x.kind === "room" ? `lädt dich ein: ${x.title}` : "möchte dir Hefte schicken"}
+                {x.kind === "hello" && x.handle && <small>@{x.handle}</small>}
+                {x.kind === "heft" ? `${x.title} · ${x.pages} ${x.pages === 1 ? "Seite" : "Seiten"}` : x.kind === "room" ? `lädt dich ein: ${x.title}` : "möchte sich mit dir verbinden"}
               </span>
-              <button className="btn primary" onClick={() => (x.kind === "heft" ? onReceive({ code: x.code, note: x, folderId }) : x.kind === "room" ? onReceive({ room: x.code, note: x, folderId }) : dismiss(x, true))}>
+              <button className="btn primary" onClick={() => (x.kind === "heft" ? onReceive({ code: x.code, note: x, folderId }) : x.kind === "room" ? onReceive({ room: x.code, note: x, folderId }) : void accept(x).catch((e) => tell("Das hat nicht geklappt", errorOf(e))))}>
                 {x.kind === "hello" ? "Annehmen" : "Ansehen"}
               </button>
               <button className="icon-btn" aria-label="Ablehnen" onClick={async () => (x.kind === "hello" || (await sure(`„${x.title}“ nicht annehmen?`, "Ablehnen"))) && dismiss(x)}>

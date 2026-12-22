@@ -318,3 +318,31 @@ export interface Card {
   ease: number;
   reps: number;
 }
+
+/** Who this person is for others and whom they know. All own devices share these entries. */
+export type Person =
+  /** the name others see */
+  | { id: "me"; name: string }
+  /** an own letterbox; devices that were used before they were kept in step have one each */
+  | {
+      id: string;
+      kind: "own";
+      address: string;
+      secret: string;
+      since: number;
+      /** the user name nobody else can have */
+      handle?: string;
+      /** for requests that come by user name: raw public key (base64) and private key */
+      key: { pub: string; priv: JsonWebKey };
+    }
+  | {
+      id: string;
+      kind: "friend";
+      address: string;
+      name: string;
+      handle?: string;
+      /** the own address this friend knows */
+      as?: string;
+    }
+  /** asked by user name, no answer yet */
+  | { id: string; kind: "asked"; handle: string; token: string; at: number };
