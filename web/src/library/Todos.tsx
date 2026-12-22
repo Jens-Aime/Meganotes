@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { uid } from "../model/ids";
-import { remove, save, useAll } from "../model/log";
+import { change, remove, save, useAll } from "../model/log";
 import { addDays, dayName, daysBetween, isoDay } from "../model/study";
 import type { Folder, Todo } from "../model/types";
 import { Icon } from "../ui/icons";
@@ -32,7 +32,7 @@ export function Todos({ folders }: { folders: Folder[] }) {
     { label: "Ohne Datum", onClick: () => pick(null) },
   ];
   const edit = (t: Todo, rect: DOMRect): MenuItem[] => [
-    { label: "Datum", icon: <Icon.calendar />, onClick: () => setTimeout(() => setMenu({ rect, items: days((d) => void save("todos", { ...t, day: d })) }), 0) },
+    { label: "Datum", icon: <Icon.calendar />, onClick: () => setTimeout(() => setMenu({ rect, items: days((d) => void change("todos", t.id, (x) => ({ ...x, day: d }))) }), 0) },
     ...(folders.length
       ? [
           {
@@ -43,7 +43,7 @@ export function Todos({ folders }: { folders: Folder[] }) {
                 () =>
                   setMenu({
                     rect,
-                    items: [...folders.map((f) => ({ label: f.name, checked: f.id === t.folderId, onClick: () => void save("todos", { ...t, folderId: f.id }) })), { label: "Ohne Fach", checked: !t.folderId, onClick: () => void save("todos", { ...t, folderId: null }) }],
+                    items: [...folders.map((f) => ({ label: f.name, checked: f.id === t.folderId, onClick: () => void change("todos", t.id, (x) => ({ ...x, folderId: f.id })) })), { label: "Ohne Fach", checked: !t.folderId, onClick: () => void change("todos", t.id, (x) => ({ ...x, folderId: null })) }],
                   }),
                 0,
               ),
@@ -54,7 +54,7 @@ export function Todos({ folders }: { folders: Folder[] }) {
       label: "Umbenennen",
       onClick: () => {
         const n = prompt("Aufgabe", t.title)?.trim();
-        if (n) void save("todos", { ...t, title: n.slice(0, 300) });
+        if (n) void change("todos", t.id, (x) => ({ ...x, title: n.slice(0, 300) }));
       },
     },
     { label: "Löschen", danger: true, icon: <Icon.trash />, onClick: () => void remove("todos", t.id) },
@@ -70,7 +70,7 @@ export function Todos({ folders }: { folders: Folder[] }) {
           const f = folders.find((x) => x.id === t.folderId);
           return (
             <li key={t.id} className={t.doneAt ? "done" : ""}>
-              <button className="tick" role="checkbox" aria-checked={!!t.doneAt} aria-label={t.title} onClick={() => void save("todos", { ...t, doneAt: t.doneAt ? null : Date.now() })}>
+              <button className="tick" role="checkbox" aria-checked={!!t.doneAt} aria-label={t.title} onClick={() => void change("todos", t.id, (x) => ({ ...x, doneAt: t.doneAt ? null : Date.now() }))}>
                 {t.doneAt && <Icon.check />}
               </button>
               <span className="todo-title">

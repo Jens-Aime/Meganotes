@@ -3,7 +3,7 @@ import { listCards } from "../model/cards";
 import { createNotebook, deleteNotebook, getNotebook, onRemoteChanges } from "../model/db";
 import { booksOf } from "../model/gather";
 import { uid } from "../model/ids";
-import { remove, save, useAll } from "../model/log";
+import { change, remove, save, useAll } from "../model/log";
 import { progress, refreshPlan } from "../model/plan";
 import { sharedRoom, useRooms } from "../model/rooms";
 import { addDays, dayName, daysBetween, isoDay, parseDay } from "../model/study";
@@ -40,8 +40,9 @@ export function Exams({ folders, notebooks, onOpen, onFriends }: { folders: Fold
         if (e.day <= today) continue;
         // a group's notebook in which nothing has happened yet is no material
         const books = (await booksOf(e)).filter((b) => b.id !== e.group || b.pageIds.length > 1);
-        const plan = refreshPlan(e.plan, today, e.day, books.map((b) => ({ id: b.id, pages: b.pageIds.length, cards: withCards.has(b.id) })));
-        if (on && JSON.stringify(plan) !== JSON.stringify(e.plan)) await save("exams", { ...e, plan });
+        const material = books.map((b) => ({ id: b.id, pages: b.pageIds.length, cards: withCards.has(b.id) }));
+        // (the day may have been moved while the notebooks were looked up: then this runs again anyway)
+        if (on) await change("exams", e.id, (x) => (x.day === e.day ? { ...x, plan: refreshPlan(x.plan, today, x.day, material) } : x));
       }
     };
     void look();
@@ -63,15 +64,14 @@ export function Exams({ folders, notebooks, onOpen, onFriends }: { folders: Fold
     const { exam, notebookId, fresh } = inviting!;
     setInviting(null);
     if (sharedRoom(notebookId)) {
-      const e = all.find((x) => x.id === exam.id) ?? exam;
-      if (e.group !== notebookId) await save("exams", { ...e, group: notebookId, notebookIds: [...new Set([...e.notebookIds, notebookId])] });
+      await change("exams", exam.id, (e) => ({ ...e, group: notebookId, notebookIds: [...new Set([...e.notebookIds, notebookId])] }));
     } else if (fresh) await deleteNotebook(fresh); // changed their mind
   };
   const next = all.filter((e) => e.day >= today).sort((a, b) => a.day.localeCompare(b.day));
   const past = all.filter((e) => e.day < today && daysBetween(e.day, today) < 60).sort((a, b) => b.day.localeCompare(a.day));
   const current = all.find((e) => e.id === shown);
 
-  const tick = (e: Exam, s: PlanStep) => void save("exams", { ...e, plan: e.plan.map((x) => (x.id === s.id ? { ...x, done: !x.done } : x)) });
+  const tick = (e: Exam, s: PlanStep) => void change("exams", e.id, (now) => ({ ...now, plan: now.plan.map((x) => (x.id === s.id ? { ...x, done: !s.done } : x)) }));
   const go = async (e: Exam, s: PlanStep) => {
     if (s.kind === "cards") return setCards({ title: e.title, ids: (await booksOf(e)).map((b) => b.id) });
     if (s.notebookId) return onOpen(s.notebookId, s.from ? s.from - 1 : undefined);
@@ -183,7 +183,10 @@ export function Exams({ folders, notebooks, onOpen, onFriends }: { folders: Fold
           notebooks={notebooks}
           onClose={() => setEdit(null)}
           onSave={(e) => {
-            void save("exams", e).then(() => setShown(e.id));
+            const { title, day, folderIds, notebookIds } = e;
+            const isNew = !all.some((x) => x.id === e.id);
+            const done = isNew ? save("exams", e) : change("exams", e.id, (now) => ({ ...now, title, day, folderIds, notebookIds, plan: day === now.day ? now.plan : now.plan.filter((s) => s.done) }));
+            void done.then(() => setShown(e.id));
             setEdit(null);
           }}
           onDelete={() => {
@@ -213,7 +216,7 @@ function Topics({ exam, past }: { exam: Exam; past: boolean }) {
   return (
     <label className="exam-topics">
       {past ? "Das kam dran" : "Das kommt dran"}
-      <textarea rows={3} value={text} maxLength={5000} onChange={(e) => setText(e.target.value)} onBlur={() => text !== (exam[key] ?? "") && void save("exams", { ...exam, [key]: text })} />
+      <textarea rows={3} value={text} maxLength={5000} onChange={(e) => setText(e.target.value)} onBlur={() => text !== (exam[key] ?? "") && void change("exams", exam.id, (now) => ({ ...now, [key]: text }))} />
     </label>
   );
 }

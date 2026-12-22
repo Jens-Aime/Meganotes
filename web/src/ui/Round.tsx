@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { intervalText, review, saveCard, type Grade } from "../model/cards";
+import { intervalText, review, changeCard, type Grade } from "../model/cards";
 import { logSession } from "../model/log";
 import { askable, check, choices, pairable, shuffle, unique } from "../model/quiz";
 import { useClock } from "../model/timer";
@@ -58,7 +58,8 @@ export function Round({ way, cards, all, turned, onClose }: { way: Way; cards: C
     if (way === "flip" || g === "again" || c.due <= Date.now()) {
       const next = review(c, g);
       now.current.set(id, next);
-      await saveCard(next);
+      const { due, interval, ease, reps } = next;
+      await changeCard(id, { due, interval, ease, reps });
     }
   };
   const busy = useRef(false);

@@ -225,6 +225,21 @@ export interface Exam {
   createdAt: number;
 }
 
+/** Something in the timetable, every week. */
+export interface Lesson {
+  id: string;
+  /** 1 = Monday … 7 = Sunday */
+  day: number;
+  /** HH:MM */
+  from: string;
+  to: string;
+  title: string;
+  room: string;
+  /** the folder of the subject */
+  folderId: string | null;
+  color?: string;
+}
+
 export interface Todo {
   id: string;
   title: string;

@@ -34,9 +34,12 @@ export async function addCards(notebookId: string, list: Pick<Card, "front" | "b
   localChange(notebookId, { cards: true });
 }
 
-export async function saveCard(c: Card) {
-  await (await db()).put("cards", c);
-  localChange(c.notebookId, { cards: true });
+export async function changeCard(id: string, part: Partial<Card>) {
+  const tx = (await db()).transaction("cards", "readwrite");
+  const now = await tx.store.get(id);
+  if (now) void tx.store.put({ ...now, ...part });
+  await tx.done;
+  if (now) localChange(now.notebookId, { cards: true });
 }
 
 export async function deleteCard(id: string) {

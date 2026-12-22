@@ -74,7 +74,7 @@ export function Popover({
 }
 
 /** Stays open when something beside it is tapped, so nothing typed is lost by accident. */
-export function Dialog({ title, onClose, children, footer, cancel = true }: { cancel?: boolean; title: string; onClose: () => void; children: ReactNode; footer?: ReactNode }) {
+export function Dialog({ title, onClose, children, footer, cancel = true, wide }: { cancel?: boolean; wide?: boolean; title: string; onClose: () => void; children: ReactNode; footer?: ReactNode }) {
   useEffect(() => {
     const k = (e: KeyboardEvent) => e.key === "Escape" && onClose();
     window.addEventListener("keydown", k);
@@ -82,7 +82,7 @@ export function Dialog({ title, onClose, children, footer, cancel = true }: { ca
   }, [onClose]);
   return (
     <div className="dialog-backdrop">
-      <div className="dialog" role="dialog" aria-label={title}>
+      <div className={"dialog" + (wide ? " wide" : "")} role="dialog" aria-label={title}>
         <div className="dialog-head">
           {cancel ? (
             <button className="link" onClick={onClose}>

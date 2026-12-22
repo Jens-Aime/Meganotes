@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import type { Card } from "../model/types";
-import { addCards, deleteCard, listCards, saveCard } from "../model/cards";
+import { addCards, deleteCard, listCards, changeCard } from "../model/cards";
 import { onRemoteChanges } from "../model/db";
 import { listText, parseList } from "../model/quiz";
 import { Picture } from "./CardSide";
@@ -31,7 +31,7 @@ export function CardsDialog({ notebookId, notebookIds, title, onClose }: { noteb
         onClose={() => setEdit(null)}
         onSave={async (v) => {
           if (edit === "new") await addCards(notebookId!, [v]);
-          else await saveCard({ ...edit, ...v });
+          else await changeCard(edit.id, v);
           setEdit(null);
           await reload();
         }}

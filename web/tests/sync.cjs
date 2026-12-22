@@ -16,7 +16,6 @@ const eq = (a, b, msg) => ok(JSON.stringify(a) === JSON.stringify(b), `${msg}: $
 
 const children = [];
 const errors = [];
-const contexts = [];
 function server(data) {
   return new Promise((resolve, reject) => {
     const c = spawn(process.execPath, [path.join(__dirname, "../../server/server.mjs")], {
@@ -42,10 +41,10 @@ async function device(b, s, sync, guest = false) {
   const view = { viewport: { width: 1100, height: 760 } };
   // WebKit only stores files in a profile on disk, like the installed app
   const ctx = process.env.BROWSER ? await b.browserType().launchPersistentContext(fs.mkdtempSync(path.join(tmp, "profil-")), view) : await b.newContext(view);
-  contexts.push(ctx);
+  s.contexts.push(ctx);
   if (!guest) await ctx.addCookies([{ name: "mega", value: await s.cookie, url: s.url }]);
   const p = await ctx.newPage();
-  p.on("pageerror", (e) => errors.push(e.message));
+  p.on("pageerror", (e) => errors.push(e.stack.split("\n").slice(0, 6).join(" | ")));
   p.on("dialog", (d) => d.accept());
   if (sync) await p.addInitScript((code) => localStorage.getItem("meganotes.sync.v1") ?? localStorage.setItem("meganotes.sync.v1", JSON.stringify({ code })), sync);
   await p.goto(s.url);
@@ -153,6 +152,8 @@ async function roomSettle(...devices) {
         for (const id of window.__rooms.views().keys()) {
           while (window.__rooms.get(id).running) await new Promise((r) => setTimeout(r, 20));
           await window.__rooms.sync(id);
+          const { problem } = window.__rooms.views().get(id) ?? {};
+          if (problem) throw new Error("Gemeinsames Heft meldet: " + problem);
         }
       });
 }
@@ -202,8 +203,8 @@ const eraseFirst = (p, i = 0) =>
 const offline = (p, on) => p.context().setOffline(on);
 
 const tests = {
-  async "Einrichten über die Oberfläche, Inhalt kommt verschlüsselt an"(b) {
-    const s = await server(fs.mkdtempSync(path.join(tmp, "erster-")));
+  async "Einrichten über die Oberfläche, Inhalt kommt verschlüsselt an"(b, own) {
+    const s = Object.assign(await server(fs.mkdtempSync(path.join(tmp, "erster-"))), { contexts: own.contexts });
     const a = await device(b, s);
     await a.context().clearCookies();
     await a.reload();
@@ -415,8 +416,8 @@ const tests = {
     eq([d.notebooks.length, d.pages.length, d.files.length], [0, 0, 0], "Reste");
   },
 
-  async "Server gelöscht, zurückgesetzt, Abgleich beendet"(b) {
-    const s = await server(fs.mkdtempSync(path.join(tmp, "eigen-")));
+  async "Server gelöscht, zurückgesetzt, Abgleich beendet"(b, own) {
+    const s = Object.assign(await server(fs.mkdtempSync(path.join(tmp, "eigen-"))), { contexts: own.contexts });
     const [a, c] = await pair(b, s);
     await create(a, "Bleibt");
     await write(a, 300, 300);
@@ -639,6 +640,41 @@ const tests = {
     await c.waitForTimeout(1500);
     await roomSettle(a, c);
     eq([await strokes(a), await strokes(c)], [4, 4], "zurückgenommener Strich ist noch da");
+    // the news that it was taken back is faster than the stroke, or gets lost for good
+    const [first, ghost] = await a.evaluate(async () => {
+      const page = window.__engine.pages[0];
+      const raw = (id) => ({ ...page.strokes[0], id, points: [...page.strokes[0].points].map((q) => [...q]) });
+      const r = window.__rooms.get([...window.__rooms.views().keys()][0]);
+      await r.unink(page.id, new Set(["zuerst-weg"]));
+      await r.ink(page.id, raw("zuerst-weg"));
+      const first = window.__engine.pages[0].strokes.length;
+      await r.ink(page.id, raw("nie-bestaetigt"));
+      return [first, window.__engine.pages[0].strokes.length];
+    });
+    eq([first, ghost], [4, 5], "Rücknahme vor dem Strich");
+    await a.reload();
+    await a.waitForFunction(() => window.__engine?.pages.length);
+    await count(a, 5);
+    await a.waitForFunction(() => window.__rooms.views().size);
+    await a.evaluate(async () => {
+      const r = window.__rooms.get([...window.__rooms.views().keys()][0]);
+      await r.ready;
+      for (const x of r.pending.values()) x.at -= 61_000;
+      r.beat();
+    });
+    await count(a, 4);
+    await roomSettle(a, c);
+    eq([await strokes(a), await strokes(c)], [4, 4], "unbestätigter Strich ist noch da");
+    // real strokes stay, no matter in whose packet they travelled
+    await Promise.all([a, c].map((p) =>
+      p.evaluate(async () => {
+        const r = window.__rooms.get([...window.__rooms.views().keys()][0]);
+        for (const x of r.pending.values()) x.at -= 61_000;
+        await r.expire();
+      }),
+    ));
+    await roomSettle(a, c);
+    eq([await strokes(a), await strokes(c)], [4, 4], "echte Striche entfernt");
     // new page, title and cards
     await c.click("[aria-label=Mehr]");
     await c.click(".menu >> text=Seite danach einfügen");
@@ -726,6 +762,141 @@ const tests = {
     await c.waitForSelector(".dialog [role=alert]:has-text('gibt es nicht mehr')");
   },
 
+  async "Seite kommt an, während das Menü des Hefts offen ist: sie bleibt"(b, s) {
+    const a = await device(b, s);
+    const c = await device(b, s, null, true);
+    await create(a, "Alt");
+    await saved(a);
+    const link = await together(a, "Lena");
+    await c.goto("about:blank");
+    await c.goto(link);
+    await c.fill("[aria-label='Dein Name']", "Mia");
+    await c.click(".dialog button:has-text('Weiter')");
+    await c.click("text=Mitmachen");
+    await c.waitForFunction(() => window.__engine?.pages.length);
+    const pages = (p) => p.evaluate(async () => (await (await window.__sync.db()).getAll("notebooks"))[0].pageIds.length);
+    const before = await pages(a);
+    await library(a);
+    // the menu is open while a page arrives
+    await a.click("[aria-label=Optionen]");
+    await a.waitForSelector(".menu >> text=Als Favorit markieren");
+    await c.click("[aria-label='Seite hinzufügen']");
+    await saved(c);
+    await roomSettle(a, c);
+    eq(await pages(a), before + 1, "die neue Seite kommt nicht an");
+    await a.click(".menu >> text=Als Favorit markieren");
+    await a.waitForFunction(async () => (await (await window.__sync.db()).getAll("notebooks"))[0].favorite);
+    await roomSettle(a, c);
+    eq([await pages(a), await pages(c)], [before + 1, before + 1], "die neue Seite ist weg");
+  },
+
+  async "Ohne Pause geschrieben: trotzdem wird gespeichert"(b, s) {
+    const p = await device(b, s, null, true);
+    await create(p, "Ohne Pause");
+    await saved(p);
+    let kept = 0;
+    for (let i = 0; i < 16 && !kept; i++) {
+      await write(p, 200 + i * 20, 200);
+      await p.waitForTimeout(300);
+      kept = await p.evaluate(async () => (await (await window.__sync.db()).getAll("pages")).reduce((n, x) => n + x.strokes.length, 0));
+    }
+    ok(kept > 0, "nach 5 Sekunden Schreiben ist noch nichts gespeichert");
+  },
+
+  async "Gemeinsam: Zufall, drei Leute im selben Heft, nichts verschwindet, nichts bleibt stehen"(b, s) {
+    const all = await Promise.all([1, 2, 3].map(() => device(b, s, null, true)));
+    await all[0].context().addCookies([{ name: "mega", value: s.cookie, url: s.url }]);
+    await create(all[0], "Chaos");
+    await saved(all[0]);
+    const link = await together(all[0], "P0");
+    for (const i of [1, 2]) {
+      const p = all[i];
+      await p.goto("about:blank");
+      await p.goto(link);
+      await p.fill("[aria-label='Dein Name']", "P" + i);
+      await p.click(".dialog button:has-text('Weiter')");
+      await p.click("text=Mitmachen");
+      await p.waitForFunction(() => window.__engine?.pages.length);
+    }
+    const seed = Number(process.env.SEED ?? Date.now() % 100000);
+    let x = seed + 1;
+    const rnd = (n) => (x = (x * 48271) % 2147483647) % n;
+    const written = new Set(),
+      removed = new Set(),
+      restored = new Set();
+    const off = new Set();
+    /** what an action added and took away, read in the same moment */
+    const act = async (p, what, arg = 0) => {
+      const [plus, minus] = await p.evaluate(
+        ([what, arg]) => {
+          const e = window.__engine;
+          const ids = () => e.pages.flatMap((p) => p.strokes.map((s) => s.id));
+          const before = ids();
+          if (what === "undo") e.undo();
+          else if (what === "redo") e.redo();
+          else if (what === "erase" && before.length) {
+            e.selectIds(e.pages[0].id, new Set([before[arg % before.length]]));
+            e.deleteSelection();
+          }
+          const after = ids();
+          return [after.filter((i) => !before.includes(i)), before.filter((i) => !after.includes(i))];
+        },
+        [what, arg],
+      );
+      for (const i of plus) restored.add(i), written.add(i);
+      for (const i of minus) removed.add(i);
+    };
+    const mine = (p) => p.evaluate(() => window.__engine.pages.flatMap((q) => q.strokes.map((t) => t.id)));
+    for (let i = 0; i < 70; i++) {
+      const p = all[rnd(3)];
+      const r = rnd(20);
+      if (r < 10) {
+        const before = new Set(await mine(p));
+        await write(p, 100 + rnd(500), 100 + rnd(500));
+        for (const id of await mine(p)) if (!before.has(id)) written.add(id);
+      } else if (r < 13) await act(p, "undo");
+      else if (r < 14) await act(p, "redo");
+      else if (r < 16) await act(p, "erase", rnd(100));
+      else if (r < 18) {
+        const on = off.has(p);
+        await p.context().setOffline(!on);
+        if (on) off.delete(p);
+        else off.add(p);
+      } else if (r === 18 && !off.has(p)) {
+        await saved(p);
+        await p.reload();
+        await p.waitForFunction(() => window.__engine?.pages.length && window.__rooms.views().size);
+      } else await p.waitForTimeout(rnd(700));
+    }
+    for (const p of off) await p.context().setOffline(false);
+    // what arrives is put together with what isn't saved yet, so there may be something to send again
+    for (let i = 0; i < 3; i++) {
+      await Promise.all(all.map(saved));
+      await roomSettle(...all);
+    }
+    // as if some time had passed: what was shown live and never arrived in a packet goes away
+    for (const p of all)
+      await p.evaluate(async () => {
+        const r = window.__rooms.get([...window.__rooms.views().keys()][0]);
+        for (const v of r.pending.values()) v.at -= 61_000;
+        await r.expire();
+      });
+    for (let i = 0; i < 2; i++) {
+      await Promise.all(all.map(saved));
+      await roomSettle(...all);
+    }
+    const ids = (await Promise.all(all.map(mine))).map((l) => l.sort());
+    // brought back by one and deleted by another: either is fine, but the same for everyone
+    const must = [...written].filter((i) => !removed.has(i));
+    const never = [...removed].filter((i) => !restored.has(i));
+    const say = (l) => `${l.length} Striche, fehlt ${must.filter((i) => !l.includes(i)).length}, zu viel ${never.filter((i) => l.includes(i)).length}`;
+    ok(
+      ids.every((l) => l.join() === ids[0].join() && must.every((i) => l.includes(i)) && !never.some((i) => l.includes(i))),
+      `Startwert ${seed}: ${ids.map(say).join(" | ")}`,
+    );
+    ok(written.size > 15, "zu wenig geschrieben");
+  },
+
   async "Lerngruppe: Prüfung kommt bei allen an, jeder teilt nur seinen Teil"(b, s) {
     const [[a, a2], c] = await Promise.all([pair(b, s), device(b, s, null, true)]);
     const exams = (p) => p.evaluate(async () => (await window.__sync.db()).getAll("exams"));
@@ -737,6 +908,15 @@ const tests = {
     await a.fill("[aria-label='Name der Prüfung']", "Bio-Test");
     await a.click(".exam-scope label:has-text('Mitschrift')");
     await a.click(".dialog >> text=Sichern");
+    // the timetable goes to the own devices, not to the group
+    await a.click(".dialog >> text=Fertig");
+    await a.click("text=Stundenplan anlegen");
+    await a.click("[aria-label='Neue Stunde am Montag']");
+    await a.fill("[aria-label='Name der Stunde']", "Bio");
+    await a.click(".dialog >> text=Sichern");
+    await a.waitForSelector(".plan-lesson");
+    await a.click(".dialog >> text=Fertig");
+    await a.click(".exam-head");
     // changed their mind: nothing is left behind
     await a.click("text=Zusammen lernen");
     await a.fill("[aria-label='Dein Name']", "Jens");
@@ -777,6 +957,8 @@ const tests = {
     await roomSettle(c, a);
     await settle(a, a2);
     const [xa, xa2, xc] = [await exams(a), await exams(a2), await exams(c)];
+    const lessons = (p) => p.evaluate(async () => (await window.__sync.db()).getAll("lessons").then((l) => l.map((x) => `${x.day} ${x.from} ${x.title}`)));
+    eq([await lessons(a2), await lessons(c)], [["1 08:00 Bio"], []], "Stundenplan");
     eq([xa, xa2, xc].map((x) => x.map((e) => [e.title, e.day])), [[["Bio-Test", later]], [["Bio-Test", later]], [["Bio-Test", later]]], "Prüfungen");
     eq([xa[0].topics, xc[0].topics], ["Zellteilung", "Mitose, sagt Frau B."], "Notizen vermischt");
     ok(xa[0].notebookIds.length === 2 && xc[0].notebookIds.length === 1 && !(await c.evaluate(async () => (await window.__sync.db()).count("notebooks").then((n) => n > 1))), "fremdes Heft übertragen");
@@ -939,24 +1121,28 @@ const tests = {
   const only = process.argv[2];
   const b = await playwright[process.env.BROWSER ?? "chromium"].launch();
   const s = await server(path.join(tmp, "daten"));
+  s.cookie = await fetch(s.url + "api/login", { method: "POST", headers: { "content-type": "application/json", "sec-fetch-site": "same-origin" }, body: JSON.stringify({ code: CODE }) }).then((r) => r.headers.get("set-cookie").split(";")[0].slice(5));
   let failed = 0;
-  // the devices of different tests know nothing of each other, so they can share a server
-  await Promise.all(
-    Object.entries(tests)
-      .filter(([name]) => !only || name.includes(only))
-      .map(async ([name, fn]) => {
-        const t = Date.now();
-        try {
-          await fn(b, s);
-          console.log(`✓ ${name} (${((Date.now() - t) / 1000).toFixed(1)} s)`);
-        } catch (e) {
-          failed++;
-          console.log(`✗ ${name}\n    ${e.message.split("\n").slice(0, 4).join("\n    ")}`);
-        }
-      }),
-  );
+  // The devices of different tests know nothing of each other, so they can share a server.
+  // In WebKit every device is a browser of its own: too many at once and nothing loads in time.
+  const queue = Object.entries(tests).filter(([name]) => !only || name.includes(only));
+  const work = async () => {
+    for (let next; (next = queue.shift()); ) {
+      const [name, fn] = next;
+      const t = Date.now();
+      const own = Object.assign(Object.create(s), { contexts: [] });
+      try {
+        await fn(b, own);
+        console.log(`✓ ${name} (${((Date.now() - t) / 1000).toFixed(1)} s)`);
+      } catch (e) {
+        failed++;
+        console.log(`✗ ${name}\n    ${e.message.split("\n").slice(0, 4).join("\n    ")}\n    Last ${os.loadavg()[0].toFixed(1)} auf ${os.cpus().length} Kernen, frei ${Math.round(os.freemem() / 1e6)} von ${Math.round(os.totalmem() / 1e6)} MB`);
+      }
+      await Promise.all(own.contexts.map((c) => c.close().catch(() => {})));
+    }
+  };
+  await Promise.all(Array.from({ length: Number(process.env.AT_ONCE ?? (process.env.BROWSER ? 3 : 14)) }, work));
   if (errors.length) failed++, console.log("✗ Fehler in der App:\n    " + [...new Set(errors)].join("\n    "));
-  await Promise.all(contexts.map((c) => c.close()));
   await b.close();
   children.forEach((c) => (c.removeAllListeners("exit"), c.kill()));
   fs.rmSync(tmp, { recursive: true, force: true });

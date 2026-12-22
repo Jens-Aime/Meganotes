@@ -1,12 +1,13 @@
 import { useEffect, useState } from "react";
 import { db, onRemoteChanges } from "./db";
 import { uid } from "./ids";
-import type { Exam, Session, Todo } from "./types";
+import type { Exam, Lesson, Session, Todo } from "./types";
 
 interface Stores {
   sessions: Session;
   exams: Exam;
   todos: Todo;
+  lessons: Lesson;
 }
 const listeners = new Set<(store: string) => void>();
 export const onSaved = (l: (store: string) => void) => void listeners.add(l);
@@ -34,6 +35,19 @@ export function useAll<K extends keyof Stores>(store: K): Stores[K][] | null {
 export async function save<K extends keyof Stores>(store: K, value: Stores[K]) {
   await (await db()).put(store, value as never);
   changed(store);
+}
+/**
+ * Changes part of an entry, starting from what is stored right now. What is on screen may be older
+ * (another device, a group, a click just before), and must not overwrite the rest.
+ */
+export async function change<K extends keyof Stores>(store: K, id: string, fn: (now: Stores[K]) => Stores[K]) {
+  const tx = (await db()).transaction(store, "readwrite");
+  const now = (await tx.store.get(id)) as Stores[K] | undefined;
+  const next = now && fn(now);
+  const news = !!next && next !== now && JSON.stringify(next) !== JSON.stringify(now);
+  if (news) void tx.store.put(next as never);
+  await tx.done;
+  if (news) changed(store);
 }
 export async function remove(store: keyof Stores, id: string) {
   await (await db()).delete(store, id);

@@ -10,6 +10,7 @@ import { ClockButton, Ring, StartClock } from "../ui/Clock";
 import { Icon } from "../ui/icons";
 import { Exams } from "./Exams";
 import { Garden } from "./Garden";
+import { Timetable } from "./Timetable";
 import { Todos } from "./Todos";
 
 /** Everything around learning: today, the clock, what is due and what has grown so far. */
@@ -94,6 +95,8 @@ export function Learn({ folders, notebooks, onOpen, onFriends }: { folders: Fold
           <Icon.chevronRight />
         </button>
       )}
+
+      <Timetable folders={folders} notebooks={notebooks} onOpen={onOpen} />
 
       <Exams folders={folders} notebooks={notebooks} onOpen={onOpen} onFriends={onFriends} />
 

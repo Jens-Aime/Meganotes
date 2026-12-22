@@ -6,12 +6,16 @@ import { merge, type Rec } from "../sync/merge";
 import type { Page } from "./types";
 
 const DELAY = 800;
+/** Even if someone writes without a pause (here or in a shared notebook), nothing stays unsaved for longer. */
+const LATEST = 1500;
 const RETRY = 4000;
 /** set by the editor: true while the pencil is touching the page */
 export const pencil = { down: () => false, busy: () => false };
 
 const pending = new Map<string, Page>();
 const timers = new Map<string, number>();
+/** since when there is something unsaved */
+const since = new Map<string, number>();
 let error: string | null = null;
 const listeners = new Set<() => void>();
 
@@ -32,15 +36,21 @@ function schedule(id: string, ms: number) {
   timers.set(id, window.setTimeout(() => (pencil.down() ? schedule(id, 300) : void flushPage(id)), ms));
 }
 
-export function queuePage(p: Page) {
+/** `theirs`: something arrived from elsewhere. That must not put off saving what was written here. */
+export function queuePage(p: Page, theirs = false) {
+  const waiting = pending.has(p.id) && since.has(p.id);
   pending.set(p.id, p);
-  schedule(p.id, DELAY);
+  if (theirs && waiting) return;
+  const now = Date.now();
+  if (!since.has(p.id)) since.set(p.id, now);
+  schedule(p.id, Math.min(DELAY, Math.max(0, since.get(p.id)! + LATEST - now)));
 }
 
 async function flushPage(id: string) {
   const p = pending.get(id);
   if (!p) return;
   clearTimeout(timers.get(id));
+  since.delete(id);
   try {
     await savePage(p);
     // only done if nothing newer arrived while writing
@@ -60,6 +70,7 @@ export async function flushAll() {
 /** Forget a page that is being deleted. */
 export function discardPage(id: string) {
   pending.delete(id);
+  since.delete(id);
   clearTimeout(timers.get(id));
   if (!pending.size) setError(null);
 }
@@ -88,7 +99,7 @@ export function useSaveError() {
 onRemoteChanges((changes) => {
   for (const c of changes) {
     const mine = c.store === "pages" && pending.get(c.id);
-    if (mine && c.after) queuePage(merge("pages", c.before ?? null, mine as unknown as Rec, c.after) as unknown as Page);
+    if (mine && c.after) queuePage(merge("pages", c.before ?? null, mine as unknown as Rec, c.after) as unknown as Page, true);
   }
 });
 

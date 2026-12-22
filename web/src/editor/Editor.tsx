@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Notebook, Page, Recording, TextItem, TutorMark } from "../model/types";
-import { addPages, deletePage, getNotebook, getPage, getPages, newPage, onRemoteChanges, saveNotebook, savePage } from "../model/db";
+import { addPages, changeNotebook, deletePage, getNotebook, getPage, getPages, newPage, onRemoteChanges, saveNotebook, savePage } from "../model/db";
 import { merge, same, type Rec } from "../sync/merge";
 import { discardPage, flushAll, guard, pencil, queuePage, useSaveError } from "../model/saver";
 import { uid } from "../model/ids";
@@ -172,6 +172,7 @@ export function Editor({
 
   const queueSave = useCallback((p: Page) => {
     queuePage(p);
+    sharedRoom(p.notebookId)?.undone(p);
     const n = nbRef.current;
     if (!n) return;
     const upd = { ...n, updatedAt: Date.now() };
@@ -358,7 +359,7 @@ export function Editor({
           if (!cur) continue;
           const next = merge("pages", c.before ?? null, cur as unknown as Rec, c.after!) as unknown as Page;
           e.pageFromElsewhere(next);
-          if (!same(next as unknown as Rec, c.after!)) queuePage(next);
+          if (!same(next as unknown as Rec, c.after!)) queuePage(next, true);
           ps = e.pages;
         }
         const c = changes.find((x) => x.store === "notebooks" && x.id === n.id);
@@ -1265,8 +1266,7 @@ export function Editor({
             onClose={toggleBeside}
             onSwap={async (id) => {
               // go on at the page that is in view over there
-              const other = await getNotebook(id);
-              if (other) await saveNotebook({ ...other, lastPage: savedBeside(notebookId)?.page ?? 0 }).catch(() => {});
+              await changeNotebook(id, { lastPage: savedBeside(notebookId)?.page ?? 0 }).catch(() => {});
               saveBeside(id, notebookId, current);
               onSwitch(id);
             }}

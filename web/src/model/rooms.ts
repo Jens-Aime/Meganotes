@@ -10,7 +10,7 @@ import { useSyncExternalStore } from "react";
 import { deriveKeys, newCode, open, pack, packetName, seal, unpack, type Keys } from "../sync/codec";
 import { merge, mergeOrder, same, type Rec } from "../sync/merge";
 import { getAccount, refreshAccount, setAccount } from "../tutor/account";
-import { applyRemote, db, getNotebook, onLocalChanges, onRemoteChanges, packPage, unpackPage, type RemoteChange, type RoomState } from "./db";
+import { applyRemote, changeNotebook, db, getNotebook, onLocalChanges, onRemoteChanges, packPage, unpackPage, type RemoteChange, type RoomState } from "./db";
 import { cleanName, getMe, ROOM_CODE } from "./friends";
 import { adopt, bare, content, filesOf } from "./heft";
 import { uid } from "./ids";
@@ -18,7 +18,7 @@ import { onSaved } from "./log";
 import { progress } from "./plan";
 import { sha, SignInNeeded } from "./links";
 import { cleanCard, cleanExam, cleanIds, cleanPage, cleanPart, cleanStroke, cleanType } from "./sanitize";
-import { pencil } from "./saver";
+import { pencil, pendingPage } from "./saver";
 import type { Card, Exam, Notebook, Page, Room, Stroke } from "./types";
 
 const SALT = "meganotes-room-1";
@@ -27,6 +27,8 @@ const MAX_PLAIN = 60 * 1024 * 1024;
 const LIVE = "live";
 /** nothing heard for so long: no longer there */
 const AWAY = 45_000;
+/** a stroke seen live that no packet has confirmed by then was taken back */
+const UNCONFIRMED = 20_000;
 export const WRITING = 4000;
 
 export interface Person {
@@ -172,6 +174,8 @@ class Shared {
   people = new Map<string, Here>();
   /** strokes of others that came over the live line and are not in a packet yet */
   pending = new Map<string, { page: string; stroke: Stroke; at: number }>();
+  /** strokes that were taken back: the news may arrive before the stroke itself */
+  taken = new Map<string, number>();
   /** own strokes that were shown on the live line lately */
   shown = new Map<string, { page: string; stroke: Stroke; at: number; undone?: boolean }>();
   page: string | null = null;
@@ -195,6 +199,8 @@ class Shared {
     for (const s of await d.getAllFromIndex("roomState", "byRoom", this.room.id)) {
       if (s.name === "cursor") [this.cursor, this.lookedAt] = [s.rev, s.at ?? 0];
       else this.states.set(s.name, s);
+      const strokes = s.live?.length ? new Map((s.base?.strokes as Stroke[] | undefined)?.map((x) => [x.id, x])) : null;
+      for (const [id, at] of s.live ?? []) if (strokes?.has(id)) this.pending.set(id, { page: s.id, stroke: unpackPage({ strokes: [strokes.get(id)!] } as Page).strokes[0], at });
     }
     this.show();
   }
@@ -246,6 +252,12 @@ class Shared {
     const p = base as unknown as Page | null;
     const more = [...this.pending.values()].filter((x) => x.page === page && !p?.strokes.some((s) => s.id === x.stroke.id));
     return p && more.length ? rec({ ...p, strokes: [...p.strokes, ...more.map((x) => x.stroke)] }) : base;
+  }
+
+  /** Kept with the page, so nothing unconfirmed stays after a restart. */
+  liveOn(page: string): Pick<RoomState, "live"> {
+    const live = [...this.pending].filter(([, x]) => x.page === page).map(([id, x]): [string, number] => [id, x.at]);
+    return live.length ? { live } : {};
   }
 
   async sync(): Promise<void> {
@@ -446,9 +458,10 @@ class Shared {
             }
             let r = pageOf(value as unknown as Page);
             // a stroke seen live may be missing in a packet that was made before it
-            for (const [s, x] of this.pending) if (x.page === state.id && (now - x.at > 15_000 || r.strokes.some((y) => y.id === s))) this.pending.delete(s);
+            for (const [s, x] of this.pending) if (x.page === state.id && r.strokes.some((y) => y.id === s)) this.pending.delete(s);
             r = this.withPending(state.id, rec(r)) as unknown as Page;
             next.base = rec(packPage(r));
+            Object.assign(next, this.liveOn(state.id));
             if (!mine || !l) {
               if (base && !same(base, r)) this.touch(state.id);
               void pages.put(packPage(r));
@@ -550,14 +563,17 @@ class Shared {
   async put(kind: Envelope["kind"], id: string, value: Rec | null, state?: RoomState): Promise<boolean> {
     const name = await nameFor(this.keys, kind, id);
     state ??= this.states.get(name);
+    const page = kind === "page" ? value : null;
+    // what was only seen live is sent by whoever wrote it, and by nobody else
+    if (page) value = rec({ ...page, strokes: (page.strokes as Stroke[]).filter((s) => !this.pending.has(s.id)) });
     let base = value && (kind === "page" ? rec(packPage(value as unknown as Page)) : value);
     const packet = base && (await seal(this.keys, name, await pack({ kind, id, by: this.room.member, value: base } satisfies Envelope)));
     const rev = await this.upload(name, state?.rev ?? 0, packet);
     if (rev === null) return false;
-    if (value && kind === "page" && this.pending.size) base = rec(packPage(this.withPending(id, value) as unknown as Page));
-    const s: RoomState = { key: `${this.room.id}/${name}`, room: this.room.id, name, rev, kind, id, by: this.room.member, at: Date.now(), ...(base ? { base } : { gone: true }) };
+    if (page) base = rec(packPage(this.withPending(id, page) as unknown as Page));
+    const s: RoomState = { key: `${this.room.id}/${name}`, room: this.room.id, name, rev, kind, id, by: this.room.member, at: Date.now(), ...(base ? { base } : { gone: true }), ...(kind === "page" && base ? this.liveOn(id) : {}) };
     this.states.set(name, s);
-    if (!this.gone) await (await db()).put("roomState", s);
+    for (let last: RoomState | undefined; !this.gone && last !== this.states.get(name); ) await (await db()).put("roomState", (last = this.states.get(name)!));
     return true;
   }
 
@@ -588,16 +604,8 @@ class Shared {
       const p = pageOf(unpackPage(raw));
       const s = by.get(`page/${id}`);
       const base = looseBase(s);
-      const there = new Set(p.strokes.map((x) => x.id));
-      const undone: string[] = [];
-      for (const [x, v] of this.shown) {
-        if (v.page === id && there.has(x) === !!v.undone) {
-          v.undone = !v.undone;
-          if (v.undone) undone.push(x);
-        }
-        if (Date.now() - v.at > 60_000) this.shown.delete(x);
-      }
-      if (undone.length) void this.say({ g: this.page, d: id, x: undone });
+      // shown at once, but saved a little later: not in the database yet doesn't mean undone
+      this.undone(pendingPage(id) ?? p);
       if (base && sameContent("page", base, rec(p))) continue;
       for (const f of filesOf([p])) if (!by.has(`file/${f}`) && !(await this.putFile(f))) clean = false;
       if (!(await this.put("page", id, rec(p), s))) {
@@ -693,6 +701,21 @@ class Shared {
     void this.say({ g: page.id, s: packPage(clean).strokes[0] });
   }
 
+  /** Own strokes that were shown and are gone again (or back): the others hear it at once. */
+  undone(page: Page) {
+    if (!this.shown.size) return;
+    const there = new Set(page.strokes.map((x) => x.id));
+    const gone: string[] = [];
+    for (const [x, v] of this.shown) {
+      if (v.page === page.id && there.has(x) === !!v.undone) {
+        v.undone = !v.undone;
+        if (v.undone) gone.push(x);
+      }
+      if (Date.now() - v.at > 60_000) this.shown.delete(x);
+    }
+    if (gone.length) void this.say({ g: this.page, d: page.id, x: gone });
+  }
+
   async hear(data: string) {
     let m: Record<string, unknown>;
     try {
@@ -734,11 +757,16 @@ class Shared {
       const after = change(before);
       if (!after) return [];
       const base = unpackPage(state.base as unknown as Page);
-      const next = { ...state, base: rec(packPage(change(base) ?? base)) };
+      const { live: _live, ...rest } = state;
+      const next: RoomState = { ...rest, base: rec(packPage(change(base) ?? base)), ...this.liveOn(pageId) };
       void tx.objectStore("pages").put(packPage({ ...after, updatedAt: Date.now() }));
       void tx.objectStore("roomState").put(next);
-      await tx.done;
+      // at once: something may be sent at the same time, and must neither overwrite this nor be overwritten
       this.states.set(next.name, next);
+      await tx.done.catch((e) => {
+        if (this.states.get(next.name) === next) this.states.set(next.name, state);
+        throw e;
+      });
       return [{ store: "pages", id: pageId, before: rec(before), after: rec({ ...after, updatedAt: Date.now() }) }];
     }));
   }
@@ -751,7 +779,7 @@ class Shared {
     } catch {
       /* it will come with the packet */
     }
-    if (!stroke || this.pending.size > 2000) return;
+    if (!stroke || this.pending.size > 2000 || this.taken.has(stroke.id)) return;
     const s = stroke;
     const add = (p: Page) => (p.strokes.some((x) => x.id === s.id) ? null : { ...p, strokes: [...p.strokes, s] });
     const base = looseBase([...this.states.values()].find((x) => x.kind === "page" && x.id === pageId)) as unknown as Page | null;
@@ -762,15 +790,52 @@ class Shared {
 
   /** They took it back before it was in a packet. */
   async unink(pageId: string | undefined, ids: Set<string>) {
+    for (const x of ids) if (this.taken.size < 5000) this.taken.set(x, Date.now());
     const mine = new Set([...ids].filter((x) => this.pending.get(x)?.page === pageId));
     if (!pageId || !mine.size) return;
-    mine.forEach((x) => this.pending.delete(x));
-    await this.live(pageId, (p) => ({ ...p, strokes: p.strokes.filter((x) => !mine.has(x.id)) }));
+    await this.drop(pageId, mine);
+  }
+
+  /**
+   * Takes strokes away that were only seen live. Not while something is being sent: in between
+   * they would look like strokes that were drawn here, and come back for everyone.
+   */
+  async drop(page: string, ids: Set<string>) {
+    while (this.running) await new Promise((ok) => setTimeout(ok, 50));
+    this.running = true;
+    try {
+      // a packet may have confirmed some of them meanwhile
+      const left = new Set([...ids].filter((x) => this.pending.delete(x)));
+      if (left.size) await this.live(page, (p) => (p.strokes.some((x) => left.has(x.id)) ? { ...p, strokes: p.strokes.filter((x) => !left.has(x.id)) } : null));
+    } finally {
+      this.running = false;
+      if (this.again) this.soon();
+    }
+  }
+
+  expiring = false;
+  /** Takes away what was seen live but is in no packet, after asking the server once more. */
+  async expire() {
+    if (this.expiring) return;
+    this.expiring = true;
+    try {
+      while (this.running) await new Promise((ok) => setTimeout(ok, 100));
+      await this.sync();
+      if (this.problem || this.gone) return;
+      const late = new Map<string, Set<string>>();
+      for (const [x, v] of this.pending) if (Date.now() - v.at > UNCONFIRMED) late.set(v.page, (late.get(v.page) ?? new Set()).add(x));
+      for (const [page, ids] of late) await this.drop(page, ids);
+    } finally {
+      this.expiring = false;
+    }
   }
 
   beat() {
     if (this.opened && Date.now() - this.said > 18_000) void this.hello();
     const now = Date.now();
+    for (const [x, at] of this.taken) if (now - at > 5 * 60_000) this.taken.delete(x);
+    // if it is real after all, it comes with the packet
+    if (!this.problem && [...this.pending.values()].some((v) => now - v.at > UNCONFIRMED)) void this.expire().catch(() => {});
     let left = false;
     for (const [c, p] of this.people) if (now - p.seen > AWAY) (this.people.delete(c), (left = true));
     if (left) this.show();
@@ -984,7 +1049,7 @@ export async function joinRoom(v: Invitation, folderId: string | null): Promise<
   const now = Date.now();
   // empty at first; the pages arrive with the first exchange
   if (!had) await d.put("notebooks", { id, title: v.title, cover: v.cover, pageIds: [], createdAt: now, updatedAt: now, folderId });
-  else if (had.trashedAt) await d.put("notebooks", { ...had, trashedAt: null });
+  else if (had.trashedAt) await changeNotebook(id, { trashedAt: null });
   await d.put("rooms", { id, code: v.code, member: uid(), createdAt: now });
   await reload();
   const s = rooms.get(id)!;

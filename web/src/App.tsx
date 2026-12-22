@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { SHARE_EVENT, shareFiles } from "./pdf/export";
 import { Library } from "./library/Library";
 import { Editor } from "./editor/Editor";
-import { getNotebook, saveNotebook } from "./model/db";
+import { changeNotebook } from "./model/db";
 import { refreshAccount } from "./tutor/account";
 import { RecordingPill } from "./editor/Audio";
 import { startSync } from "./sync/sync";
@@ -46,8 +46,7 @@ export function App() {
 
   const open = async (id: string, page?: number) => {
     if (page !== undefined) {
-      const nb = await getNotebook(id);
-      if (nb) await saveNotebook({ ...nb, lastPage: page });
+      await changeNotebook(id, { lastPage: page });
     }
     location.hash = `#/nb/${encodeURIComponent(id)}`;
   };

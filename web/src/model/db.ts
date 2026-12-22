@@ -1,5 +1,5 @@
 import { openDB, unwrap, type DBSchema, type IDBPDatabase } from "idb";
-import type { Card, Exam, Folder, Notebook, Page, Point, Recording, Room, SavedElement, Session, StoredFile, Stroke, Template, Todo } from "./types";
+import type { Card, Exam, Lesson, Folder, Notebook, Page, Point, Recording, Room, SavedElement, Session, StoredFile, Stroke, Template, Todo } from "./types";
 import { A4 } from "./types";
 import { uid } from "./ids";
 import { trackChanges } from "../sync/track";
@@ -31,6 +31,7 @@ interface MegaDB extends DBSchema {
   sessions: { key: string; value: Session };
   exams: { key: string; value: Exam };
   todos: { key: string; value: Todo };
+  lessons: { key: string; value: Lesson };
   /** shared notebooks and what this device knows about their packets, see rooms.ts */
   rooms: { key: string; value: Room };
   roomState: { key: string; value: RoomState; indexes: { byRoom: string } };
@@ -76,6 +77,8 @@ export interface RoomState {
   /** who changed it last and when it arrived here */
   by?: string;
   at?: number;
+  /** strokes in `base` that were only seen live so far: id and when */
+  live?: [string, number][];
 }
 export type MegaDatabase = IDBPDatabase<MegaDB>;
 
@@ -115,7 +118,7 @@ let dbp: Promise<IDBPDatabase<MegaDB>> | null = null;
 
 export function db() {
   if (!dbp) {
-    dbp = openDB<MegaDB>("meganotes", 8, {
+    dbp = openDB<MegaDB>("meganotes", 9, {
       upgrade(d, oldVersion) {
         if (oldVersion < 1) {
           d.createObjectStore("notebooks", { keyPath: "id" });
@@ -146,6 +149,7 @@ export function db() {
           d.createObjectStore("rooms", { keyPath: "id" });
           d.createObjectStore("roomState", { keyPath: "key" }).createIndex("byRoom", "room");
         }
+        if (oldVersion < 9) d.createObjectStore("lessons", { keyPath: "id" });
       },
       // a newer version of the app wants to upgrade in another tab: let it
       blocking(_cur, _next, ev) {
@@ -237,6 +241,15 @@ export async function getNotebook(id: string) {
 export async function saveNotebook(nb: Notebook) {
   await (await db()).put("notebooks", await rebased("notebooks", nb));
   localChange(nb.id);
+}
+
+/** Changes only this. A whole notebook from the screen could be older than what others have added since. */
+export async function changeNotebook(id: string, part: Partial<Notebook>) {
+  const tx = (await db()).transaction("notebooks", "readwrite");
+  const now = await tx.store.get(id);
+  if (now) void tx.store.put({ ...now, ...part });
+  await tx.done;
+  if (now) localChange(id);
 }
 
 export async function getPages(nb: Notebook): Promise<Page[]> {

@@ -1,6 +1,6 @@
 // A backup may come from anywhere. Only well-formed data with known fields gets into
 // the database, so a broken or manipulated file can never make the app unusable.
-import type { Card, Exam, Folder, Notebook, Page, PageItem, PlanStep, Point, Recording, SavedElement, Session, Stroke, Todo, TutorMark } from "./types";
+import type { Card, Exam, Lesson, Folder, Notebook, Page, PageItem, PlanStep, Point, Recording, SavedElement, Session, Stroke, Todo, TutorMark } from "./types";
 
 type Raw = Record<string, unknown>;
 
@@ -213,6 +213,17 @@ export function cleanExam(v: unknown): Exam | null {
 export function cleanPart(v: unknown) {
   const p = obj(v);
   return { topics: text(p.topics, 5000), asked: text(p.asked, 5000), done: Math.round(num(p.done, 0, 1, 0) * 100) / 100 };
+}
+
+export function cleanLesson(v: unknown): Lesson | null {
+  const l = obj(v);
+  const key = id(l.id);
+  const at = (x: unknown) => (typeof x === "string" && /^([01]\d|2[0-3]):[0-5]\d$/.test(x) ? x : null);
+  const from = at(l.from),
+    to = at(l.to),
+    title = text(l.title, 60).trim();
+  if (!key || !from || !to || from >= to || !title) return null;
+  return { id: key, day: Math.round(num(l.day, 1, 7, 1)), from, to, title, room: text(l.room, 30), folderId: id(l.folderId), ...(typeof l.color === "string" && /^#[0-9a-f]{6}$/i.test(l.color) ? { color: l.color } : {}) };
 }
 
 export function cleanTodo(v: unknown): Todo | null {

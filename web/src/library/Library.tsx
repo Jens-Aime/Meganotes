@@ -8,7 +8,7 @@ import {
   listFolders,
   listNotebooks,
   saveFolder,
-  saveNotebook,
+  changeNotebook,
 } from "../model/db";
 import { uid } from "../model/ids";
 import { importPdf, pdfTexts } from "../pdf/pdf";
@@ -355,7 +355,7 @@ export function Library({
       onClick: async () => {
         const t = prompt("Neuer Name", nb.title);
         if (t && t.trim()) {
-          await saveNotebook({ ...nb, title: t.trim(), updatedAt: Date.now() });
+          await changeNotebook(nb.id, { title: t.trim(), updatedAt: Date.now() });
           void reload();
         }
       },
@@ -363,7 +363,7 @@ export function Library({
     {
       label: nb.favorite ? "Nicht mehr Favorit" : "Als Favorit markieren",
       onClick: async () => {
-        await saveNotebook({ ...nb, favorite: !nb.favorite });
+        await changeNotebook(nb.id, { favorite: !nb.favorite });
         void reload();
       },
     },
@@ -378,7 +378,7 @@ export function Library({
                   setMenu({
                     rect,
                     items: moveTargets(nb.folderId ?? null, new Set(), async (to) => {
-                      await saveNotebook({ ...nb, folderId: to });
+                      await changeNotebook(nb.id, { folderId: to });
                       void reload();
                     }),
                   }),
@@ -392,7 +392,7 @@ export function Library({
       danger: true,
       icon: <Icon.trash />,
       onClick: async () => {
-        await saveNotebook({ ...nb, trashedAt: Date.now() });
+        await changeNotebook(nb.id, { trashedAt: Date.now() });
         closeTab(nb.id);
         setNotice(`„${nb.title}“ liegt jetzt im Papierkorb.`);
         void reload();
@@ -406,7 +406,7 @@ export function Library({
       icon: <Icon.undo />,
       onClick: async () => {
         const home = folders.some((f) => f.id === nb.folderId) ? nb.folderId : null;
-        await saveNotebook({ ...nb, trashedAt: null, folderId: home });
+        await changeNotebook(nb.id, { trashedAt: null, folderId: home });
         void reload();
       },
     },

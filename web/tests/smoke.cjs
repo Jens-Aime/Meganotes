@@ -1303,6 +1303,38 @@ const tests = {
     ok(n.join() === "5,5,5", "Runden: " + n);
   },
 
+  async "Stundenplan: anlegen, heutige Stunde öffnet das Heft"(p) {
+    await p.clock.install({ time: new Date(2026, 2, 3, 8, 50) }); // a Tuesday
+    await p.reload();
+    await newNotebook(p, "Analysis");
+    await library(p);
+    await p.evaluate(async () => { const d = await window.__sync.db(); const n = (await d.getAll("notebooks"))[0]; await d.put("folders", { id: "f1", name: "Mathe", color: "#d8453a", createdAt: 1 }); await d.put("notebooks", { ...n, folderId: "f1" }); });
+    await p.reload();
+    await p.click("text=Lernen");
+    await p.click("text=Stundenplan anlegen");
+    await p.click("[aria-label='Neue Stunde am Montag']");
+    ok(await p.locator(".dialog >> text=Sichern").isDisabled(), "ohne Namen gesichert");
+    await p.click(".lesson-folders >> text=Mathe");
+    await p.click(".dialog >> text=Sichern");
+    for (const [name, room] of [["Deutsch", "A 12"], ["Sport", ""]]) {
+      await p.click("[aria-label='Neue Stunde am Dienstag']");
+      await p.fill("[aria-label='Name der Stunde']", name);
+      await p.fill("[aria-label=Raum]", room);
+      await p.click(".dialog >> text=Sichern");
+      await p.waitForSelector(`.plan-lesson:has-text('${name}')`);
+    }
+    await p.click("[aria-label^='Sport']");
+    await p.click(".lesson-folders >> text=Mathe"); // the name they typed stays
+    await p.click(".dialog >> text=Sichern");
+    await p.click(".dialog >> text=Fertig");
+    await p.waitForSelector(".lesson.past:has-text('Deutsch'):has-text('A 12')");
+    await p.waitForSelector(".lesson.on:has-text('08:45'):has-text('Sport')");
+    ok((await p.locator(".lesson").count()) === 2, "Stunden von anderen Tagen");
+    await p.click(".lesson.on");
+    await inEditor(p);
+    await p.waitForSelector(".title-btn:has-text('Analysis')");
+  },
+
   async "Prüfung: Plan, abhaken, Lernzettel und Lückenkarten aus Markiertem"(p) {
     await newNotebook(p, "Analysis");
     // two passages, one of them underneath a tape
