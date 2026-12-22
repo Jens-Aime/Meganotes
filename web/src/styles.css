@@ -4982,3 +4982,53 @@ body:has(.teacher-bar, .player, .grid-bar) .rec-pill {
   background: var(--danger);
   color: #fff;
 }
+
+/* ------------------------------------------------------------ choosing notebooks */
+
+.lib-quick.picking {
+  align-items: center;
+}
+.lib-quick.picking b {
+  margin-left: 6px;
+  white-space: nowrap;
+}
+.nb-cover-btn {
+  position: relative;
+}
+.nb-cover-btn .grid-check {
+  font-style: normal;
+}
+.nb-card.picked .nb-cover,
+.nb-card.picked .nb-thumb {
+  outline: 3px solid var(--accent);
+  outline-offset: 2px;
+}
+.nb-card .folder-btn:disabled,
+.nb-card .icon-btn:disabled {
+  opacity: 0.35;
+}
+.library:has(.lib-bar) .toast {
+  bottom: calc(84px + env(safe-area-inset-bottom));
+}
+.btn.danger {
+  color: var(--danger);
+}
+.menu-color {
+  display: block;
+  width: 17px;
+  height: 17px;
+  border-radius: 50%;
+}
+.swatches.pick {
+  justify-content: center;
+  padding: 6px 0;
+}
+.swatches.pick .swatch {
+  width: 44px;
+  height: 44px;
+}
+@media (max-width: 480px) {
+  .lib-bar button {
+    padding: 0 9px;
+  }
+}

@@ -14,6 +14,7 @@ import { ClockOverlay } from "./ui/Clock";
 import { useTimerEngine } from "./model/timer";
 import { SettingsDialog } from "./ui/SettingsDialog";
 import { Questions } from "./ui/ask";
+import { reportFailures } from "./ui/failed";
 import { applyUpdate, dismissUpdate, startUpdates, useUpdate } from "./update";
 
 function readHash(): string | null {
@@ -57,6 +58,7 @@ export function App() {
     setOpenId(id);
   };
   // is the AI unlocked on this device? (search and live tutor need to know, too)
+  useEffect(reportFailures, []);
   useEffect(() => {
     void refreshAccount();
     startSync();

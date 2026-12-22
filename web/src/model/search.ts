@@ -3,7 +3,7 @@ import { pdfTexts } from "../pdf/pdf";
 import { renderPageImage } from "../ink/pageRender";
 import { readHandwriting } from "../tutor/ai";
 import { canvasToBase64 } from "../tutor/claude";
-import { db, getPages } from "./db";
+import { db, getPage, getPages } from "./db";
 import { getSettings } from "./settings";
 import type { Notebook, Page } from "./types";
 
@@ -48,22 +48,26 @@ export async function searchPages(
 
 const hasInk = (p: Page) => p.strokes.filter((s) => s.kind === "pen").length > 3;
 
-/** Pages whose handwriting has not been read yet, or has changed since. */
-export async function unreadPages(notebooks: Notebook[]): Promise<Page[]> {
+export type Unread = string;
+
+/** Pages (their ids) whose handwriting has not been read yet, or has changed since. */
+export async function unreadPages(notebooks: Notebook[]): Promise<Unread[]> {
   const stamps = new Map((await (await db()).getAll("ink")).map((x) => [x.id, x.stamp]));
-  const out: Page[] = [];
+  const out: Unread[] = [];
   for (const nb of notebooks) {
-    for (const p of await getPages(nb)) if (hasInk(p) && stamps.get(p.id) !== String(p.updatedAt)) out.push(p);
+    for (const p of await getPages(nb)) if (hasInk(p) && stamps.get(p.id) !== String(p.updatedAt)) out.push(p.id);
   }
   return out;
 }
 
 /** Lets the AI read the handwriting of these pages, so the search finds it. */
-export async function readPages(pages: Page[], onProgress: (done: number) => void, signal: AbortSignal) {
+export async function readPages(pages: Unread[], onProgress: (done: number) => void, signal: AbortSignal) {
   let done = 0;
   const queue = [...pages];
   const worker = async () => {
-    for (let p; (p = queue.shift()) && !signal.aborted; ) {
+    for (let id; (id = queue.shift()) && !signal.aborted; ) {
+      const p = await getPage(id);
+      if (!p) continue;
       const img = await canvasToBase64(await renderPageImage(p, 1568));
       const text = await readHandwriting(getSettings(), { ...img, label: "" }, { quick: true, signal });
       await (await db()).put("ink", { id: p.id, stamp: String(p.updatedAt), text });

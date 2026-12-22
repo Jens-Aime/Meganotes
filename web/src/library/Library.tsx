@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { FOLDER_COLORS, type Folder, type Notebook, type Page } from "../model/types";
+import { COVER_COLORS, FOLDER_COLORS, type Folder, type Notebook } from "../model/types";
 import {
   createNotebook,
   deleteFolder,
   deleteNotebook,
-  getPage,
+  getFaces,
   listFolders,
   listNotebooks,
   saveFolder,
@@ -14,9 +14,9 @@ import { uid } from "../model/ids";
 import { importPdf, pdfTexts } from "../pdf/pdf";
 import { copyPaper } from "../model/papers";
 import { readZip } from "../model/zip";
-import { newPage, onRemoteChanges, purgeTrash, reachable, TRASH_DAYS } from "../model/db";
+import { getPages, newPage, onRemoteChanges, purgeTrash, reachable, TRASH_DAYS } from "../model/db";
 import { problemText, useSync } from "../sync/sync";
-import { readPages, searchPages, unreadPages, type Hit } from "../model/search";
+import { readPages, searchPages, unreadPages, type Hit, type Unread } from "../model/search";
 import { getSettings } from "../model/settings";
 import { errorText, hasKey } from "../tutor/ai";
 import { dismiss, useFriends } from "../model/friends";
@@ -35,15 +35,17 @@ import { CardsDialog } from "../ui/Cards";
 import { lastBackup } from "../model/backup";
 import { useSaveError } from "../model/saver";
 import { closeTab } from "../model/tabs";
+import { takeout } from "../model/takeout";
+import { ColorDialog } from "./ColorDialog";
 import { ClockButton } from "../ui/Clock";
 import { setPlace } from "../model/timer";
 import { Learn } from "./Learn";
 import { Icon } from "../ui/icons";
-import { Thumb } from "../ui/Thumb";
+import { Cover } from "../ui/Thumb";
 import { NewNotebookDialog } from "./NewNotebookDialog";
 import { NewFolderDialog } from "./NewFolderDialog";
 import { Menu, type MenuItem } from "../ui/Menu";
-import { askText, sure, tell } from "../ui/ask";
+import { askText, sure, tell, errorOf } from "../ui/ask";
 
 const FOLDER_KEY = "meganotes.folder";
 
@@ -82,7 +84,8 @@ export function Library({
       return null;
     }
   });
-  const [firstPages, setFirstPages] = useState<Record<string, Page | undefined>>({});
+  /** notebooks that show their first page as cover */
+  const [faces, setFaces] = useState<{ round: number; of: Awaited<ReturnType<typeof getFaces>> }>({ round: 0, of: new Map() });
   const [creating, setCreating] = useState(false);
   const [creatingFolder, setCreatingFolder] = useState(false);
   const [menu, setMenu] = useState<{ rect: DOMRect; items: MenuItem[] } | null>(null);
@@ -94,7 +97,7 @@ export function Library({
   const [dragging, setDragging] = useState(false);
   const [cards, setCards] = useState<{ all: number; due: number } | null>(null);
   const [learning, setLearning] = useState(false);
-  const [unread, setUnread] = useState<Page[]>([]);
+  const [unread, setUnread] = useState<Unread[]>([]);
   const [searchRound, setSearchRound] = useState(0);
   const reading = useRef<AbortController | null>(null);
   useEffect(() => () => reading.current?.abort(), []);
@@ -134,6 +137,7 @@ export function Library({
     }
   });
   const show = (learn: boolean) => {
+    setPicked(null);
     setLearnView(learn);
     setQuery("");
     try {
@@ -143,7 +147,12 @@ export function Library({
     }
   };
 
+  /** notebooks chosen to do something with all of them; null = not choosing */
+  const [picked, setPicked] = useState<Set<string> | null>(null);
+  const [coloring, setColoring] = useState<{ title: string; colors: string[]; value?: string; save: (c: string) => Promise<unknown> } | null>(null);
+
   const setFolderId = (id: string | null) => {
+    setPicked(null);
     setFolderIdState(id);
     try {
       if (id) sessionStorage.setItem(FOLDER_KEY, id);
@@ -153,15 +162,17 @@ export function Library({
     }
   };
 
+  const round = useRef(0);
   const reload = async () => {
+    const now = ++round.current;
     void countCards();
     const [all, found] = await Promise.all([listNotebooks(), listFolders()]);
     const { notebooks: list, folders: fl } = reachable(all, found);
+    if (now !== round.current) return; // a later one is on its way
     setNotebooks(list);
     setFolders(fl);
-    const fp: Record<string, Page | undefined> = {};
-    await Promise.all(list.map(async (nb) => (fp[nb.id] = nb.pageIds[0] ? await getPage(nb.pageIds[0]) : undefined)));
-    setFirstPages(fp);
+    const of = await getFaces(list);
+    if (now === round.current) setFaces({ round: now, of });
   };
 
   useEffect(() => {
@@ -292,6 +303,7 @@ export function Library({
   const q = query.trim().toLowerCase();
   const all = (notebooks ?? []).filter((n) => !n.trashedAt);
   const trashed = (notebooks ?? []).filter((n) => n.trashedAt).sort((a, b) => b.trashedAt! - a.trashedAt!);
+  const binned = trashed.filter((n) => n.title.toLowerCase().includes(q));
 
   // search inside PDFs and typed text, once the query is specific enough
   useEffect(() => {
@@ -346,13 +358,13 @@ export function Library({
     ? folders.filter((f) => f.name.toLowerCase().includes(q))
     : folders.filter((f) => (f.parentId ?? null) === folderId);
   const recent =
-    !q && !folderId && all.length + folders.length > 5 // with only a few it would show everything twice
+    !q && !picked && !folderId && all.length + folders.length > 5 // with only a few it would show everything twice
       ? all
           .filter((n) => n.openedAt)
           .sort((a, b) => (b.openedAt ?? 0) - (a.openedAt ?? 0))
           .slice(0, 6)
       : [];
-  const favorites = !q && !folderId ? all.filter((n) => n.favorite) : [];
+  const favorites = !q && !picked && !folderId ? all.filter((n) => n.favorite) : [];
 
   /** folder ids that a folder may NOT be moved into (itself and its descendants) */
   const descendants = (id: string): Set<string> => {
@@ -379,6 +391,63 @@ export function Library({
       .map((f) => ({ label: folderLabel(f), icon: <Icon.folder />, onClick: () => onPick(f.id) })),
   ];
 
+  const onScreen = trash ? binned : items;
+  /** only what can be seen */
+  const chosen = picked ? onScreen.filter((n) => picked.has(n.id)) : [];
+  const many = (n: number) => `${n} ${n === 1 ? "Heft" : "Hefte"}`;
+  /** Changes all chosen notebooks and stops choosing. */
+  const withChosen = async (change: (nb: Notebook) => Promise<unknown>, said?: string) => {
+    for (const nb of chosen) await change(nb);
+    setPicked(null);
+    if (said) setNotice(said);
+    await reload();
+  };
+  const moveChosen = (rect: DOMRect) => {
+    const move = (to: string | null) => void withChosen((nb) => changeNotebook(nb.id, { folderId: to }));
+    const same = chosen.every((n) => (n.folderId ?? null) === (chosen[0].folderId ?? null)) ? (chosen[0].folderId ?? null) : undefined;
+    setMenu({
+      rect,
+      items: [
+        {
+          label: "Neuer Ordner",
+          icon: <Icon.plus />,
+          onClick: async () => {
+            const name = (await askText("Neuer Ordner"))?.trim();
+            if (!name) return;
+            const id = uid();
+            await saveFolder({ id, name, parentId: folderId, color: FOLDER_COLORS[folders.length % FOLDER_COLORS.length], createdAt: Date.now() });
+            move(id);
+          },
+        },
+        ...(same !== undefined ? moveTargets(same, new Set(), move) : [{ label: "Dokumente (oberste Ebene)", onClick: () => move(null) }, ...moveTargets(null, new Set(), move)]),
+      ],
+    });
+  };
+  const shareChosen = async () => {
+    setBusy("PDF wird erstellt …");
+    try {
+      const { exportPdf, downloadBytes, downloadBlob } = await import("../pdf/export");
+      if (chosen.length === 1) downloadBytes(await exportPdf(chosen[0], await getPages(chosen[0])), `${chosen[0].title}.pdf`);
+      else {
+        const { blob, count, failed } = await takeout((i, n) => setBusy(`Heft ${i + 1} von ${n} …`), new Set(chosen.map((n) => n.id)));
+        if (failed.length) await tell("Diese Hefte fehlen", failed.join("\n"));
+        if (count) downloadBlob(blob, "Meganotes.zip");
+      }
+      setPicked(null);
+    } catch (e) {
+      void tell("Das hat nicht geklappt", errorOf(e));
+    } finally {
+      setBusy(null);
+    }
+  };
+  const restore = (nb: Notebook) => changeNotebook(nb.id, { trashedAt: null, folderId: folders.some((f) => f.id === nb.folderId) ? nb.folderId : null });
+  const deleteForGood = async (list: Notebook[]) => {
+    if (!list.length || !(await sure(`${many(list.length)} endgültig löschen?`, "Löschen", "Das kann nicht rückgängig gemacht werden."))) return;
+    for (const nb of list) await deleteNotebook(nb);
+    setPicked(null);
+    await reload();
+  };
+
   const newItems: MenuItem[] = [
     { label: "Notizbuch", icon: <Icon.plus />, onClick: () => setCreating(true) },
     { label: "Ordner", icon: <Icon.folder />, onClick: () => setCreatingFolder(true) },
@@ -401,6 +470,9 @@ export function Library({
         }
       },
     },
+    ...(faces.of.has(nb.id)
+      ? [] // shows its first page
+      : [{ label: "Umschlag", icon: <i className="menu-color" style={{ background: nb.cover }} />, onClick: () => setColoring({ title: "Umschlag", colors: COVER_COLORS, value: nb.cover, save: (cover) => changeNotebook(nb.id, { cover }) }) }]),
     {
       label: nb.favorite ? "Nicht mehr Favorit" : "Als Favorit markieren",
       onClick: async () => {
@@ -446,8 +518,7 @@ export function Library({
       label: "Wiederherstellen",
       icon: <Icon.undo />,
       onClick: async () => {
-        const home = folders.some((f) => f.id === nb.folderId) ? nb.folderId : null;
-        await changeNotebook(nb.id, { trashedAt: null, folderId: home });
+        await restore(nb);
         void reload();
       },
     },
@@ -475,6 +546,7 @@ export function Library({
         }
       },
     },
+    { label: "Farbe", icon: <i className="menu-color" style={{ background: f.color ?? "#8fa3d8" }} />, onClick: () => setColoring({ title: "Farbe", colors: FOLDER_COLORS, value: f.color, save: (color) => saveFolder({ ...f, color }) }) },
     {
       label: "Verschieben nach …",
       icon: <Icon.folder />,
@@ -515,28 +587,36 @@ export function Library({
       </span>
     );
   };
+  const pick = (id: string) => {
+    const s = new Set(picked);
+    if (!s.delete(id)) s.add(id);
+    setPicked(s);
+  };
   const card = (nb: Notebook) => (
-    <div key={nb.id} className="nb-card">
+    <div key={nb.id} className={"nb-card" + (picked?.has(nb.id) ? " picked" : "")}>
       {badge(nb)}
       <button
         className="nb-cover-btn"
+        aria-pressed={picked ? picked.has(nb.id) : undefined}
         onClick={(e) =>
-          nb.trashedAt ? setMenu({ rect: e.currentTarget.getBoundingClientRect(), items: trashItems(nb) }) : onOpen(nb.id)
+          picked ? pick(nb.id) : nb.trashedAt ? setMenu({ rect: e.currentTarget.getBoundingClientRect(), items: trashItems(nb) }) : onOpen(nb.id)
         } aria-label={`${nb.title} öffnen`}
       >
-        {firstPages[nb.id]?.pdf && !firstPages[nb.id]?.pdf?.repeat ? (
-          <Thumb page={firstPages[nb.id]!} width={150} className="nb-thumb" persist />
+        {faces.of.has(nb.id) ? (
+          <Cover pageId={nb.pageIds[0]} face={faces.of.get(nb.id)!} stamp={faces.round} className="nb-thumb" />
         ) : (
           <div className="nb-cover" style={{ background: nb.cover }}>
             <div className="nb-spine" />
             <div className="nb-label">{nb.title}</div>
           </div>
         )}
+        {picked && <i className="grid-check">{picked.has(nb.id) ? "✓" : ""}</i>}
       </button>
       <div className="nb-meta">
         <div className="nb-title">{nb.title}</div>
         <button
           className="icon-btn small"
+          disabled={!!picked}
           aria-label="Optionen"
           onClick={(e) => {
             const rect = e.currentTarget.getBoundingClientRect();
@@ -571,7 +651,7 @@ export function Library({
     ].filter(Boolean);
     return (
       <div key={f.id} className="nb-card">
-        <button className="folder-btn" onClick={() => (setQuery(""), setFolderId(f.id))} aria-label={`${f.name} öffnen`}>
+        <button className="folder-btn" disabled={!!picked} onClick={() => (setQuery(""), setFolderId(f.id))} aria-label={`${f.name} öffnen`}>
           <span className="folder-tab" style={{ background: color, filter: "brightness(0.9)" }} />
           <span className="folder-body" style={{ background: color }}>
             {nbs.length ? (
@@ -589,6 +669,7 @@ export function Library({
           <div className="nb-title">{f.name}</div>
           <button
             className="icon-btn small"
+            disabled={!!picked}
             aria-label="Ordner-Optionen"
             onClick={(e) => {
               const rect = e.currentTarget.getBoundingClientRect();
@@ -628,7 +709,7 @@ export function Library({
         <div className="lib-title">
           {trash && (
             <nav className="crumbs">
-              <button className="crumb" onClick={() => setTrash(false)}>
+              <button className="crumb" onClick={() => (setPicked(null), setTrash(false))}>
                 <Icon.back /> Dokumente
               </button>
             </nav>
@@ -690,7 +771,28 @@ export function Library({
         </div>
       </header>
 
-      {!empty && !q && !trash && !studying && (
+      {picked && (
+        <div className="lib-quick picking">
+          <button className="btn primary" onClick={() => setPicked(null)}>
+            Fertig
+          </button>
+          <button className="btn" onClick={() => setPicked(chosen.length === onScreen.length ? new Set() : new Set(onScreen.map((n) => n.id)))}>
+            {chosen.length === onScreen.length ? "Keine" : "Alle"}
+          </button>
+          <b>{chosen.length} ausgewählt</b>
+        </div>
+      )}
+      {trash && !picked && trashed.length > 0 && (
+        <div className="lib-quick">
+          <button className="btn" onClick={() => setPicked(new Set())}>
+            <Icon.check /> Auswählen
+          </button>
+          <button className="btn danger" onClick={() => void deleteForGood(trashed)}>
+            <Icon.trash /> Papierkorb leeren
+          </button>
+        </div>
+      )}
+      {!empty && !q && !trash && !studying && !picked && (
         <div className="lib-quick">
           <button className="btn primary" onClick={() => setCreating(true)}>
             <Icon.plus /> Notizbuch
@@ -717,6 +819,11 @@ export function Library({
           >
             <Icon.sort /> {sort === "auto" ? "Sortieren" : SORTS[sort]}
           </button>
+          {items.length > 1 && (
+            <button className="btn" onClick={() => setPicked(new Set())}>
+              <Icon.check /> Auswählen
+            </button>
+          )}
           {!!cards?.all && (
             <button className="btn" onClick={() => setLearning(true)}>
               <Icon.cards /> Karteikarten{cards.due ? ` (${cards.due} fällig)` : ""}
@@ -774,10 +881,10 @@ export function Library({
         {notebooks === null ? null : studying ? (
           <Learn folders={folders} notebooks={all} onOpen={onOpen} onFriends={() => onReceive({ tab: "me" })} />
         ) : trash ? (
-          trashed.length ? (
-            grid(trashed.map(card))
+          binned.length ? (
+            grid(binned.map(card))
           ) : (
-            <p className="hint">Der Papierkorb ist leer.</p>
+            <p className="hint">{trashed.length ? "Nichts gefunden." : "Der Papierkorb ist leer."}</p>
           )
         ) : empty ? (
           <div className="empty">
@@ -825,7 +932,7 @@ export function Library({
             {(recent.length > 0 || favorites.length > 0) && <h3 className="section">Alle Dokumente</h3>}
             {grid(
               <>
-                {!q && (
+                {!q && !picked && (
                   <div className="nb-card">
                     <button
                       className="nb-new"
@@ -908,6 +1015,47 @@ export function Library({
           e.target.value = "";
         }}
       />
+      {picked && (
+        <footer className="grid-bar lib-bar">
+          {trash ? (
+            <>
+              <button disabled={!chosen.length} onClick={() => void withChosen(restore)}>
+                <Icon.undo /> Wiederherstellen
+              </button>
+              <button className="danger" disabled={!chosen.length} onClick={() => void deleteForGood(chosen)}>
+                <Icon.trash /> Endgültig löschen
+              </button>
+            </>
+          ) : (
+            <>
+              <button disabled={!chosen.length} onClick={(e) => moveChosen(e.currentTarget.getBoundingClientRect())}>
+                <Icon.folder /> Verschieben
+              </button>
+              <button disabled={!chosen.length || !!busy} onClick={() => void shareChosen()}>
+                <Icon.share /> Als PDF
+              </button>
+              <button
+                className="danger"
+                disabled={!chosen.length}
+                onClick={() => void withChosen((nb) => (closeTab(nb.id), changeNotebook(nb.id, { trashedAt: Date.now() })), `${many(chosen.length)} im Papierkorb.`)}
+              >
+                <Icon.trash /> Papierkorb
+              </button>
+            </>
+          )}
+        </footer>
+      )}
+      {coloring && (
+        <ColorDialog
+          {...coloring}
+          onClose={() => setColoring(null)}
+          onPick={async (c) => {
+            setColoring(null);
+            await coloring.save(c);
+            void reload();
+          }}
+        />
+      )}
       {menu && <Menu anchor={menu.rect} items={menu.items} onClose={() => setMenu(null)} />}
       {learning && (
         <CardsDialog

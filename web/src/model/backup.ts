@@ -1,16 +1,20 @@
 // Full backup of everything in the app in one file.
-// Layout: "MEGANOT2" | header length (uint32) | JSON header | raw file contents.
+// Layout: "MEGANOT3" | header length (uint32) | JSON header | raw contents.
 // PDFs, images and sound are appended as they are instead of being packed into JSON,
-// so even gigabytes of slides don't have to fit into memory.
-import { db, packPage, unpackPage } from "./db";
+// so even gigabytes of slides don't have to fit into memory. Pages, too, one by one:
+//   JSON length (uint32) | page as JSON, strokes with their number of points | points (float32)
+// "MEGANOT2" had all pages in the header.
+import { db, packPage } from "./db";
 import { cleanCard, cleanElement, cleanExam, cleanFolders, cleanGrade, cleanLesson, cleanNotebook, cleanPage, cleanRecording, cleanSession, cleanTodo, cleanType } from "./sanitize";
 import { flushAll } from "./saver";
+import type { Page } from "./types";
 
-const MAGIC = "MEGANOT2";
+const MAGIC = "MEGANOT3";
+const OLDER = "MEGANOT2";
 const LAST_KEY = "meganotes.lastBackup";
 
 /** where the contents belong; without it: files */
-type Store = "audio" | "cards";
+type Store = "audio" | "cards" | "pages";
 
 interface FileEntry {
   id: string;
@@ -18,6 +22,30 @@ interface FileEntry {
   type: string;
   size: number;
   store?: Store;
+}
+
+function pageBlob(p: Page): Blob {
+  // as they lie in the database; very old ones as lists
+  const packed = p.strokes.map((s) => ((s.points as unknown) instanceof Float32Array ? (s.points as unknown as Float32Array<ArrayBuffer>) : new Float32Array(s.points.flat())));
+  const json = new TextEncoder().encode(JSON.stringify({ ...p, strokes: p.strokes.map((s, i) => ({ ...s, points: packed[i].length / 3 })) }));
+  const len = new DataView(new ArrayBuffer(4));
+  len.setUint32(0, json.length, true);
+  return new Blob([len.buffer, json, ...packed]);
+}
+
+/** Anything can be in there: the result still has to be checked. */
+function readPage(bytes: ArrayBuffer): unknown {
+  const len = new DataView(bytes).getUint32(0, true);
+  const p = JSON.parse(new TextDecoder().decode(new Uint8Array(bytes, 4, len)));
+  const points = new Float32Array(bytes.slice(4 + len));
+  let at = 0;
+  for (const s of list(p?.strokes) as Raw[]) {
+    const n = Number(s?.points);
+    if (!Number.isSafeInteger(n) || n < 0 || at + n * 3 > points.length) throw new Error("points");
+    s.points = Array.from({ length: n }, (_, i) => [points[at + i * 3], points[at + i * 3 + 1], points[at + i * 3 + 2]]);
+    at += n * 3;
+  }
+  return p;
 }
 
 export async function createBackup(): Promise<Blob> {
@@ -39,10 +67,14 @@ export async function createBackup(): Promise<Blob> {
     if (image) add({ id: c.id, name: "", type: image.type, store: "cards" }, image);
     return c;
   });
+  const notebooks = await d.getAll("notebooks");
+  for (const id of await d.getAllKeys("pages")) {
+    const p = await d.get("pages", id);
+    if (p) add({ id, name: "", type: "", store: "pages" }, pageBlob(p));
+  }
   const header = {
     createdAt: new Date().toISOString(),
-    notebooks: await d.getAll("notebooks"),
-    pages: (await d.getAll("pages")).map(unpackPage),
+    notebooks,
     folders: await d.getAll("folders"),
     elements: await d.getAll("elements"),
     audio,
@@ -65,14 +97,14 @@ const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
 const some = <T>(v: T | null): T[] => (v === null ? [] : [v]);
 
 /** Everything except files, checked. Written in one step or not at all. */
-async function writeMeta(h: Raw, extra: { audio: Map<string, Blob>; cards: Map<string, Blob> }) {
-  const pages = list(h.pages).flatMap((p) => some(cleanPage(p)));
+async function writeMeta(h: Raw, extra: { audio: Map<string, Blob>; cards: Map<string, Blob> }, packed?: Page[]) {
+  const pages = packed ?? list(h.pages).flatMap((p) => some(cleanPage(p))).map(packPage);
   const known = new Set(pages.map((p) => p.id));
   const notebooks = list(h.notebooks).flatMap((n) => some(cleanNotebook(n, known)));
   const owners = new Set(notebooks.map((n) => n.id));
   const tx = (await db()).transaction(["notebooks", "pages", "folders", "elements", "audio", "cards", "sessions", "exams", "todos", "lessons", "grades"], "readwrite");
   for (const f of cleanFolders(h.folders)) void tx.objectStore("folders").put(f);
-  for (const p of pages) void tx.objectStore("pages").put(packPage(p));
+  for (const p of pages) void tx.objectStore("pages").put(p);
   for (const n of notebooks) void tx.objectStore("notebooks").put(n);
   for (const e of list(h.elements).flatMap((x) => some(cleanElement(x)))) void tx.objectStore("elements").put(e);
   for (const x of list(h.sessions).flatMap((s) => some(cleanSession(s)))) void tx.objectStore("sessions").put(x);
@@ -97,7 +129,8 @@ export async function restoreBackup(file: File): Promise<{ notebooks: number }> 
   const invalid = () => new Error("Das ist keine vollständige Meganotes-Sicherung.");
   const d = await db();
   const extra = { audio: new Map<string, Blob>(), cards: new Map<string, Blob>() };
-  if ((await file.slice(0, MAGIC.length).text()) === MAGIC) {
+  const magic = await file.slice(0, MAGIC.length).text();
+  if (magic === MAGIC || magic === OLDER) {
     const start = MAGIC.length + 4;
     if (file.size < start) throw invalid();
     const len = new DataView(await file.slice(MAGIC.length, start).arrayBuffer()).getUint32(0, true);
@@ -112,14 +145,33 @@ export async function restoreBackup(file: File): Promise<{ notebooks: number }> 
     let pos = start + len;
     // check completeness before touching anything
     if (!Array.isArray(h?.notebooks) || !files.every(fine) || files.reduce((n, f) => n + f.size, pos) !== file.size) throw invalid();
+    const pages: Page[] = [];
+    if (magic === MAGIC) {
+      // before anything is written, so a broken file changes nothing
+      let at = pos;
+      for (const f of files) {
+        if (f.store === "pages") {
+          try {
+            pages.push(...some(cleanPage(readPage(await file.slice(at, at + f.size).arrayBuffer()))).map(packPage));
+          } catch {
+            throw invalid();
+          }
+        }
+        at += f.size;
+      }
+    }
     for (const f of files) {
+      if (f.store === "pages") {
+        pos += f.size;
+        continue;
+      }
       const type = cleanType(f.type);
       const data = new Blob([await file.slice(pos, pos + f.size).arrayBuffer()], { type });
       pos += f.size;
       if (f.store === "audio" || f.store === "cards") extra[f.store].set(f.id, data);
       else await d.put("files", { id: f.id, name: String(f.name ?? "").slice(0, 300), type, data });
     }
-    return writeMeta(h, extra);
+    return writeMeta(h, extra, magic === MAGIC ? pages : undefined);
   }
   // version 1: plain JSON with base64 files
   let old: Raw;

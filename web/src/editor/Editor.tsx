@@ -438,7 +438,7 @@ export function Editor({
     return () => clearTimeout(t);
   }, [current]);
 
-  const clipKeys = useRef({ copy: (_cut?: boolean) => {}, paste: (_o?: Outside) => {} });
+  const clipKeys = useRef({ copy: (_cut?: boolean) => {}, paste: (_o?: Outside) => {}, ask: () => {} });
   const pasted = useRef(false);
   // keyboard shortcuts (iPad keyboard / desktop)
   useEffect(() => {
@@ -455,7 +455,7 @@ export function Editor({
       } else if (mod && e.key === "v") {
         // other apps' things come with a paste event; some browsers send none if nothing can be typed into
         pasted.current = false;
-        setTimeout(() => !pasted.current && clipKeys.current.paste(), 120);
+        setTimeout(() => !pasted.current && clipKeys.current.ask(), 120);
       } else if ((e.key === "Backspace" || e.key === "Delete") && engineRef.current?.selection) {
         engineRef.current.deleteSelection();
       }
@@ -466,11 +466,15 @@ export function Editor({
       e.preventDefault();
       clipKeys.current.paste(fromTransfer(e.clipboardData));
     };
+    // without this Safari only pastes into text fields
+    const before = (e: Event) => void ((e.target as HTMLElement)?.closest?.("input,textarea") || e.preventDefault());
+    window.addEventListener("beforepaste", before);
     window.addEventListener("keydown", k);
     window.addEventListener("paste", paste);
     return () => {
       window.removeEventListener("keydown", k);
       window.removeEventListener("paste", paste);
+      window.removeEventListener("beforepaste", before);
     };
   }, []);
 
@@ -874,7 +878,7 @@ export function Editor({
     }
   };
 
-  clipKeys.current = { copy: copySelection, paste: (o) => void pasteOutside(o) };
+  clipKeys.current = { copy: copySelection, paste: (o) => void pasteOutside(o), ask: () => void (clip ? pasteClip() : askClipboard()) };
 
   /** Image + text of a page (or a region of it) for the AI. */
   const pageContext = async (page: Page, region?: BBox, liveSnippet = false) => {

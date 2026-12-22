@@ -131,8 +131,21 @@ export function unpackPage(p: Page): Page {
 }
 
 let dbp: Promise<IDBPDatabase<MegaDB>> | null = null;
+let opened: IDBDatabase | null = null;
+
+/** Safari can lose the connection while the app is in the background, not always saying so. */
+function lost() {
+  if (!opened) return false;
+  try {
+    opened.transaction("folders");
+    return false;
+  } catch (e) {
+    return (e as DOMException).name === "InvalidStateError";
+  }
+}
 
 export function db() {
+  if (lost()) dbp = opened = null;
   if (!dbp) {
     dbp = openDB<MegaDB>("meganotes", 11, {
       upgrade(d, oldVersion) {
@@ -172,13 +185,14 @@ export function db() {
       // a newer version of the app wants to upgrade in another tab: let it
       blocking(_cur, _next, ev) {
         (ev.target as IDBDatabase).close();
-        dbp = null;
+        dbp = opened = null;
       },
       terminated() {
-        dbp = null;
+        dbp = opened = null;
       },
     }).then((d) => {
-      trackChanges(unwrap(d));
+      opened = unwrap(d);
+      trackChanges(opened);
       return d;
     });
     dbp.catch(() => (dbp = null));
@@ -279,6 +293,36 @@ export async function getPages(nb: Notebook): Promise<Page[]> {
 export async function getPage(id: string) {
   const p = await (await db()).get("pages", id);
   return p && unpackPage(p);
+}
+
+export interface Face {
+  width: number;
+  height: number;
+  paper: string;
+}
+const known = new Map<string, { stamp: string; face: Face | null }>();
+
+/** The notebooks that start with a page of a PDF, by id. Reads a few at a time and keeps nothing of the ink. */
+export async function getFaces(list: Notebook[]): Promise<Map<string, Face>> {
+  const d = await db();
+  const out = new Map<string, Face>();
+  const queue = [...list];
+  const worker = async () => {
+    for (let nb; (nb = queue.shift()); ) {
+      const id = nb.pageIds[0];
+      if (!id) continue;
+      const stamp = `${id}:${nb.updatedAt}`;
+      let k = known.get(nb.id);
+      if (k?.stamp !== stamp) {
+        const p = await d.get("pages", id);
+        k = { stamp, face: p?.pdf && !p.pdf.repeat ? { width: p.width, height: p.height, paper: p.paper } : null };
+        known.set(nb.id, k);
+      }
+      if (k.face) out.set(nb.id, k.face);
+    }
+  };
+  await Promise.all([worker(), worker(), worker(), worker()]);
+  return out;
 }
 
 export async function savePage(p: Page) {

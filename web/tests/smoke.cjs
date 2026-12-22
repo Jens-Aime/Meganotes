@@ -1035,7 +1035,7 @@ const tests = {
     ok((await p.textContent(".grade-big strong")) === "2,30", "eine Note");
     await p.click(".grade-big >> text=Note");
     await add("5");
-    ok((await p.textContent(".grade-big strong")) === "3,20", "Schnitt: " + (await p.textContent(".grade-big strong")));
+    await p.waitForSelector(".grade-big strong:has-text('3,20')");
     eq(await p.locator(".grade-next li span").allTextContents(), ["2,65", "2,90", "3,15", "3,40", "3,65", "3,90"], "Aussicht");
     await p.click(".grade-next >> text=× 3");
     ok((await p.textContent(".grade-next li span")) === "2,10", "Aussicht mit Gewicht");
@@ -1233,10 +1233,11 @@ const tests = {
     await p.context().grantPermissions(process.env.BROWSER === "webkit" ? ["clipboard-read"] : ["clipboard-read", "clipboard-write"], { origin: new URL(BASE).origin });
     await newNotebook(p, "Ablage");
     const items = () => p.evaluate(() => (window.__engine.pages[0].items ?? []).map((i) => [i.type, i.text ?? null]));
-    const wait = (n) => p.waitForFunction((n) => (window.__engine.pages[0].items ?? []).length === n, n);
+    const wait = (n) => p.waitForFunction((n) => (window.__engine.pages[0].items ?? []).length === n, n).catch(async () => ok(false, `${JSON.stringify(await items())} statt ${n}, Ereignisse: ${await p.evaluate(() => window.__clip)}`));
+    await p.evaluate(() => { window.__clip = []; for (const n of ["keydown", "beforepaste", "paste"]) window.addEventListener(n, (e) => window.__clip.push(n + (e.key ? " " + e.key : "")), true); });
     // text from outside
     await p.evaluate(() => navigator.clipboard.writeText("Aus dem Buch"));
-    await p.keyboard.press("Control+v");
+    await p.keyboard.press("ControlOrMeta+v");
     await wait(1);
     // a picture from outside, through the menu
     await p.evaluate(async () => {
@@ -2106,6 +2107,103 @@ z.close()`;
     await p.waitForSelector(".title-btn:has-text('Analysis')");
   },
 
+  async "Verbindung zum Speicher verloren: es wird trotzdem gesichert"(p) {
+    await newNotebook(p);
+    await drag(p, line(200, 300, 400, 300));
+    await p.waitForTimeout(1200);
+    await p.evaluate(async () => (await window.__sync.db()).close());
+    await drag(p, line(200, 400, 400, 400));
+    await p.waitForTimeout(1500);
+    eq(await p.locator(".save-error").count(), 0, "Meldung");
+    await p.reload();
+    await inEditor(p);
+    eq((await page0(p)).s.length, 2, "Striche");
+  },
+
+  async "Speicher voll: Antippen bleibt nicht ohne Antwort"(p) {
+    await newNotebook(p, "Alt");
+    await library(p);
+    await p.waitForTimeout(500);
+    await p.evaluate(() => {
+      const put = IDBObjectStore.prototype.put;
+      IDBObjectStore.prototype.put = function (...a) {
+        if (window.__full && this.name === "notebooks") throw new DOMException("voll", "QuotaExceededError");
+        return put.apply(this, a);
+      };
+      window.__full = true;
+    });
+    const rename = async () => {
+      await p.click("[aria-label=Optionen]");
+      await p.click(".menu >> text=Umbenennen");
+      await p.fill(".question input", "Neu");
+      await p.click(".question >> text=Sichern");
+    };
+    await rename();
+    await p.waitForSelector(".question >> text=Der Speicher ist voll");
+    await p.click(".question >> text=OK");
+    await p.evaluate(() => void (window.__full = false));
+    await rename();
+    await p.waitForSelector("[aria-label='Neu öffnen']");
+    // in the background nothing pops up
+    await p.waitForTimeout(100);
+    await p.evaluate(() => {
+      performance.now = ((o) => () => o() + 60_000)(performance.now.bind(performance));
+      void Promise.reject(new Error("x"));
+    });
+    await p.waitForTimeout(200);
+    eq(await p.locator(".question").count(), 0, "Fenster ohne Antippen");
+    p.expected("voll", "x");
+  },
+
+  async "Bibliothek: mehrere Hefte auswählen, verschieben, als PDF, löschen, Farben ändern"(p) {
+    await importPdfs(p, ["Blatt 10.pdf", "Blatt 2.pdf", "Blatt 1.pdf"]);
+    await p.waitForFunction(() => document.querySelectorAll(".nb-card .nb-title").length >= 3);
+    const pickAll = async (...names) => {
+      await p.click("text=Auswählen");
+      for (const n of names) await p.click(`[aria-label='${n} öffnen']`);
+    };
+    await pickAll("Blatt 1", "Blatt 2");
+    await p.waitForSelector("text=2 ausgewählt");
+    const [zip] = await Promise.all([p.waitForEvent("download"), p.click("text=Als PDF")]);
+    await zip.saveAs(file("auswahl.zip"));
+    const names = require("child_process").execFileSync("python3", ["-I", "-c", "import sys,zipfile;print(','.join(zipfile.ZipFile(sys.argv[1]).namelist()))", file("auswahl.zip")]).toString().trim();
+    eq(names, "Blatt 1.pdf,Blatt 2.pdf", "ZIP");
+    await p.waitForSelector(".lib-bar", { state: "detached" });
+    // into a new folder at once
+    await pickAll("Blatt 1", "Blatt 2");
+    await p.click(".lib-bar >> text=Verschieben");
+    await p.click(".menu >> text=Neuer Ordner");
+    await p.fill(".question input", "Übungen");
+    await p.click(".question >> text=Sichern");
+    await p.waitForSelector("text=2 Hefte");
+    eq(await titles(p), ["Übungen", "Blatt 10"], "nach dem Verschieben");
+    // color of the folder and of a cover
+    await p.click("[aria-label=Ordner-Optionen]");
+    await p.click(".menu >> text=Farbe");
+    await p.click(".swatches.pick button >> nth=4");
+    await p.waitForFunction(() => getComputedStyle(document.querySelector(".folder-body")).backgroundColor === "rgb(154, 130, 207)");
+    await p.click("[aria-label='Übungen öffnen']");
+    await p.click("text=Auswählen");
+    await p.click(".picking >> text=Alle");
+    await p.click(".lib-bar >> text=Papierkorb");
+    await p.waitForSelector("text=Dieser Ordner ist noch leer.");
+    await p.click(".crumb-link");
+    await p.click("text=Papierkorb (2)");
+    // the search works here, too, and only what can be seen is chosen
+    await pickAll("Blatt 1", "Blatt 2");
+    await p.fill("[placeholder=Suchen]", "blatt 2");
+    await p.waitForSelector("text=1 ausgewählt");
+    await p.click(".lib-bar >> text=Wiederherstellen");
+    await p.fill("[placeholder=Suchen]", "");
+    await p.waitForFunction(() => document.querySelectorAll(".nb-card").length === 1);
+    eq(await titles(p), ["Blatt 1"], "im Papierkorb");
+    await p.click("text=Papierkorb leeren");
+    await p.click(".question button:has-text('Löschen')");
+    await p.waitForSelector("text=Der Papierkorb ist leer.");
+    await p.click(".crumb");
+    await p.waitForSelector("text=1 Heft");
+  },
+
   async "Papierkorb: auch das einzige Heft lässt sich zurückholen"(p) {
     await newNotebook(p, "Einziges");
     await library(p);
@@ -2502,7 +2600,16 @@ z.close()`;
     await p.click("text=Sicherung erstellen");
     const [dl] = await Promise.all([p.waitForEvent("download"), p.click("text=Sicherung speichern")]);
     await dl.saveAs(file("b.meganotes"));
-    fs.writeFileSync(file("halb.meganotes"), fs.readFileSync(file("b.meganotes")).subarray(0, -50));
+    const whole = fs.readFileSync(file("b.meganotes"));
+    fs.writeFileSync(file("halb.meganotes"), whole.subarray(0, -50));
+    // a page that claims more points than there are
+    const bad = Buffer.from(whole);
+    const at = bad.indexOf('"points":');
+    ok(at > 0, "keine Seite in der Sicherung");
+    bad.write("9", at + 9);
+    fs.writeFileSync(file("kaputt.meganotes"), bad);
+    const ink = (p) => p.evaluate(async () => { const l = await (await window.__sync.db()).getAll("pages"); return JSON.stringify(l.map((x) => [x.id, x.width, x.items ?? [], x.strokes.map((s) => [s.id, s.kind, s.pen, s.color, s.size, [...s.points]])]).sort()); });
+    const inkBefore = await ink(p);
     const ctx = await b.newContext();
     const q = await ctx.newPage();
     const msgs = [];
@@ -2512,7 +2619,13 @@ z.close()`;
     await pick(q, () => q.click("text=Sicherung einspielen"), "halb.meganotes");
     await q.waitForTimeout(400);
     ok(msgs.some((m) => m.includes("keine vollständige")), "abgeschnittene Sicherung angenommen");
+    msgs.length = 0;
+    await pick(q, () => q.click("text=Sicherung einspielen"), "kaputt.meganotes");
+    await q.waitForTimeout(400);
+    eq([msgs.at(-1).includes("keine vollständige"), await ink(q)], [true, "[]"], "kaputte Seite");
     await pick(q, () => q.click("text=Sicherung einspielen"), "b.meganotes");
+    await q.waitForSelector("[aria-label='gedreht öffnen']");
+    eq(await ink(q), inkBefore, "Schrift nach dem Übertragen");
     await q.click("[aria-label='gedreht öffnen']");
     await inEditor(q);
     ok((await q.evaluate(() => window.__engine.pages[1].strokes.length)) === 1, "Striche fehlen");
@@ -2683,6 +2796,7 @@ z.close()`;
       p.setDefaultTimeout(12000);
       const errors = [];
       p.on("pageerror", (e) => errors.push(e.message));
+      p.expected = (...m) => m.forEach((x) => ok(errors.includes(x) && errors.splice(errors.indexOf(x), 1), "Fehler blieb aus: " + x));
       try {
         await p.goto(BASE);
         await p.waitForSelector(".library");
