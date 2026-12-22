@@ -55,6 +55,16 @@ function distToSegmentSq(px: number, py: number, ax: number, ay: number, bx: num
 }
 
 /** Does a circle at (x,y) with radius r touch the stroke? */
+/** Does the line come back to where it began, so that it has an inside? */
+export function isClosed({ points: p, size }: Pick<Stroke, "points" | "size">) {
+  if (p.length < 4) return false;
+  const gap = Math.hypot(p[0][0] - p[p.length - 1][0], p[0][1] - p[p.length - 1][1]);
+  const xs = p.map((q) => q[0]),
+    ys = p.map((q) => q[1]);
+  const extent = Math.max(Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys));
+  return extent > 4 && gap <= Math.max(size * 1.5, extent * 0.12);
+}
+
 export function hitStroke(s: Stroke, x: number, y: number, r: number): boolean {
   const b = strokeBBox(s);
   if (x < b.x - r || x > b.x + b.w + r || y < b.y - r || y > b.y + b.h + r) return false;

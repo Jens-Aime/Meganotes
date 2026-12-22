@@ -18,9 +18,9 @@ import {
 } from "pdf-lib";
 import { getFile } from "../model/db";
 import type { Notebook, Page, PageItem } from "../model/types";
-import { HIGHLIGHT_ALPHA, isDark, strokeSvg } from "../ink/render";
+import { FILL_ALPHA, HIGHLIGHT_ALPHA, insideSvg, isDark, strokeSvg } from "../ink/render";
 import { templateShapes } from "../ink/templates";
-import { LINE_HEIGHT, TEXT_PAD, drawTextItem, itemBox, wrapText } from "../ink/items";
+import { LINE_HEIGHT, TEXT_PAD, boxRadius, drawTextItem, itemBox, wrapText } from "../ink/items";
 import { renderPageImage } from "../ink/pageRender";
 import { HEFT_FILE, pdfPageTransform, renderPdfPage } from "./pdf";
 
@@ -70,13 +70,13 @@ function turn(out: PDFPage, it: PageItem, h: number) {
   out.pushOperators(pushGraphicsState(), concatTransformationMatrix(c, s, -s, c, cx - c * cx + s * cy, cy - s * cx - c * cy));
 }
 
-async function drawItemsPdf(doc: PDFDocument, out: PDFPage, page: Page, font: PDFFont) {
+async function drawItemsPdf(doc: PDFDocument, out: PDFPage, page: Page, font: PDFFont, bold: PDFFont) {
   const h = page.height;
   const ordered = [...(page.items ?? [])].sort((a, b) => (a.type === "image" ? 0 : 1) - (b.type === "image" ? 0 : 1));
   for (const it of ordered) {
     if (it.type === "tape") continue; // on top of the ink, see drawTapes
     turn(out, it, h);
-    await drawItemPdf(doc, out, it, h, font);
+    await drawItemPdf(doc, out, it, h, it.type === "text" && it.bold ? bold : font);
     out.pushOperators(popGraphicsState());
   }
 }
@@ -103,11 +103,19 @@ async function drawItemPdf(doc: PDFDocument, out: PDFPage, it: Exclude<PageItem,
         out.drawImage(img, { x: b.x, y: h - b.y - b.h, width: b.w, height: b.h });
         return;
       }
+      if (it.bg) {
+        const { h: bh } = itemBox(it),
+          r = boxRadius(it),
+          w = it.w;
+        out.drawSvgPath(`M${r} 0H${w - r}Q${w} 0 ${w} ${r}V${bh - r}Q${w} ${bh} ${w - r} ${bh}H${r}Q0 ${bh} 0 ${bh - r}V${r}Q0 0 ${r} 0Z`, { x: it.x, y: h - it.y, color: parseColor(it.bg).color, borderWidth: 0 });
+      }
       const { color, alpha } = parseColor(it.color);
-      lines.forEach((line, i) => {
+      lines.forEach((l, i) => {
+        const line = it.align ? l.trim() : l;
         if (!line) return;
+        const free = it.align ? it.w - TEXT_PAD * 2 - font.widthOfTextAtSize(line, it.size) : 0;
         const baseline = it.y + TEXT_PAD + i * it.size * LINE_HEIGHT + it.size * 0.1 + it.size * 0.82;
-        out.drawText(line, { x: it.x + TEXT_PAD, y: h - baseline, size: it.size, font, color, opacity: alpha });
+        out.drawText(line, { x: it.x + TEXT_PAD + (it.align === "center" ? free / 2 : free), y: h - baseline, size: it.size, font, color, opacity: alpha });
       });
     }
 }
@@ -116,6 +124,10 @@ function drawInk(out: PDFPage, page: Page) {
   const h = page.height;
   const hl = page.strokes.filter((s) => s.kind === "highlighter");
   const pens = page.strokes.filter((s) => s.kind === "pen");
+  for (const s of pens) {
+    const inside = insideSvg(s);
+    if (inside) out.drawSvgPath(inside, { x: 0, y: h, color: parseColor(s.color).color, opacity: FILL_ALPHA, borderWidth: 0 });
+  }
   for (const s of hl) {
     const { color } = parseColor(s.color);
     out.drawSvgPath(strokeSvg(s), { x: 0, y: h, color, opacity: HIGHLIGHT_ALPHA, blendMode: BlendMode.Multiply, borderWidth: 0 });
@@ -144,6 +156,7 @@ export async function exportPdf(nb: Notebook, pages: Page[], heft?: Uint8Array):
   out.setCreator("Meganotes");
   const sources = new Map<string, PDFDocument | null>();
   const font = await out.embedFont(StandardFonts.Helvetica);
+  const bold = await out.embedFont(StandardFonts.HelveticaBold);
 
   for (const [index, page] of pages.entries()) {
     let target: PDFPage;
@@ -196,7 +209,7 @@ export async function exportPdf(nb: Notebook, pages: Page[], heft?: Uint8Array):
       }
       for (const t of labels) target.drawText(t.text, { x: t.x, y: page.height - t.y, size: t.size, font, color: parseColor(t.color).color });
     }
-    await drawItemsPdf(out, target, page, font);
+    await drawItemsPdf(out, target, page, font, bold);
     drawInk(target, page);
     for (const it of page.items ?? []) {
       if (it.type !== "tape" || it.open) continue;

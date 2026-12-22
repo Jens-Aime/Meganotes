@@ -330,6 +330,27 @@ export const Icon = {
       <path d="M8.5 6v12M15.5 6v12" />
     </I>
   ),
+  alignLeft: () => (
+    <I>
+      <path d="M4 6h16M4 10h10M4 14h16M4 18h10" />
+    </I>
+  ),
+  alignCenter: () => (
+    <I>
+      <path d="M4 6h16M7 10h10M4 14h16M7 18h10" />
+    </I>
+  ),
+  alignRight: () => (
+    <I>
+      <path d="M4 6h16M10 10h10M4 14h16M10 18h10" />
+    </I>
+  ),
+  fill: () => (
+    <I>
+      <path d="M12 3.5c3.4 4 6 7 6 10.2a6 6 0 01-12 0C6 10.5 8.600 7.5 12 3.500z" />
+      <path d="M6.300 14.500h11.400a5.800 5.800 0 01-11.400 0z" fill="currentColor" stroke="none" />
+    </I>
+  ),
   scan: () => (
     <I>
       <path d="M4 8V5.5A1.5 1.5 0 015.5 4H8M16 4h2.5A1.5 1.5 0 0120 5.5V8M20 16v2.5a1.5 1.5 0 01-1.5 1.5H16M8 20H5.5A1.5 1.5 0 014 18.5V16" />

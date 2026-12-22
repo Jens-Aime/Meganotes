@@ -1403,13 +1403,13 @@ export function Editor({
               engine={engineRef.current}
               pageId={editingText.pageId}
               item={editingText.item}
-              onDone={(text) => {
+              onDone={(now) => {
                 const e = engineRef.current;
                 const ed = editingText;
                 setEditingText((cur) => (cur?.item.id === ed.item.id ? null : cur));
                 if (!e) return;
                 e.endEditing(ed.item.id);
-                if (text.trim()) e.upsertItem(ed.pageId, { ...ed.item, text: text.replace(/\s+$/, "") });
+                if (now.text.trim()) e.upsertItem(ed.pageId, { ...now, text: now.text.replace(/\s+$/, "") });
                 else if (!ed.isNew) e.removeItem(ed.pageId, ed.item.id);
               }}
             />
@@ -1482,6 +1482,7 @@ export function Editor({
           onClose={() => setSelMore(null)}
           items={[
             ...(selectedImage() ? [{ label: "Zuschneiden", icon: <Icon.crop />, onClick: () => void startCrop() }] : []),
+            ...((f) => (f && f !== "no" ? [{ label: f === "full" ? "Füllung entfernen" : "Ausfüllen", icon: <Icon.fill />, onClick: () => engineRef.current?.fillSelection(f === "empty") }] : []))(engineRef.current?.fillable),
             ...(narrow ? [{ label: "Duplizieren", icon: <Icon.copy />, onClick: () => engineRef.current?.duplicateSelection() }] : []),
             { label: "In Text umwandeln", icon: <Icon.text />, onClick: () => void selectionToText() },
             { label: "Karteikarte daraus machen", icon: <Icon.cards />, onClick: () => void cardFromSelection() },

@@ -13,10 +13,14 @@ function mctx() {
   return measureCtx;
 }
 
+const fontOf = (t: Pick<TextItem, "size" | "bold">) => `${t.bold ? "700 " : ""}${t.size}px ${TEXT_FONT}`;
+/** corners of the box behind a text */
+export const boxRadius = (t: TextItem) => Math.min(6, t.size * 0.4);
+
 /** Wrap text into lines that fit the box width (measured in points). */
-export function wrapText(t: Pick<TextItem, "text" | "size" | "w">): string[] {
+export function wrapText(t: Pick<TextItem, "text" | "size" | "w" | "bold">): string[] {
   const ctx = mctx();
-  ctx.font = `${t.size}px ${TEXT_FONT}`;
+  ctx.font = fontOf(t);
   const maxW = Math.max(10, t.w - TEXT_PAD * 2);
   const out: string[] = [];
   for (const para of t.text.split("\n")) {
@@ -190,11 +194,33 @@ function drawImageItem(ctx: CanvasRenderingContext2D, it: ImageItem, onReady?: (
 export function drawTextItem(ctx: CanvasRenderingContext2D, it: TextItem) {
   const lines = wrapText(it);
   ctx.save();
+  if (it.bg) {
+    ctx.fillStyle = it.bg;
+    ctx.beginPath();
+    ctx.roundRect(it.x, it.y, it.w, lines.length * it.size * LINE_HEIGHT + TEXT_PAD * 2, boxRadius(it));
+    ctx.fill();
+  }
   ctx.fillStyle = it.color;
-  ctx.font = `${it.size}px ${TEXT_FONT}`;
+  ctx.font = fontOf(it);
   ctx.textBaseline = "top";
-  lines.forEach((l, i) => ctx.fillText(l, it.x + TEXT_PAD, it.y + TEXT_PAD + i * it.size * LINE_HEIGHT + it.size * 0.1));
+  ctx.textAlign = it.align ?? "left";
+  const x = it.align === "center" ? it.x + it.w / 2 : it.align === "right" ? it.x + it.w - TEXT_PAD : it.x + TEXT_PAD;
+  lines.forEach((l, i) => ctx.fillText(it.align ? l.trim() : l, x, it.y + TEXT_PAD + i * it.size * LINE_HEIGHT + it.size * 0.1));
   ctx.restore();
+}
+
+/** How much higher the page puts a line than a text field of the browser does. */
+export function lineShift(t: TextItem) {
+  const ctx = mctx();
+  ctx.font = fontOf(t);
+  ctx.textBaseline = "top";
+  const top = ctx.measureText("x").fontBoundingBoxAscent;
+  ctx.textBaseline = "alphabetic";
+  const m = ctx.measureText("x");
+  const { fontBoundingBoxAscent: up, fontBoundingBoxDescent: down } = m;
+  // where the letters stand: (line − font) / 2 in a text field, `top` in drawTextItem
+  const shift = (t.size * LINE_HEIGHT - up - down) / 2 + up - (t.size * 0.1 + (up - top));
+  return Number.isFinite(shift) ? shift : 0;
 }
 
 /** Prepare a picked image file: downscale big photos and store as JPEG/PNG. */

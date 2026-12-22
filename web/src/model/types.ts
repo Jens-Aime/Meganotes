@@ -21,6 +21,8 @@ export interface Stroke {
   res?: number;
   /** clean geometric shape: keep it exactly as it is */
   shape?: boolean;
+  /** the inside of a closed shape is tinted in its colour */
+  fill?: boolean;
   /** broken line */
   dash?: "dash" | "dot";
   /** when it was written (ms), to follow along with an audio recording */
@@ -52,6 +54,10 @@ export interface TextItem {
   text: string;
   size: number; // font size in points
   color: string;
+  bold?: boolean;
+  align?: "center" | "right";
+  /** colour of the box behind the text */
+  bg?: string;
   /** clockwise rotation around the centre, in radians */
   rot?: number;
 }

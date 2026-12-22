@@ -1176,6 +1176,57 @@ const tests = {
     eq((await item()).fileId, before.fileId, "Rückgängig");
   },
 
+  async "Text: fett, zentriert, größer, mit Kasten, auch im PDF"(p) {
+    await newNotebook(p, "Text");
+    await p.click("[aria-label=Text]");
+    const box = await p.locator(".canvas-host").boundingBox();
+    await p.mouse.click(box.x + 200, box.y + 200);
+    await p.waitForSelector("textarea.text-editor");
+    await p.keyboard.type("Satz des Pythagoras");
+    for (const b of ["Fett", "Größer", "Linksbündig", "Hintergrund #fff3b0"]) await p.click(`.text-bar [aria-label='${b}']`);
+    await p.keyboard.type("!"); // still writing
+    ok(await p.evaluate(() => document.activeElement.matches("textarea.text-editor")), "Eingabe verloren");
+    await p.mouse.click(box.x + 200, box.y + 480);
+    await p.waitForFunction(() => window.__engine.pages[0].items?.length);
+    const t = await p.evaluate(() => window.__engine.pages[0].items[0]);
+    eq([t.text, t.bold, t.align, t.bg, t.size > 14], ["Satz des Pythagoras!", true, "center", "#fff3b0", true], "Text");
+    await exportAll(p, "text.pdf");
+    const { PDFDocument } = require("pdf-lib");
+    const doc = await PDFDocument.load(fs.readFileSync(file("text.pdf")));
+    ok(doc.context.enumerateIndirectObjects().some(([, o]) => String(o).includes("/Helvetica-Bold")), "PDF nicht fett");
+    if (process.env.KEEP) fs.copyFileSync(file("text.pdf"), process.env.KEEP);
+  },
+
+  async "Form ausfüllen und wieder leeren"(p) {
+    await newNotebook(p, "Füllen");
+    await p.evaluate(() => {
+      const e = window.__engine;
+      const ring = Array.from({ length: 41 }, (_, i) => [200 + 60 * Math.cos((i * Math.PI) / 20), 200 + 60 * Math.sin((i * Math.PI) / 20), 0.5]);
+      const stroke = (id, points, more) => ({ id, kind: "pen", pen: "ballpoint", color: "#d03030", size: 2, points, shape: true, ...more });
+      e.change(e.pages[0].id, { strokes: [stroke("ring", ring), stroke("strich", [[80, 300, 0.5], [300, 300, 0.5]])] });
+    });
+    await p.click("[aria-label=Lasso]");
+    const all = (ids) => p.evaluate((ids) => window.__engine.selectIds(window.__engine.pages[0].id, new Set(ids)), ids);
+    await all(["ring", "strich"]);
+    await p.click("[aria-label='Mehr für die Auswahl']");
+    await p.click("text=Ausfüllen");
+    eq((await page0(p)).s.map((s) => !!s.fill), [true, false], "gefüllt");
+    const middle = () => p.evaluate(() => { const e = window.__engine; const c = document.querySelector(".canvas-host canvas"); const k = c.width / c.getBoundingClientRect().width; const q = e.toScreen(e.pages[0].id, { x: 200, y: 195, w: 1, h: 1 }); return [...c.getContext("2d").getImageData(q.x * k, q.y * k, 1, 1).data].slice(0, 3); });
+    await p.waitForTimeout(300);
+    const [r, g] = await middle();
+    ok(r > 230 && g < 225, "nicht getönt: " + r + " " + g);
+    await exportAll(p, "voll.pdf");
+    await all(["strich"]);
+    await p.click("[aria-label='Mehr für die Auswahl']");
+    ok(!(await p.locator("text=Ausfüllen").count()), "Linie lässt sich füllen");
+    await p.keyboard.press("Escape");
+    await p.mouse.click(5, 400);
+    await all(["ring"]);
+    await p.click("[aria-label='Mehr für die Auswahl']");
+    await p.click("text=Füllung entfernen");
+    eq((await page0(p)).s.map((s) => "fill" in s), [false, false], "geleert");
+  },
+
   async "Tabelle einfügen: Größe ziehen, Linien bleiben einzeln"(p) {
     await newNotebook(p, "Tabelle");
     await p.click("[aria-label=Einfügen]");

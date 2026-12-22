@@ -1,3 +1,4 @@
+import { isClosed } from "./geometry";
 import type { Page, Stroke } from "../model/types";
 import { templateShapes } from "./templates";
 import { polygonsToPath, polygonsToSvg, strokePolygons } from "./stroke";
@@ -20,7 +21,26 @@ export function strokePath(s: Stroke): Path2D {
 export const HIGHLIGHT_ALPHA = 0.38;
 
 /** Draw strokes. ctx must already be in page coordinates. */
+export const FILL_ALPHA = 0.2;
+const insides = new WeakMap<Stroke, string>();
+/** The inside of a filled shape as an SVG path, "" if it has none (any more). */
+export function insideSvg(s: Stroke): string {
+  if (!s.fill || s.kind !== "pen") return "";
+  let d = insides.get(s);
+  if (d === undefined) insides.set(s, (d = isClosed(s) ? `M${s.points.map(([x, y]) => `${+x.toFixed(2)} ${+y.toFixed(2)}`).join("L")}Z` : ""));
+  return d;
+}
+
 export function drawStrokes(ctx: CanvasRenderingContext2D, strokes: Stroke[], dark = false) {
+  for (const s of strokes) {
+    const inside = insideSvg(s);
+    if (!inside) continue;
+    ctx.save();
+    ctx.globalAlpha = FILL_ALPHA;
+    ctx.fillStyle = s.color;
+    ctx.fill(new Path2D(inside));
+    ctx.restore();
+  }
   // highlighter under the ink, like a real marker
   const hl = strokes.filter((s) => s.kind === "highlighter");
   if (hl.length) {

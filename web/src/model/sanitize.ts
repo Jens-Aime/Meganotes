@@ -36,6 +36,7 @@ export function cleanStroke(v: unknown): Stroke | null {
     ...(s.sim ? { sim: true } : {}),
     ...(s.res !== undefined ? { res: num(s.res, 0.01, 50, 0.6) } : {}),
     ...(s.shape ? { shape: true } : {}),
+    ...(s.fill ? { fill: true } : {}),
     ...(s.dash === "dash" || s.dash === "dot" ? { dash: s.dash } : {}),
     ...(s.t !== undefined ? { t: time(s.t) } : {}),
   };
@@ -47,7 +48,7 @@ export function cleanItem(v: unknown): PageItem | null {
   if (!key) return null;
   const at = { id: key, x: num(i.x, -FAR, FAR, 0), y: num(i.y, -FAR, FAR, 0), w: num(i.w, 1, FAR, 100), ...(i.rot ? { rot: num(i.rot, -10, 10, 0) } : {}) };
   const h = num(i.h, 1, FAR, 100);
-  if (i.type === "text") return { ...at, type: "text", text: text(i.text, 50000), size: num(i.size, 1, 500, 16), color: color(i.color) };
+  if (i.type === "text") return { ...at, type: "text", text: text(i.text, 50000), size: num(i.size, 1, 500, 16), color: color(i.color), ...(i.bold ? { bold: true } : {}), ...(i.align === "center" || i.align === "right" ? { align: i.align } : {}), ...(i.bg ? { bg: color(i.bg, "#fff3b0") } : {}) };
   if (i.type === "tape") return { ...at, type: "tape", h, color: color(i.color, "#f2a65a"), ...(i.open ? { open: true } : {}) };
   const fileId = id(i.fileId);
   return i.type === "image" && fileId ? { ...at, type: "image", h, fileId } : null;

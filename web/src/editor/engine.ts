@@ -9,7 +9,7 @@ import { uid } from "../model/ids";
 import { HAND_SLOP, HAND_TAPS, logInput, nearHand, PALM, PEN_BUSY, PEN_RECENT, PINCH_SLOP, restZoom, type Sample, SLOP, speed } from "./gestures";
 import { drawLiveStroke, drawStrokes, drawTemplate, isDark } from "../ink/render";
 import { drawPageContent, renderBase, renderInk } from "../ink/pageRender";
-import { connected, hitStroke, strokeBBox, strokeCrossed, strokeInLasso, unionBBox, pointInPolygon, type BBox } from "../ink/geometry";
+import { connected, hitStroke, isClosed, strokeBBox, strokeCrossed, strokeInLasso, unionBBox, pointInPolygon, type BBox } from "../ink/geometry";
 import { drawItems, drawTape, drawTapes, hitItem, itemBBox, itemBox } from "../ink/items";
 import { renderPdfRegion } from "../pdf/pdf";
 import { calendarTap } from "../ink/templates";
@@ -1271,6 +1271,25 @@ export class NoteEngine {
     const page = this.selectionPage();
     const ids = this.selection?.ids;
     return !!page && !!ids && (page.strokes.some((s) => ids.has(s.id)) || (page.items ?? []).some((i) => i.type !== "image" && ids.has(i.id)));
+  }
+
+  /** Are there closed shapes in the selection, and are they all filled? */
+  get fillable(): "no" | "empty" | "full" {
+    const ids = this.selection?.ids;
+    const closed = this.selectionPage()?.strokes.filter((s) => ids?.has(s.id) && s.kind === "pen" && isClosed(s)) ?? [];
+    return !closed.length ? "no" : closed.every((s) => s.fill) ? "full" : "empty";
+  }
+  fillSelection(fill: boolean) {
+    const page = this.selectionPage();
+    const ids = this.selection?.ids;
+    if (!page || !ids) return;
+    this.change(page.id, {
+      strokes: page.strokes.map((s) => {
+        if (!ids.has(s.id) || s.kind !== "pen" || !isClosed(s)) return s;
+        const { fill: _, ...rest } = s;
+        return fill ? { ...rest, fill } : rest;
+      }),
+    });
   }
 
   recolorSelection(color: string) {

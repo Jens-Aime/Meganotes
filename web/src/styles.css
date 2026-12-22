@@ -4773,3 +4773,52 @@ body:has(.teacher-bar, .player, .grid-bar) .rec-pill {
     max-height: 18vh;
   }
 }
+
+/* ------------------------------------------------ writing a text */
+.text-bar {
+  position: absolute;
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px;
+  border-radius: 12px;
+  background: var(--surface);
+  box-shadow: 0 0 0 1px var(--border), var(--shadow);
+}
+.text-bar button {
+  width: 36px;
+  height: 36px;
+  border-radius: 9px;
+  display: grid;
+  place-items: center;
+  font-size: 18px;
+}
+.text-bar small {
+  font-size: 13px;
+}
+.text-bar button.active:not(.text-box) {
+  background: var(--accent-soft, color-mix(in srgb, var(--accent) 16%, transparent));
+  color: var(--accent);
+}
+.text-bar > i {
+  width: 1px;
+  height: 22px;
+  background: var(--border);
+  margin: 0 4px;
+}
+.text-bar .text-box {
+  width: 30px;
+}
+.text-box span {
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.18);
+}
+.text-box span.none {
+  background: linear-gradient(135deg, transparent 46%, #d33 46%, #d33 54%, transparent 54%), #fff;
+}
+.text-box.active span {
+  box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--accent);
+}
