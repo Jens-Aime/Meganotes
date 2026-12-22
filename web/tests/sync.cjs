@@ -45,7 +45,9 @@ async function device(b, s, sync, guest = false) {
   s.contexts.push(ctx);
   if (!guest) await ctx.addCookies([{ name: "mega", value: await s.cookie, url: s.url }]);
   const p = await ctx.newPage();
-  p.on("pageerror", (e) => errors.push(e.stack.split("\n").slice(0, 6).join(" | ")));
+  // WebKit reports every request that a reload or going offline breaks off
+  const broken = /^(Fetch API|EventSource) cannot load \S+\/api\/\S+ due to access control checks|^Cache API operation failed: Context is stopped/;
+  p.on("pageerror", (e) => broken.test(e.message) || errors.push((e.stack || `${e.name}: ${e.message}`).split("\n").slice(0, 6).join(" | ")));
   await answer(p);
   if (sync) await p.addInitScript((code) => localStorage.getItem("meganotes.sync.v1") ?? localStorage.setItem("meganotes.sync.v1", JSON.stringify({ code })), sync);
   await visit(p, s.url);
@@ -157,14 +159,17 @@ const write = (p, x, y) =>
 const strokes = (p, i = 0) => p.evaluate((i) => window.__engine.pages[i].strokes.length, i);
 /**
  * Packets arrive, but with this probability the answer doesn't. In the page itself: WebKit doesn't
- * hand binary bodies to page.route. Stays after a reload; 0 switches it off again.
+ * hand binary bodies to page.route, and not everything goes through it there. Stays after a reload;
+ * 0 switches it off again. `cut`: "all" or a method that doesn't even leave the device.
  */
-async function lose(p, share) {
+async function lose(p, share, cut = "") {
   const wrap = () => {
     if (window.__lost !== undefined) return;
     window.__lost = 0;
     const real = window.fetch;
     window.fetch = async (url, o) => {
+      const cut = sessionStorage.getItem("cut");
+      if (cut && /api\/(room|sync)\//.test(String(url)) && (cut === "all" || o?.method === cut)) throw new TypeError("Load failed");
       const r = await real(url, o);
       if (o?.method !== "PUT" || !/api\/(room|sync)\//.test(String(url)) || Math.random() >= Number(sessionStorage.getItem("lose") ?? 0)) return r;
       window.__lost++;
@@ -173,7 +178,7 @@ async function lose(p, share) {
   };
   if (!p.lossy) await p.addInitScript(wrap);
   p.lossy = true;
-  await p.evaluate((x) => sessionStorage.setItem("lose", x), String(share));
+  await p.evaluate(([x, y]) => (sessionStorage.setItem("lose", x), sessionStorage.setItem("cut", y)), [String(share), cut]);
   await p.evaluate(wrap);
 }
 const lost = (p) => p.evaluate(() => window.__lost);
@@ -1285,13 +1290,11 @@ const tests = {
       const id = await a.evaluate(() => window.__engine.pages[0].strokes[1].id);
       await a.evaluate(async () => window.__rooms.sync([...window.__rooms.views().keys()][0]));
       ok((await lost(a)) > 0, "nichts verloren gegangen");
-      await lose(a, 0);
+      await lose(a, 0, "all"); // no contact until it is deleted
       if (restart) {
-        // no contact until it is deleted
-        await a.route("**/api/room/**", (r) => r.abort());
         await a.reload();
         await a.waitForFunction(() => window.__engine?.pages.length && window.__rooms.views().size);
-      } else await a.route("**/api/room/**", (r) => r.abort());
+      }
       await a.evaluate((id) => {
         const e = window.__engine;
         for (const r of window.__rooms.views().keys()) window.__rooms.get(r).shown.clear(); // (a minute later)
@@ -1299,7 +1302,7 @@ const tests = {
         e.deleteSelection();
       }, id);
       await saved(a);
-      await a.unroute("**/api/room/**");
+      await lose(a, 0);
       await roomSettle(a, c, a, c);
       for (const [p, who] of [[a, "Anna"], [c, "Cem"]]) {
         const l = await p.evaluate(() => window.__engine.pages[0].strokes.map((x) => x.id));
@@ -1319,8 +1322,7 @@ const tests = {
     await saved(a);
     await sync(a).catch(() => {});
     ok((await lost(a)) > 0, "nichts verloren gegangen");
-    await lose(a, 0);
-    await a.route("**/api/sync/**", (r) => r.abort());
+    await lose(a, 0, "all");
     await a.reload();
     await a.waitForFunction(() => window.__engine?.pages[0]?.strokes.length === 2);
     const id = await a.evaluate(() => {
@@ -1331,7 +1333,7 @@ const tests = {
       return id;
     });
     await saved(a);
-    await a.unroute("**/api/sync/**");
+    await lose(a, 0);
     await settle(a, c, a, c);
     for (const [p, who] of [[a, "erstes"], [c, "zweites"]]) {
       const l = await p.evaluate(async () => (await (await window.__sync.db()).getAll("pages")).flatMap((q) => q.strokes.map((x) => x.id)));
@@ -1357,8 +1359,8 @@ const tests = {
     await write(a, 300, 300);
     await saved(a);
     await a.evaluate(async () => window.__rooms.sync([...window.__rooms.views().keys()][0]));
-    await a.route("**/api/room/**", (r) => r.abort()); // from now on no contact at all
     ok((await lost(a)) > 0, "nichts verloren gegangen");
+    await lose(a, 0, "all"); // from now on no contact at all
     await count(c, 2);
     await roomSettle(c);
     const id = await c.evaluate(() => {
@@ -1374,12 +1376,119 @@ const tests = {
     await write(a, 400, 200);
     await saved(a);
     await lose(a, 0);
-    await a.unroute("**/api/room/**");
     await roomSettle(a, c, a, c);
     for (const [p, who] of [[a, "Anna"], [c, "Cem"]]) {
       const l = await p.evaluate(() => window.__engine.pages[0].strokes.map((x) => x.id));
       ok(l.length === 2 && !l.includes(id), `${who}: ${l.length} Striche, der gelöschte ${l.includes(id) ? "ist wieder da" : "bleibt weg"}`);
     }
+  },
+
+  async "Gemeinsam: Paket lässt sich kurz nicht lesen, nichts wird überschrieben"(b, s) {
+    const [a, c] = await Promise.all([device(b, s), device(b, s, null, true)]);
+    await create(a, "Lesefehler");
+    await write(a, 200, 200);
+    await saved(a);
+    const link = await together(a, "Anna");
+    await c.goto("about:blank");
+    await visit(c, link);
+    await c.fill("[aria-label='Dein Name']", "Cem");
+    await c.click(".dialog button:has-text('Weiter')");
+    await c.click("text=Mitmachen");
+    await c.waitForFunction(() => window.__engine?.pages.length);
+    await count(c, 1);
+    await roomSettle(a, c);
+    // the device can't unpack for a moment (as WebKit does when it runs out of something)
+    await c.evaluate(() => {
+      const real = window.DecompressionStream;
+      window.__broken = 0;
+      window.DecompressionStream = class {
+        constructor(...x) {
+          window.__broken++;
+          if (window.__broken <= 2) throw new DOMException("The I/O read operation failed.", "NotReadableError");
+          return new real(...x);
+        }
+      };
+    });
+    await a.evaluate(() => (window.__rooms.get([...window.__rooms.views().keys()][0]).say = async () => {})); // only the packet
+    await write(a, 300, 300);
+    await saved(a);
+    await roomSettle(a);
+    await c.waitForFunction(() => window.__broken > 0);
+    await write(c, 400, 200);
+    await saved(c);
+    await c.waitForTimeout(500);
+    for (let i = 0; i < 4; i++) await c.evaluate(async () => window.__rooms.sync([...window.__rooms.views().keys()][0]));
+    await roomSettle(a, c, a, c);
+    await count(a, 3);
+    await count(c, 3);
+  },
+
+  async "Gemeinsam: live Gesehenes gelöscht, während der andere offline ist, bleibt gelöscht"(b, s) {
+    const [a, c] = await Promise.all([device(b, s), device(b, s, null, true)]);
+    await create(a, "Unterwegs");
+    await write(a, 200, 200);
+    await saved(a);
+    const link = await together(a, "Anna");
+    await c.goto("about:blank");
+    await visit(c, link);
+    await c.fill("[aria-label='Dein Name']", "Cem");
+    await c.click(".dialog button:has-text('Weiter')");
+    await c.click("text=Mitmachen");
+    await c.waitForFunction(() => window.__engine?.pages.length);
+    await count(c, 1);
+    await a.waitForSelector("[aria-label*='Cem ist da']");
+    await roomSettle(a, c);
+    // two strokes are seen live, but no packet comes
+    await lose(a, 0, "PUT");
+    await write(a, 300, 300);
+    await write(a, 400, 200);
+    await count(c, 3);
+    const [gone, back] = await a.evaluate(() => window.__engine.pages[0].strokes.slice(1).map((x) => x.id));
+    await c.evaluate((ids) => {
+      const e = window.__engine;
+      e.selectIds(e.pages[0].id, new Set(ids));
+      e.deleteSelection();
+    }, [gone]);
+    await saved(c);
+    const minute = () =>
+      c.evaluate(async () => {
+        const r = window.__rooms.get([...window.__rooms.views().keys()][0]);
+        for (const v of r.pending.values()) v.at -= 61_000;
+        await r.expire();
+      });
+    await minute();
+    await count(c, 1); // the other one is only gone until it is confirmed
+    await c.reload();
+    await c.waitForFunction(() => window.__engine?.pages.length && window.__rooms.views().size);
+    await minute();
+    await lose(a, 0);
+    await saved(a);
+    await roomSettle(a, c, a, c);
+    for (const [p, who] of [[a, "Anna"], [c, "Cem"]]) {
+      const l = await p.evaluate(() => window.__engine.pages[0].strokes.map((x) => x.id));
+      ok(l.length === 2 && l.includes(back) && !l.includes(gone), `${who}: ${l.length} Striche, der gelöschte ${l.includes(gone) ? "ist wieder da" : "bleibt weg"}`);
+    }
+  },
+
+  async "Einladung übersteht ein Neuladen"(b, s) {
+    const [a, c] = await Promise.all([device(b, s), device(b, s, null, true)]);
+    await create(a, "Referat");
+    await write(a, 200, 200);
+    await saved(a);
+    const link = await together(a, "Jens");
+    await c.goto("about:blank");
+    await visit(c, link);
+    await c.waitForSelector(".heft-head:has-text('Referat')");
+    ok(!(await c.evaluate(() => location.href)).includes("projekt="), "Link steht noch in der Adresse");
+    await c.reload();
+    await c.waitForSelector(".heft-head:has-text('Referat')");
+    // closed on purpose: then it stays closed
+    await c.click(".dialog >> text=/^(Abbrechen|Fertig|Schließen)$/");
+    await c.waitForSelector(".dialog", { state: "detached" });
+    await c.reload();
+    await c.waitForSelector(".library");
+    await c.waitForTimeout(800);
+    ok((await c.locator(".dialog").count()) === 0, "Einladung kommt nach dem Schließen wieder");
   },
 
   async "Gemeinsam: Zufall, drei Leute im selben Heft, nichts verschwindet, nichts bleibt stehen"(b, s) {

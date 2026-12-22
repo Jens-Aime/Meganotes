@@ -22,12 +22,33 @@ function readHash(): string | null {
   return m ? decodeURIComponent(m[1]) : null;
 }
 
-/** …#heft=CODE or …#freund=CODE&name=… Taken out of the address at once, so it doesn't stay in the history. */
+const LINK = "meganotes.link";
+function keepLink(hash: string) {
+  try {
+    if (hash) sessionStorage.setItem(LINK, hash);
+    else sessionStorage.removeItem(LINK);
+  } catch {
+    /* then it is lost if the app restarts now */
+  }
+}
+/**
+ * …#heft=CODE or …#freund=CODE&name=… Taken out of the address at once, so it doesn't stay in the
+ * history. Kept until it has been dealt with: the app may restart itself right now (update, storage).
+ */
 function arrivedLink(): Arrival | null {
-  if (!/^#(heft|freund|projekt)=/i.test(location.hash)) return null;
-  const s = readInvitation(location.hash);
-  history.replaceState(null, "", location.pathname + location.search);
-  return s ?? {};
+  const link = /^#(heft|freund|projekt)=/i;
+  if (link.test(location.hash)) {
+    const hash = location.hash;
+    keepLink(hash);
+    history.replaceState(null, "", location.pathname + location.search);
+    return readInvitation(hash) ?? {};
+  }
+  try {
+    const kept = sessionStorage.getItem(LINK) ?? "";
+    return link.test(kept) ? readInvitation(kept) : null;
+  } catch {
+    return null;
+  }
 }
 
 export function App() {
@@ -95,8 +116,9 @@ export function App() {
         <ReceiveDialog
           key={arrival.room ?? arrival.code ?? arrival.friend?.address ?? "neu"}
           arrival={arrival}
-          onClose={() => setArrival(null)}
+          onClose={() => (keepLink(""), setArrival(null))}
           onOpen={(id, page) => {
+            keepLink("");
             setArrival(null);
             void open(id, page);
           }}

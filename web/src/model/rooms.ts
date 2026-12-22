@@ -7,7 +7,7 @@
 //   - while the notebook is open there is a live line: strokes show up as soon as the
 //     pencil is lifted, and everyone sees who is there and where
 import { useSyncExternalStore } from "react";
-import { deriveKeys, newCode, open, pack, packetName, seal, unpack, type Keys } from "../sync/codec";
+import { deriveKeys, newCode, open, pack, packetName, seal, TooNew, unpack, type Keys } from "../sync/codec";
 import { cleanTags, common, MARKS, merge, mergeOrder, same, type Rec } from "../sync/merge";
 import { getAccount, refreshAccount, setAccount } from "../tutor/account";
 import { applyRemote, binned, changeNotebook, db, getNotebook, onLocalChanges, onRemoteChanges, packPage, unpackPage, type RemoteChange, type RoomState } from "./db";
@@ -179,7 +179,9 @@ class Shared {
   dirtyExam = true;
   people = new Map<string, Here>();
   /** strokes of others that came over the live line and are not in a packet yet */
-  pending = new Map<string, { page: string; stroke: Stroke; at: number }>();
+  pending = new Map<string, { page: string; stroke: Stroke; at: number; rubbed?: boolean }>();
+  /** packets that couldn't be read, and how often in a row */
+  failed = new Map<string, number>();
   /** strokes that were taken back: the news may arrive before the stroke itself */
   taken = new Map<string, number>();
   /** own strokes that were shown on the live line lately */
@@ -321,10 +323,18 @@ class Shared {
 
   /** Reads a packet. What can't be understood is skipped, but its revision is remembered. */
   async read(name: string): Promise<{ state: RoomState; value: Rec | null } | null> {
-    const got = await this.download(name).catch((e) => {
-      if (e instanceof RoomError) throw e;
-      return { rev: -1, plain: null };
-    });
+    const got = await this.download(name).then(
+      (x) => (this.failed.delete(name), x),
+      (e) => {
+        if (e instanceof RoomError) throw e;
+        // A wrong key or a newer version stays that way. Anything else may just be this device having
+        // a bad moment: skipping the packet then would mean writing over what the others have done.
+        const tries = (this.failed.get(name) ?? 0) + 1;
+        this.failed.set(name, tries);
+        if (!(e instanceof TooNew || (e as DOMException)?.name === "OperationError") && tries < 4) throw new RoomError("server");
+        return { rev: -1, plain: null };
+      },
+    );
     if (!got) return null;
     const blank: RoomState = { key: `${this.room.id}/${name}`, room: this.room.id, name, rev: got.rev, kind: "?", id: "" };
     if (!got.plain) return { state: blank, value: null };
@@ -436,10 +446,15 @@ class Shared {
           let base = looseBase(old);
           if (value) {
             const live = (v: Rec) => (state.kind === "page" ? this.withPending(state.id, v)! : v);
-            const tries = (await tx.objectStore("roomState").get(sentKey(id, state.name)))?.tries ?? [];
+            const tries = (await tx.objectStore("roomState").get(sentKey(id, state.name)))?.tries?.filter((x) => !old?.tags?.includes(x.tag)) ?? [];
             base = common(base, old?.tags, tries.map((x) => ({ ...x, base: live(looseBase({ ...state, base: x.base })!) })), state.tags, live(value));
           }
           const others = state.by !== this.room.member;
+          // can't be understood: what was known about it stays known
+          if (state.kind === "?" && old) {
+            states.push({ ...old, rev: Math.max(old.rev, state.rev) });
+            continue;
+          }
           const next: RoomState = { ...state, at: now };
           states.push(next);
           if (state.kind === "member" && value) {
@@ -609,8 +624,12 @@ class Shared {
     if (page) base = rec(packPage(this.withPending(id, page) as unknown as Page));
     const s: RoomState = { key: `${this.room.id}/${name}`, room: this.room.id, name, rev, kind, id, by: this.room.member, at: Date.now(), tags, ...(base ? { base } : { gone: true }), ...(kind === "page" && base ? this.liveOn(id) : {}) };
     this.states.set(name, s);
-    for (let last: RoomState | undefined; !this.gone && last !== this.states.get(name); ) await (await db()).put("roomState", (last = this.states.get(name)!));
-    if (watched) await (await db()).delete("roomState", sent);
+    for (let last: RoomState | undefined; !this.gone && last !== this.states.get(name); ) {
+      const tx = (await db()).transaction("roomState", "readwrite");
+      void tx.store.put((last = this.states.get(name)!));
+      if (watched) void tx.store.delete(sent);
+      await tx.done;
+    }
     return true;
   }
 
@@ -646,6 +665,7 @@ class Shared {
       const base = looseBase(s);
       // shown at once, but saved a little later: not in the database yet doesn't mean undone
       this.undone(pendingPage(id) ?? p);
+      for (const x of p.strokes) if (this.pending.get(x.id)?.rubbed) this.pending.get(x.id)!.rubbed = false; // brought back
       if (base && sameContent("page", base, rec(p))) continue;
       for (const f of filesOf([p])) if (!by.has(`file/${f}`) && !(await this.putFile(f))) clean = false;
       if (!(await this.put("page", id, rec(p), s))) {
@@ -913,7 +933,16 @@ class Shared {
       if (this.problem || this.gone) return;
       const late = new Map<string, Set<string>>();
       for (const [x, v] of this.pending) if (Date.now() - v.at > UNCONFIRMED) late.set(v.page, (late.get(v.page) ?? new Set()).add(x));
-      for (const [page, ids] of late) await this.drop(page, ids);
+      for (const [page, ids] of late) {
+        // Rubbed out here before its packet came: that has to be remembered, or it returns with the packet.
+        const raw = await (await db()).get("pages", page);
+        const there = new Set((pendingPage(page) ?? raw)?.strokes.map((x) => x.id));
+        for (const x of ids) {
+          const v = this.pending.get(x);
+          if (raw && v && (v.rubbed = !there.has(x))) ids.delete(x);
+        }
+        if (ids.size) await this.drop(page, ids);
+      }
     } finally {
       this.expiring = false;
     }
@@ -924,7 +953,7 @@ class Shared {
     const now = Date.now();
     for (const [x, at] of this.taken) if (now - at > 5 * 60_000) this.taken.delete(x);
     // if it is real after all, it comes with the packet
-    if (!this.problem && [...this.pending.values()].some((v) => now - v.at > UNCONFIRMED)) void this.expire().catch(() => {});
+    if (!this.problem && [...this.pending.values()].some((v) => !v.rubbed && now - v.at > UNCONFIRMED)) void this.expire().catch(() => {});
     let left = false;
     for (const [c, p] of this.people) if (now - p.seen > AWAY) (this.people.delete(c), (left = true));
     if (left) this.show();

@@ -104,7 +104,14 @@ export function unpack(bytes: Bytes): unknown {
 const through = async (b: Bytes, s: GenericTransformStream, max = Infinity) => {
   const parts: Bytes[] = [];
   let size = 0;
-  const reader = new Blob([b]).stream().pipeThrough(s as ReadableWritablePair<Bytes, Bytes>).getReader();
+  // fed by hand: a Blob would do it in one line, but WebKit sometimes fails to read it back
+  const { readable, writable } = s as ReadableWritablePair<Bytes, Bytes>;
+  const reader = readable.getReader();
+  const writer = writable.getWriter();
+  void (async () => {
+    for (let at = 0; at < b.length; at += 65536) await writer.write(b.subarray(at, at + 65536));
+    await writer.close();
+  })().catch(() => {}); // the reader gets the same error
   for (let r = await reader.read(); !r.done; r = await reader.read()) {
     parts.push(r.value);
     // a few bytes can unpack to gigabytes
