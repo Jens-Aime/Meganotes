@@ -2000,26 +2000,28 @@ z.close()`;
     const start = async (refuse, slow) => {
       const c = await b.newContext({ serviceWorkers: "block" });
       const q = await c.newPage();
-      const it = { q, asked: 0, go: () => {}, close: () => c.close() };
+      const it = { q, loads: 0, go: () => {}, close: () => c.close() };
+      // counted by loading the page: Safari may ask for the same file twice while doing so
+      q.on("request", (r) => r.isNavigationRequest() && it.loads++);
       const wait = slow && new Promise((ok) => (it.go = ok));
       await q.route("**/assets/index-*.js", async (r) => {
         // the app also fetches its files for use without a connection: only starting it counts
         if (r.request().resourceType() !== "script") return r.continue();
-        it.asked++;
+        const load = it.loads;
         await wait;
-        return it.asked <= refuse ? r.abort("connectionreset") : r.continue();
+        return load <= refuse ? r.abort("connectionreset") : r.continue();
       });
       await q.goto(BASE, { waitUntil: "commit" });
       return it;
     };
     const once = await start(1);
     await once.q.waitForSelector(".library");
-    ok(once.asked === 2, `${once.asked} Versuche`);
+    ok(once.loads === 2, `${once.loads} Versuche`);
     await once.close();
     // if it fails again right away: no endless loop but a button
     const twice = await start(2);
     await twice.q.waitForSelector(".boot-failed");
-    ok(twice.asked === 2, `${twice.asked} Versuche vor dem Knopf`);
+    ok(twice.loads === 2, `${twice.loads} Versuche vor dem Knopf`);
     await twice.q.click("text=Neu laden");
     await twice.q.waitForSelector(".library");
     await twice.close();

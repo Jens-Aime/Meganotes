@@ -903,8 +903,10 @@ const tests = {
     await a.click("[aria-label=Rückgängig]");
     await Promise.all([count(a, 3), count(c, 3)]);
     const ys = (p) => p.evaluate(() => window.__engine.pages[0].strokes.map((x) => Math.round(x.points[0][1])).sort((x, y) => x - y));
-    // a packet from before may still bring it back for a moment; the next one takes it away for good
-    await roomSettle(a, c);
+    // A packet from before may still bring it back for about a second; the next one takes it away
+    // for good. That one can only be sent once undoing has been saved.
+    await saved(a);
+    await roomSettle(a, c, a);
     eq([(await ys(a)).length, await ys(c)], [3, await ys(a)], "verschiedene Striche");
     await a.click("[aria-label=Wiederholen]");
     await Promise.all([count(a, 4), count(c, 4)]);
