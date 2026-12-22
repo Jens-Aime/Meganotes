@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { calendarName, isCalendar } from "../ink/calendar";
 import { COVER_COLORS, PAPER_COLORS } from "../model/types";
 import { Dialog } from "../ui/Menu";
 import { SizePicker, TemplatePicker, lastPaper, rememberPaper, type Paper } from "../ui/TemplatePicker";
@@ -16,9 +17,11 @@ export function NewNotebookDialog({
   const [cover, setCover] = useState(initialCover ?? COVER_COLORS[0]);
   const [paper, setPaper] = useState<Paper>(lastPaper);
 
+  const name = title.trim() || (isCalendar(paper.template) ? `Kalender ${calendarName(paper.template.slice(6)).replace("Schuljahr ", "")}` : "Unbenanntes Notizbuch");
+
   const create = () => {
     rememberPaper(paper);
-    onCreate({ title: title.trim() || "Unbenanntes Notizbuch", cover, ...paper });
+    onCreate({ title: name, cover, ...paper });
   };
 
   return (
@@ -35,7 +38,7 @@ export function NewNotebookDialog({
         <div className="new-nb-preview">
           <div className="nb-cover big" style={{ background: cover }}>
             <div className="nb-spine" />
-            <div className="nb-label">{title || "Unbenanntes Notizbuch"}</div>
+            <div className="nb-label">{title || name}</div>
           </div>
         </div>
         <div className="new-nb-form">
@@ -60,7 +63,7 @@ export function NewNotebookDialog({
             ))}
           </div>
           <div className="field-label">Papier</div>
-          <TemplatePicker value={paper} onChange={setPaper} />
+          <TemplatePicker value={paper} onChange={setPaper} calendar />
           <div className="field-label">Format</div>
           <SizePicker value={paper} onChange={setPaper} />
           <div className="field-label">Papierfarbe</div>

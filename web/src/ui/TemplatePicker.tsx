@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { Template } from "../model/types";
 import { drawTemplate } from "../ink/render";
+import { calendarName, isCalendar } from "../ink/calendar";
 import { PAPER_SIZES, TEMPLATES, TEMPLATE_GROUPS } from "../ink/templates";
 
 export interface Paper {
@@ -23,6 +24,7 @@ export function lastPaper(): Paper {
 }
 
 export function rememberPaper({ template, paper, width, height }: Paper) {
+  if (isCalendar(template)) return; // that is a notebook, not paper
   try {
     localStorage.setItem(LAST_KEY, JSON.stringify({ template, paper, width, height }));
   } catch {
@@ -44,7 +46,7 @@ function Preview({ value, template }: { value: Paper; template: Template }) {
     const ctx = c.getContext("2d")!;
     ctx.setTransform(k, 0, 0, k, 0, 0);
     // fine patterns are drawn as if the page were smaller, otherwise squares blur into grey
-    const part = template === "millimeter" ? 0.25 : TEMPLATES.find((t) => t.id === template)?.group === "Planen" ? 1 : 0.5;
+    const part = template === "millimeter" ? 0.25 : TEMPLATES.find((t) => t.id === template)?.group === "Planen" || isCalendar(template) ? 1 : 0.5;
     ctx.scale(1 / part, 1 / part);
     const size = { width: width * part, height: height * part };
     drawTemplate(ctx, { id: "", notebookId: "", ...size, template, paper, strokes: [], updatedAt: 0 }, template === "millimeter" ? 0.1 : 1.5 * part);
@@ -52,8 +54,19 @@ function Preview({ value, template }: { value: Paper; template: Template }) {
   return <canvas ref={ref} className="tpl-canvas" style={{ width: width * s, height: height * s }} />;
 }
 
-export function TemplatePicker({ value, onChange }: { value: Paper; onChange: (p: Paper) => void }) {
-  const [group, setGroup] = useState(() => TEMPLATES.find((t) => t.id === value.template)?.group ?? TEMPLATE_GROUPS[0]);
+/** Twelve months from January or August, whatever is of use now. */
+function calendars() {
+  const now = new Date();
+  const [y, m] = [now.getFullYear(), now.getMonth()];
+  const school = `${m >= 5 ? y : y - 1}-08`;
+  const years = m >= 9 ? [`${y + 1}-01`, school, `${y}-01`] : m >= 5 ? [school, `${y}-01`, `${y + 1}-01`] : [`${y}-01`, school, `${y}-08`];
+  return years;
+}
+
+/** `calendar`: whether a whole calendar can be chosen, too (for a new notebook). */
+export function TemplatePicker({ value, onChange, calendar }: { value: Paper; onChange: (p: Paper) => void; calendar?: boolean }) {
+  const chosen = isCalendar(value.template) ? value.template.slice(6) : "";
+  const [group, setGroup] = useState(() => TEMPLATES.find((t) => t.id === value.template)?.group ?? (chosen ? "Planen" : TEMPLATE_GROUPS[0]));
   return (
     <div>
       <div className="seg tpl-groups">
@@ -64,6 +77,14 @@ export function TemplatePicker({ value, onChange }: { value: Paper; onChange: (p
         ))}
       </div>
       <div className="tpl-row">
+        {calendar && group === "Planen" && (
+          <button className={"tpl" + (chosen ? " active" : "")} onClick={() => onChange({ ...value, template: "cal-y-" + (chosen || calendars()[0]) })}>
+            <span className="tpl-box">
+              <Preview value={value} template={"cal-m-" + (chosen || calendars()[0])} />
+            </span>
+            <span>Kalender</span>
+          </button>
+        )}
         {TEMPLATES.filter((t) => t.group === group).map((t) => (
           <button
             key={t.id}
@@ -77,6 +98,15 @@ export function TemplatePicker({ value, onChange }: { value: Paper; onChange: (p
           </button>
         ))}
       </div>
+      {calendar && group === "Planen" && chosen && (
+        <div className="seg tpl-years">
+          {calendars().map((c) => (
+            <button key={c} className={"seg-btn" + (c === chosen ? " active" : "")} aria-pressed={c === chosen} onClick={() => onChange({ ...value, template: "cal-y-" + c })}>
+              {calendarName(c)}
+            </button>
+          ))}
+        </div>
+      )}
     </div>
   );
 }

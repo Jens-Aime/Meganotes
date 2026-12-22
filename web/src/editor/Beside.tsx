@@ -79,7 +79,7 @@ export function Beside({ notebookId, livePages, onClose, onSwap }: { notebookId:
       onPenDetected: () => {},
       onEditText: () => {},
       onTap: async (page, x, y) => {
-        if (!page.pdf) return;
+        if (!page.pdf) return e.followCalendar(page, x, y);
         const link = await pdfLinkAt(page.pdf.fileId, page.pdf.pageIndex, x, y);
         if (!alive || !link || "url" in link) return;
         const to = e.pages.findIndex((p) => p.pdf?.fileId === page.pdf!.fileId && p.pdf.pageIndex === link.pageIndex);

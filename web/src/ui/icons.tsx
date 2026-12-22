@@ -396,6 +396,12 @@ export const Icon = {
       <path d="M8.5 7.5h7M8.7 12h.01M12 12h.01M15.3 12h.01M8.7 16.5h.01M12 16.5h.01M15.3 16.5h.01" />
     </I>
   ),
+  table: () => (
+    <I>
+      <rect x="4" y="5" width="16" height="14" rx="1.5" />
+      <path d="M4 10h16M4 14.5h16M12 5v14" />
+    </I>
+  ),
   graph: () => (
     <I>
       <path d="M5 4v15h15" />

@@ -1,5 +1,7 @@
 // All page templates. A template only describes lines, dots and a few labels, so
 // screen, previews and PDF export draw exactly the same thing.
+import { drawCalendar, isCalendar, type Tap } from "./calendar";
+
 const mm = 72 / 25.4;
 
 export interface Line {
@@ -29,7 +31,7 @@ export interface Shapes {
   labels: Label[];
 }
 
-class Pen {
+export class Pen {
   lines: Line[] = [];
   dots: Dot[] = [];
   labels: Label[] = [];
@@ -473,9 +475,20 @@ export function templateLeft(id: string) {
 
 export function templateShapes(id: string, w: number, h: number, dark: boolean): Shapes {
   const p = new Pen(w, h, dark);
-  byId.get(id)?.draw(p);
+  if (isCalendar(id)) drawCalendar(id, p);
+  else byId.get(id)?.draw(p);
   return p;
 }
+
+/** Which calendar page a tap on this one leads to (the beginning of its template's name). */
+export function calendarTap(page: { template: string; width: number; height: number }, x: number, y: number): string | null {
+  if (!isCalendar(page.template)) return null;
+  const hit = (t: Tap) => x >= t.x && x <= t.x + t.w && y >= t.y && y <= t.y + t.h;
+  return drawCalendar(page.template, new Pen(page.width, page.height, false)).find(hit)?.to ?? null;
+}
+
+/** Paper for one more page: a second page for the same week would make no sense. */
+export const paperAfter = (id: string) => (isCalendar(id) ? "dotted" : id);
 
 // ------------------------------------------------------------------ paper sizes
 

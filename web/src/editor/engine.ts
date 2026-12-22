@@ -12,6 +12,7 @@ import { drawPageContent, renderBase, renderInk } from "../ink/pageRender";
 import { connected, hitStroke, strokeBBox, strokeCrossed, strokeInLasso, unionBBox, pointInPolygon, type BBox } from "../ink/geometry";
 import { drawItems, drawTape, drawTapes, hitItem, itemBBox, itemBox } from "../ink/items";
 import { renderPdfRegion } from "../pdf/pdf";
+import { calendarTap } from "../ink/templates";
 import { adjustShape, isScribble, moveHandle, recognizeShape, shapeHandles, shapeOf, type ShapeKind } from "../ink/shapes";
 
 export type Tool = "pen" | "highlighter" | "eraser" | "lasso" | "text" | "tape" | "laser" | "fade";
@@ -589,6 +590,16 @@ export class NoteEngine {
     else this.offX = Math.min(PAD, Math.max(this.vw - cw - PAD, this.offX));
     const minY = Math.min(PAD, this.vh - ch - PAD * 3);
     this.offY = Math.min(PAD, Math.max(minY, this.offY));
+  }
+
+  /** From the year to a month, to a week and back. */
+  followCalendar(page: Page, x: number, y: number) {
+    const to = calendarTap(page, x, y);
+    if (!to) return;
+    const at = (t: string) => this.pages.findIndex((p) => p.template.startsWith(t));
+    const i = at(to);
+    // the first and the last week may belong to a month outside
+    this.scrollToPage(i >= 0 ? i : Math.max(at("cal-y"), 0));
   }
 
   scrollToPage(index: number) {

@@ -1,6 +1,7 @@
 import { openDB, unwrap, type DBSchema, type IDBPDatabase } from "idb";
 import type { Card, Exam, Lesson, Folder, Grade, Notebook, Page, Point, Recording, Room, SavedElement, Session, StoredFile, Stroke, Template, Todo } from "./types";
 import { A4 } from "./types";
+import { calendarPages } from "../ink/calendar";
 import { uid } from "./ids";
 import { trackChanges } from "../sync/track";
 import { merge, type Rec } from "../sync/merge";
@@ -415,7 +416,13 @@ export async function createNotebook(opts: {
   file?: StoredFile;
 }): Promise<Notebook> {
   const id = uid();
-  const pages = opts.pages ?? [newPage(id, opts.template, opts.paper, opts.width && opts.height ? { width: opts.width, height: opts.height } : A4)];
+  const size = opts.width && opts.height ? { width: opts.width, height: opts.height } : A4;
+  const start = /^cal-y-(\d{4}-\d\d)$/.exec(opts.template)?.[1];
+  const pages =
+    opts.pages ??
+    (start
+      ? [...calendarPages(start), { template: "dotted", name: "Notizen" }].map((c) => ({ ...newPage(id, c.template, opts.paper, size), ...(c.name ? { bookmark: c.name } : {}) }))
+      : [newPage(id, opts.template, opts.paper, size)]);
   for (const p of pages) p.notebookId = id;
   const nb: Notebook = {
     id,

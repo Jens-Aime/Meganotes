@@ -4580,3 +4580,41 @@ body:has(.teacher-bar, .player, .grid-bar) .rec-pill {
   grid-template-columns: minmax(0, 1fr) 150px;
   gap: 10px;
 }
+
+/* ------------------------------------------------ tables */
+.table-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+}
+.table-grid {
+  display: grid;
+  grid-template-columns: repeat(8, 1fr);
+  touch-action: none;
+  cursor: pointer;
+  margin: -2px;
+}
+.table-grid i {
+  aspect-ratio: 1.15;
+  margin: 2px;
+  border-radius: 5px;
+  background: var(--bg);
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+.table-grid i.on {
+  background: color-mix(in srgb, var(--accent) 28%, var(--surface));
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+.table-grid i.head {
+  background: var(--accent);
+}
+.table-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 15px;
+}
+.tpl-years {
+  margin-top: 10px;
+}

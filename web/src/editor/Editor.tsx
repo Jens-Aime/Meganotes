@@ -12,6 +12,7 @@ import { TextEditor } from "./TextEditor";
 import { Calculator } from "./Calculator";
 import { ElementPicker } from "./ElementPicker";
 import { GraphForm } from "./GraphForm";
+import { TableForm } from "./TableForm";
 import { Beside, saveBeside, savedBeside } from "./Beside";
 import { contentBox, saveElement } from "./elements";
 import { TeacherBar } from "./TeacherBar";
@@ -40,7 +41,7 @@ import { sharedRoom, useRooms } from "../model/rooms";
 import { SendDialog } from "../ui/SendDialog";
 import { Dialog, Menu, Popover, type MenuItem } from "../ui/Menu";
 import { SizePicker, TemplatePicker, lastPaper, rememberPaper, type Paper } from "../ui/TemplatePicker";
-import { templateLeft } from "../ink/templates";
+import { paperAfter, templateLeft } from "../ink/templates";
 import { isDark } from "../ink/render";
 import { PAPER_COLORS } from "../model/types";
 
@@ -152,6 +153,7 @@ export function Editor({
     return () => m.removeEventListener("change", on);
   }, []);
   const [graph, setGraph] = useState<DOMRect | null>(null);
+  const [table, setTable] = useState<DOMRect | null>(null);
   /** another notebook next to this one, to look things up */
   const [beside, setBeside] = useState(() => !!savedBeside(notebookId)?.id);
   const [selMore, setSelMore] = useState<DOMRect | null>(null);
@@ -256,7 +258,7 @@ export function Editor({
       },
       onDragging: setDragging,
       onTap: async (page, x, y) => {
-        if (!page.pdf) return;
+        if (!page.pdf) return engine.followCalendar(page, x, y);
         const link = await pdfLinkAt(page.pdf.fileId, page.pdf.pageIndex, x, y);
         if (!link || !alive) return;
         if ("url" in link) {
@@ -298,7 +300,7 @@ export function Editor({
       const last = ps[ps.length - 1];
       if (!last || !nbRef.current) return null;
       const paper = last.pdf ? (ps.findLast((x) => !x.pdf) ?? lastPaper()) : last;
-      return newPage(nbRef.current.id, paper.template, paper.paper, { width: last.width, height: last.height });
+      return newPage(nbRef.current.id, paperAfter(paper.template), paper.paper, { width: last.width, height: last.height });
     };
     (async () => {
       const n = await getNotebook(notebookId);
@@ -468,7 +470,7 @@ export function Editor({
     // same paper as the page before; after a PDF page the nearest own page or the last choice
     const own = e.pages.slice(0, after + 1).reverse().find((x) => !x.pdf);
     const ref: Paper = paper ?? own ?? lastPaper();
-    const p = newPage(n.id, ref.template, ref.paper, { width: ref.width, height: ref.height });
+    const p = newPage(n.id, paperAfter(ref.template), ref.paper, { width: ref.width, height: ref.height });
     await savePage(p);
     const ps = [...e.pages];
     ps.splice(after + 1, 0, p);
@@ -1421,6 +1423,7 @@ export function Editor({
             { label: "Foto aufnehmen", icon: <Icon.camera />, onClick: () => cameraRef.current?.click() },
             { label: "PDF-Seiten", icon: <Icon.file />, onClick: () => pdfRef.current?.click() },
             { label: "Funktionsgraph", icon: <Icon.graph />, onClick: () => setGraph(insertMenu) },
+            { label: "Tabelle", icon: <Icon.table />, onClick: () => setTable(insertMenu) },
             { label: "Rechner", icon: <Icon.calc />, onClick: () => setCalc(true) },
             { label: "Elemente", icon: <Icon.shapes />, onClick: () => setElements(insertMenu) },
             { label: "Tonaufnahme", icon: <Icon.mic />, onClick: () => setDialog("audio") },
@@ -1471,6 +1474,17 @@ export function Editor({
       )}
       {together && <TogetherDialog notebookId={notebookId} onClose={() => setTogether(false)} onFriends={() => (setTogether(false), onFriends())} />}
       {sending && <SendDialog notebookId={notebookId} onClose={() => setSending(false)} onFriends={() => (setSending(false), onFriends())} />}
+      {table && (
+        <Popover anchor={table} onClose={() => setTable(null)} width={264}>
+          <TableForm
+            color={curPage && isDark(curPage.paper) ? "#f2f2f2" : "#1d1d1f"}
+            onPick={(c) => {
+              setTable(null);
+              place(c);
+            }}
+          />
+        </Popover>
+      )}
       {graph && (
         <Popover anchor={graph} onClose={() => setGraph(null)} width={Math.min(440, window.innerWidth - 24)}>
           <GraphForm

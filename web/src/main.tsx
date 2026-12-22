@@ -24,6 +24,8 @@ if ("serviceWorker" in navigator && import.meta.env.PROD) {
       // Keep the running version for offline use right from the first start
       // (files loaded before the service worker was active are not cached yet)
       // and drop files of older versions.
+      // The parts loaded on demand, too: after an update the server no longer has those of the running version.
+      await Promise.all([import("./tutor/make"), import("jsqr")]);
       const cache = await caches.open("meganotes-v3");
       const here = performance
         .getEntriesByType("resource")

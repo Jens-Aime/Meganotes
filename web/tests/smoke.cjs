@@ -1064,6 +1064,61 @@ const tests = {
     ok(back === 4, "Noten: " + back);
   },
 
+  async "Kalender: Jahr, Monat, Woche und zurück"(p) {
+    await p.click("text=Neues Notizbuch");
+    await p.click(".tpl-groups >> text=Planen");
+    await p.click(".tpl:has-text('Kalender')");
+    await p.click(".tpl-years >> text=/^\\d{4}$/ >> nth=0");
+    const year = (await p.textContent(".tpl-years .active")).trim();
+    await p.click("text=Erstellen");
+    await inEditor(p);
+    ok((await p.textContent(".library, body")).includes("Kalender " + year), "Titel");
+    const state = () => p.evaluate(() => { const e = window.__engine; return [e.pages[e.currentIndex()]?.template, e.pages.length]; });
+    ok((await state())[1] >= 66, "Seiten: " + (await state())[1]);
+    const tap = async (fx, fy) => {
+      const [x, y] = await p.evaluate(([fx, fy]) => { const e = window.__engine; const h = document.querySelector(".canvas-host").getBoundingClientRect(); const r = e.pageScreenRect(e.pages[e.currentIndex()]); return [h.x + r.x + r.w * fx, h.y + r.y + r.h * fy]; }, [fx, fy]);
+      await p.evaluate(([x, y]) => { const c = document.elementFromPoint(x, y); for (const t of ["pointerdown", "pointerup"]) c.dispatchEvent(new PointerEvent(t, { bubbles: true, cancelable: true, pointerId: 9, pointerType: "touch", clientX: x, clientY: y, isPrimary: true, buttons: t === "pointerdown" ? 1 : 0 })); }, [x, y]);
+      await p.waitForTimeout(500);
+    };
+    await tap(0.5, 0.2); // second month
+    eq((await state())[0], `cal-m-${year}-02`, "Monat");
+    await tap(0.5, 0.3);
+    ok(/^cal-w-/.test((await state())[0]), "Woche: " + (await state())[0]);
+    await tap(0.3, 0.03);
+    eq((await state())[0], `cal-m-${year}-02`, "zurück zum Monat");
+    await tap(0.3, 0.03);
+    eq((await state())[0], `cal-y-${year}-01`, "zurück zum Jahr");
+    // one more page is paper, not the same week again
+    ok(await p.evaluate(() => window.__engine.spare.template === "dotted"), "Seite am Ende");
+    await library(p);
+    await p.click(".nb-new");
+    await p.click(".menu >> text=Notizbuch");
+    await p.click("text=Erstellen");
+    await inEditor(p);
+    ok(!(await p.evaluate(() => window.__engine.pages[0].template)).startsWith("cal"), "Kalender als Papier gemerkt");
+  },
+
+  async "Tabelle einfügen: Größe ziehen, Linien bleiben einzeln"(p) {
+    await newNotebook(p, "Tabelle");
+    await p.click("[aria-label=Einfügen]");
+    await p.click("text=Tabelle >> nth=-1");
+    const g = await p.locator(".table-grid").boundingBox();
+    const cell = (c, r) => [g.x + ((c - 0.5) * g.width) / 8, g.y + ((r - 0.5) * g.height) / 10];
+    await p.mouse.move(...cell(2, 2));
+    await p.mouse.down();
+    await p.mouse.move(...cell(5, 7), { steps: 4 });
+    await p.mouse.up();
+    await p.keyboard.press("ArrowLeft");
+    await p.click(".table-form >> text=4 × 7");
+    await p.waitForFunction(() => window.__engine.selection?.ids.size === 13); // 5 upright, 8 across
+    const s = (await page0(p)).s;
+    eq(s.length, 13, "Linien");
+    const box = await p.evaluate(() => window.__engine.selection.bbox);
+    ok(box.w < 560 && box.x >= 0 && box.y >= 0, "passt nicht: " + JSON.stringify(box));
+    await p.click("[aria-label=Rückgängig]");
+    eq((await page0(p)).s.length, 0, "Rückgängig");
+  },
+
   async "Seite verschwindet mitten im Strich: kein Fehler, danach geht alles weiter"(p) {
     await newNotebook(p, "Weg");
     await drag(p, line(200, 200, 400, 220));
@@ -2005,7 +2060,7 @@ const tests = {
     for (let i = 0; i < 50 && !ready; i++) {
       ready = await p.evaluate(async () => {
         const keys = (await (await caches.open("meganotes-v3")).keys()).map((r) => r.url);
-        return ["pdf.worker", ".css", "index.html"].every((x) => keys.some((u) => u.includes(x))) && keys.some((u) => /index-.*\.js/.test(u));
+        return ["pdf.worker", ".css", "index.html", "jsQR", "make-"].every((x) => keys.some((u) => u.includes(x))) && keys.some((u) => /index-.*\.js/.test(u));
       });
       if (!ready) await p.waitForTimeout(200);
     }
