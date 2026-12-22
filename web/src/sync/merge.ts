@@ -72,6 +72,52 @@ export function mergeOrder(base: string[], local: string[], remote: string[]): s
   return out;
 }
 
+/** Something that was sent from here while the answer is missing. */
+export interface Try {
+  tag: string;
+  base: Rec;
+}
+/** Every packet carries its own mark and those of the packets before it. */
+export const MARKS = 40;
+export const cleanTags = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string" && x.length < 40).slice(-MARKS) : undefined);
+
+/**
+ * The version both sides last had in common. If the connection broke off while something was being
+ * sent (or the app was closed), it may have arrived all the same. Then that is the common version:
+ * otherwise what was deleted here meanwhile would return, and so would what others have deleted since.
+ * `before`: marks of the version known here, `tags`: marks of the one that came.
+ */
+export function common(base: Rec | null, before: string[] | undefined, tries: Try[], tags: string[] | undefined, theirs: Rec): Rec | null {
+  const arrived = tries.filter((x) => tags?.includes(x.tag)).at(-1);
+  if (arrived) return arrived.base;
+  if (before?.length && tags?.includes(before.at(-1)!)) return base; // complete, so it didn't arrive
+  return agreed(base, tries.at(-1)?.base, theirs);
+}
+
+/** The same without marks (made by an older version of the app): judged by what is in it. */
+export function agreed(base: Rec | null, sent: Rec | null | undefined, theirs: Rec): Rec | null {
+  if (!sent) return base;
+  const out: Record<string, unknown> = { ...base, id: theirs.id };
+  for (const k of new Set([...Object.keys(theirs), ...Object.keys(sent)])) {
+    const list = (x: Rec | null) => (Array.isArray(x?.[k]) ? (x[k] as unknown[]) : []);
+    if (same(sent[k], theirs[k])) out[k] = theirs[k];
+    else if (k === "pageIds") {
+      const [b, s, t] = [base, sent, theirs].map((x) => new Set(list(x)));
+      const known = new Set([...t].filter((x) => b.has(x) || s.has(x)).concat([...b].filter((x) => !t.has(x) && s.has(x))));
+      const order = (x: Set<unknown>, y: Set<unknown>) => [...x].filter((v) => y.has(v)).join();
+      const first = order(s, t) === order(t, s) ? s : b;
+      out[k] = [...new Set([...[...first].filter((x) => known.has(x)), ...known])];
+    } else if (["strokes", "items", "marks"].includes(k)) {
+      const [b, s, t] = [base, sent, theirs].map((x) => new Map((list(x) as Rec[]).map((v) => [v.id, v])));
+      out[k] = [
+        ...[...t.values()].flatMap((x) => (same(s.get(x.id), x) ? [x] : b.has(x.id) ? [b.get(x.id)!] : [])),
+        ...[...b.values()].filter((x) => !t.has(x.id) && s.has(x.id)), // taken away by the others, not by us
+      ];
+    }
+  }
+  return out as Rec;
+}
+
 const n = (v: unknown) => (typeof v === "number" ? v : 0);
 
 /** Pages have to be unpacked. */

@@ -7,7 +7,7 @@ import { HISTORY_DAYS, HISTORY_MAX, thinOut, worthKeeping, type Kept } from "./h
 import { relink } from "./jump";
 import { trackChanges } from "../sync/track";
 import { tellWindows, watchWindows } from "./windows";
-import { merge, type Rec } from "../sync/merge";
+import { merge, type Rec, type Try } from "../sync/merge";
 
 interface MegaDB extends DBSchema {
   notebooks: { key: string; value: Notebook };
@@ -29,7 +29,7 @@ interface MegaDB extends DBSchema {
   texts: { key: string; value: { id: string; pages: string[] } };
   /** syncing, see sync/track.ts and sync/sync.ts */
   outbox: { key: string; value: { key: string; v: string } };
-  bases: { key: string; value: { key: string; base: Rec | null } };
+  bases: { key: string; value: { key: string; base: Rec | null; tries?: Try[] } };
   syncState: { key: string; value: SyncState };
   /** time spent learning, exams and things to do, see study.ts */
   sessions: { key: string; value: Session };
@@ -82,6 +82,7 @@ export interface SyncState {
   /** pieces of a file and its size */
   parts?: number;
   size?: number;
+  tags?: string[];
 }
 /** One packet of a shared notebook as it was when both sides last agreed. */
 export interface RoomState {
@@ -100,6 +101,10 @@ export interface RoomState {
   at?: number;
   /** strokes in `base` that were only seen live so far: id and when */
   live?: [string, number][];
+  /** marks of this packet and those before it */
+  tags?: string[];
+  /** only in entries that say what is being sent */
+  tries?: Try[];
 }
 export type MegaDatabase = IDBPDatabase<MegaDB>;
 

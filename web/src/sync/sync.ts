@@ -7,7 +7,8 @@ import { pencil } from "../model/saver";
 import type { Notebook, Page } from "../model/types";
 import { refreshAccount, setAccount } from "../tutor/account";
 import { deriveKeys, fingerprint, newCode, open, OVERHEAD, pack, packetName, seal, TooNew, unpack, type Keys } from "./codec";
-import { merge, same, type Rec } from "./merge";
+import { uid } from "../model/ids";
+import { cleanTags, common, MARKS, merge, same, type Rec } from "./merge";
 import { nextVersion, SYNCED, tracker, type SyncedStore } from "./track";
 
 const KEY = "meganotes.sync.v1";
@@ -162,6 +163,8 @@ interface Envelope {
   parts?: number;
   size?: number;
   type?: string;
+  /** marks of this packet and those before it, newest last */
+  tags?: string[];
 }
 
 /** Not while the pencil is on the page: the page must not change under it. */
@@ -200,7 +203,7 @@ async function fetchRecord(keys: Keys, name: string): Promise<Incoming | null> {
       value = { ...value, data: new Blob(parts, { type: e.type }) };
     }
   }
-  return { state: { name, key, rev: got.rev, parts: e.parts, size: e.size }, store: e.store, id: e.id, value };
+  return { state: { name, key, rev: got.rev, parts: e.parts, size: e.size, tags: cleanTags(e.tags) }, store: e.store, id: e.id, value };
 }
 
 /** Pages someone else deleted although they were changed here (or the other way round). */
@@ -218,8 +221,8 @@ async function apply(batch: Incoming[]) {
         const raw = (await s.get(id as never)) as unknown;
         const mine = raw ? loose(store, raw) : undefined;
         const dirty = (await tx.objectStore("outbox").getKey(key)) !== undefined;
-        const kept = dirty ? (await tx.objectStore("bases").get(key))?.base : undefined;
-        const base = kept ? loose(store, kept) : null;
+        const was = await tx.objectStore("syncState").get(state.name);
+        const kept = dirty ? await tx.objectStore("bases").get(key) : undefined;
         const clean = () => {
           void tx.objectStore("outbox").delete(key);
           void tx.objectStore("bases").delete(key);
@@ -232,6 +235,7 @@ async function apply(batch: Incoming[]) {
 
         if (value) {
           const theirs: Rec = store === "notebooks" ? { ...value, ...own(mine) } : loose(store, value);
+          const base = common(kept?.base ? loose(store, kept.base) : null, was?.tags, (kept?.tries ?? []).map((x) => ({ ...x, base: loose(store, x.base) })), state.tags, theirs);
           if (dirty && !mine) {
             // deleted here, changed there: only notebooks stay deleted (they were in the trash)
             if (store === "notebooks" || (base && same(base, theirs))) {
@@ -251,6 +255,7 @@ async function apply(batch: Incoming[]) {
             clean();
             continue;
           }
+          const base = kept?.base ? loose(store, kept.base) : null;
           const edited = dirty && !(base && same(base, mine));
           if (edited || store === "files" || store === "notebooks") {
             // files and notebooks need a closer look, see afterwards()
@@ -457,11 +462,20 @@ async function pushOne(keys: Keys, key: string): Promise<boolean> {
   const plain = await pack(envelope);
   const hash = await fingerprint(plain);
   if (state?.hash === hash && !state.gone) return finish(null, raw).then(() => true);
-  const packet = await seal(keys, name, plain);
+  const tag = uid().slice(0, 8);
+  const tags = [...(state?.tags ?? []), tag].slice(-MARKS);
+  const packet = await seal(keys, name, await pack({ ...envelope, tags } satisfies Envelope));
+  if (!isBig(store)) {
+    // in case it arrives and the answer doesn't
+    const tx = d.transaction("bases", "readwrite");
+    const kept = await tx.store.get(key);
+    if (kept) void tx.store.put({ ...kept, tries: [...(kept.tries ?? []).slice(-2), { tag, base: raw }] });
+    await tx.done;
+  }
   for (;;) {
     const r = await upload(keys, name, state?.rev ?? 0, packet);
     if ("rev" in r) {
-      await finish({ name, key, rev: r.rev, hash, parts: envelope.parts, size: envelope.size }, isBig(store) ? null : raw);
+      await finish({ name, key, rev: r.rev, hash, parts: envelope.parts, size: envelope.size, tags }, isBig(store) ? null : raw);
       return true;
     }
     // deleted long before this device joined: simply put it back

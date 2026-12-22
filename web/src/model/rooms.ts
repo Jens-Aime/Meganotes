@@ -8,7 +8,7 @@
 //     pencil is lifted, and everyone sees who is there and where
 import { useSyncExternalStore } from "react";
 import { deriveKeys, newCode, open, pack, packetName, seal, unpack, type Keys } from "../sync/codec";
-import { merge, mergeOrder, same, type Rec } from "../sync/merge";
+import { cleanTags, common, MARKS, merge, mergeOrder, same, type Rec } from "../sync/merge";
 import { getAccount, refreshAccount, setAccount } from "../tutor/account";
 import { applyRemote, binned, changeNotebook, db, getNotebook, onLocalChanges, onRemoteChanges, packPage, unpackPage, type RemoteChange, type RoomState } from "./db";
 import { cleanName, getMe, ROOM_CODE } from "./friends";
@@ -133,6 +133,8 @@ interface Envelope {
   id: string;
   by: string;
   value: Rec;
+  /** marks of this packet and those before it, newest last */
+  tags?: string[];
 }
 
 const rec = (v: unknown) => v as Rec;
@@ -143,6 +145,9 @@ const partOf = (e: Exam): Rec => rec(cleanPart({ topics: e.topics, asked: e.aske
 /** Whether a covering tape is lifted is up to everyone. */
 const open_ = (p: Page): Page => ({ ...p, items: (p.items ?? []).map((i) => (i.type === "tape" && i.open ? (({ open: _o, ...x }) => x)(i) : i)) });
 const pageOf = (p: Page) => open_(bare(p));
+/** What is being sent, kept until the answer is there: it may arrive although the connection breaks off. */
+const SENT = "sent";
+const sentKey = (room: string, name: string) => `${room}/${SENT}/${name}`;
 const looseBase = (s?: RoomState): Rec | null => (!s?.base || s.gone ? null : s.kind === "page" ? rec(unpackPage(s.base as unknown as Page)) : s.base);
 const sameContent = (kind: string, a: Rec, b: Rec) => (kind === "page" ? same(content(a as unknown as Page), content(b as unknown as Page)) : same(a, b));
 
@@ -202,6 +207,7 @@ class Shared {
     const d = await db();
     for (const s of await d.getAllFromIndex("roomState", "byRoom", this.room.id)) {
       if (s.name === "cursor") [this.cursor, this.lookedAt] = [s.rev, s.at ?? 0];
+      else if (s.kind === SENT) continue;
       else this.states.set(s.name, s);
       const strokes = s.live?.length ? new Map((s.base?.strokes as Stroke[] | undefined)?.map((x) => [x.id, x])) : null;
       for (const [id, at] of s.live ?? []) if (strokes?.has(id)) this.pending.set(id, { page: s.id, stroke: unpackPage({ strokes: [strokes.get(id)!] } as Page).strokes[0], at });
@@ -329,7 +335,7 @@ class Shared {
     } catch {
       return { state: blank, value: null };
     }
-    const state = { ...blank, kind: e.kind, id: e.id, by: cleanIds([e.by])[0] };
+    const state = { ...blank, kind: e.kind, id: e.id, by: cleanIds([e.by])[0], tags: cleanTags(e.tags) };
     const v = (e.value ?? {}) as Record<string, unknown>;
     let value: Rec | null = null;
     if (e.kind === "page") value = rec(cleanPage(unpackPage({ ...(v as unknown as Page), id: e.id, notebookId: this.room.id, strokes: Array.isArray(v.strokes) ? (v.strokes as Stroke[]) : [] })) ?? null);
@@ -427,7 +433,12 @@ class Shared {
         const keep: string[] = [];
         for (const { state, value } of got.sort((a, b) => order.indexOf(a.state.kind) - order.indexOf(b.state.kind))) {
           const old = this.states.get(state.name);
-          const base = looseBase(old);
+          let base = looseBase(old);
+          if (value) {
+            const live = (v: Rec) => (state.kind === "page" ? this.withPending(state.id, v)! : v);
+            const tries = (await tx.objectStore("roomState").get(sentKey(id, state.name)))?.tries ?? [];
+            base = common(base, old?.tags, tries.map((x) => ({ ...x, base: live(looseBase({ ...state, base: x.base })!) })), state.tags, live(value));
+          }
           const others = state.by !== this.room.member;
           const next: RoomState = { ...state, at: now };
           states.push(next);
@@ -537,7 +548,10 @@ class Shared {
           void nbs.put(after);
           changes.push({ store: "notebooks", id, before: rec(nb), after: rec(after) });
         }
-        for (const s of states) void tx.objectStore("roomState").put(s);
+        for (const s of states) {
+          void tx.objectStore("roomState").put(s);
+          void tx.objectStore("roomState").delete(sentKey(id, s.name));
+        }
         await tx.done;
         for (const s of states) this.states.set(s.name, s);
       } catch (e) {
@@ -579,13 +593,24 @@ class Shared {
     // what was only seen live is sent by whoever wrote it, and by nobody else
     if (page) value = rec({ ...page, strokes: (page.strokes as Stroke[]).filter((s) => !this.pending.has(s.id)) });
     let base = value && (kind === "page" ? rec(packPage(value as unknown as Page)) : value);
-    const packet = base && (await seal(this.keys, name, await pack({ kind, id, by: this.room.member, value: base } satisfies Envelope)));
+    const tag = uid().slice(0, 8);
+    const tags = [...(state?.tags ?? []), tag].slice(-MARKS);
+    const packet = base && (await seal(this.keys, name, await pack({ kind, id, by: this.room.member, value: base, tags } satisfies Envelope)));
+    const sent = sentKey(this.room.id, name);
+    const watched = ["page", "card", "notebook", "exam"].includes(kind);
+    if (watched && base && !this.gone) {
+      const tx = (await db()).transaction("roomState", "readwrite");
+      const tries = [...((await tx.store.get(sent))?.tries ?? []).slice(-2), { tag, base }];
+      void tx.store.put({ key: sent, room: this.room.id, name: sent, rev: 0, kind: SENT, id, tries });
+      await tx.done;
+    }
     const rev = await this.upload(name, state?.rev ?? 0, packet);
     if (rev === null) return false;
     if (page) base = rec(packPage(this.withPending(id, page) as unknown as Page));
-    const s: RoomState = { key: `${this.room.id}/${name}`, room: this.room.id, name, rev, kind, id, by: this.room.member, at: Date.now(), ...(base ? { base } : { gone: true }), ...(kind === "page" && base ? this.liveOn(id) : {}) };
+    const s: RoomState = { key: `${this.room.id}/${name}`, room: this.room.id, name, rev, kind, id, by: this.room.member, at: Date.now(), tags, ...(base ? { base } : { gone: true }), ...(kind === "page" && base ? this.liveOn(id) : {}) };
     this.states.set(name, s);
     for (let last: RoomState | undefined; !this.gone && last !== this.states.get(name); ) await (await db()).put("roomState", (last = this.states.get(name)!));
+    if (watched) await (await db()).delete("roomState", sent);
     return true;
   }
 

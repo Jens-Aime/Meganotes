@@ -155,7 +155,45 @@ const write = (p, x, y) =>
     [x, y],
   );
 const strokes = (p, i = 0) => p.evaluate((i) => window.__engine.pages[i].strokes.length, i);
-const saved = (p) => p.waitForTimeout(1100);
+/**
+ * Packets arrive, but with this probability the answer doesn't. In the page itself: WebKit doesn't
+ * hand binary bodies to page.route. Stays after a reload; 0 switches it off again.
+ */
+async function lose(p, share) {
+  const wrap = () => {
+    if (window.__lost !== undefined) return;
+    window.__lost = 0;
+    const real = window.fetch;
+    window.fetch = async (url, o) => {
+      const r = await real(url, o);
+      if (o?.method !== "PUT" || !/api\/(room|sync)\//.test(String(url)) || Math.random() >= Number(sessionStorage.getItem("lose") ?? 0)) return r;
+      window.__lost++;
+      throw new TypeError("Load failed");
+    };
+  };
+  if (!p.lossy) await p.addInitScript(wrap);
+  p.lossy = true;
+  await p.evaluate((x) => sessionStorage.setItem("lose", x), String(share));
+  await p.evaluate(wrap);
+}
+const lost = (p) => p.evaluate(() => window.__lost);
+/** Until everything on screen is in the database; a busy computer takes longer. */
+const saved = async (p) => {
+  await p.waitForTimeout(1100);
+  await p.waitForFunction(
+    async () => {
+      const d = await window.__sync?.db();
+      const ids = (q) => q.strokes.map((s) => s.id).sort().join();
+      for (const q of (d && window.__engine?.pages) ?? []) {
+        const x = await d.get("pages", q.id);
+        if (x && ids(x) !== ids(q)) return false;
+      }
+      return true;
+    },
+    null,
+    { timeout: 10_000, polling: 100 },
+  );
+};
 const count = (p, n, i = 0) => p.waitForFunction(([i, n]) => window.__engine.pages[i].strokes.length === n, [i, n], { timeout: 15000 }).catch(async () => ok(false, `${await strokes(p, i)} statt ${n} Striche`));
 /** Opens the notebook on screen for others and returns the link. */
 async function together(p, name) {
@@ -1225,6 +1263,125 @@ const tests = {
     ok(kept > 0, "nach 5 Sekunden Schreiben ist noch nichts gespeichert");
   },
 
+  async "Gemeinsam: Antwort des Servers verloren, danach gelöscht, bleibt gelöscht"(b, s) {
+    for (const restart of [false, true]) {
+      const [a, c] = await Promise.all([device(b, s), device(b, s, null, true)]);
+      await create(a, "Funkloch");
+      await write(a, 200, 200);
+      await saved(a);
+      const link = await together(a, "Anna");
+      await c.goto("about:blank");
+      await visit(c, link);
+      await c.fill("[aria-label='Dein Name']", "Cem");
+      await c.click(".dialog button:has-text('Weiter')");
+      await c.click("text=Mitmachen");
+      await c.waitForFunction(() => window.__engine?.pages.length);
+      await count(c, 1);
+      await roomSettle(a, c);
+      // the packet gets there, the answer doesn't
+      await lose(a, 1);
+      await write(a, 300, 300);
+      await saved(a);
+      const id = await a.evaluate(() => window.__engine.pages[0].strokes[1].id);
+      await a.evaluate(async () => window.__rooms.sync([...window.__rooms.views().keys()][0]));
+      ok((await lost(a)) > 0, "nichts verloren gegangen");
+      await lose(a, 0);
+      if (restart) {
+        // no contact until it is deleted
+        await a.route("**/api/room/**", (r) => r.abort());
+        await a.reload();
+        await a.waitForFunction(() => window.__engine?.pages.length && window.__rooms.views().size);
+      } else await a.route("**/api/room/**", (r) => r.abort());
+      await a.evaluate((id) => {
+        const e = window.__engine;
+        for (const r of window.__rooms.views().keys()) window.__rooms.get(r).shown.clear(); // (a minute later)
+        e.selectIds(e.pages[0].id, new Set([id]));
+        e.deleteSelection();
+      }, id);
+      await saved(a);
+      await a.unroute("**/api/room/**");
+      await roomSettle(a, c, a, c);
+      for (const [p, who] of [[a, "Anna"], [c, "Cem"]]) {
+        const l = await p.evaluate(() => window.__engine.pages[0].strokes.map((x) => x.id));
+        ok(l.length === 1 && !l.includes(id), `${who}${restart ? " nach Neustart" : ""}: gelöschter Strich ist wieder da (${l.length})`);
+      }
+    }
+  },
+
+  async "Eigene Geräte: Antwort des Servers verloren, danach gelöscht, bleibt gelöscht"(b, s) {
+    const [a, c] = await pair(b, s);
+    await create(a, "Funkloch");
+    await write(a, 200, 200);
+    await saved(a);
+    await settle(a, c);
+    await lose(a, 1);
+    await write(a, 300, 300);
+    await saved(a);
+    await sync(a).catch(() => {});
+    ok((await lost(a)) > 0, "nichts verloren gegangen");
+    await lose(a, 0);
+    await a.route("**/api/sync/**", (r) => r.abort());
+    await a.reload();
+    await a.waitForFunction(() => window.__engine?.pages[0]?.strokes.length === 2);
+    const id = await a.evaluate(() => {
+      const e = window.__engine;
+      const id = e.pages[0].strokes[1].id;
+      e.selectIds(e.pages[0].id, new Set([id]));
+      e.deleteSelection();
+      return id;
+    });
+    await saved(a);
+    await a.unroute("**/api/sync/**");
+    await settle(a, c, a, c);
+    for (const [p, who] of [[a, "erstes"], [c, "zweites"]]) {
+      const l = await p.evaluate(async () => (await (await window.__sync.db()).getAll("pages")).flatMap((q) => q.strokes.map((x) => x.id)));
+      ok(l.length === 1 && !l.includes(id), `${who} Gerät: gelöschter Strich ist wieder da (${l.length})`);
+    }
+  },
+
+  async "Gemeinsam: Antwort des Servers verloren, jemand anderes löscht, bleibt gelöscht"(b, s) {
+    const [a, c] = await Promise.all([device(b, s), device(b, s, null, true)]);
+    await create(a, "Funkloch");
+    await write(a, 200, 200);
+    await saved(a);
+    const link = await together(a, "Anna");
+    await c.goto("about:blank");
+    await visit(c, link);
+    await c.fill("[aria-label='Dein Name']", "Cem");
+    await c.click(".dialog button:has-text('Weiter')");
+    await c.click("text=Mitmachen");
+    await c.waitForFunction(() => window.__engine?.pages.length);
+    await count(c, 1);
+    await roomSettle(a, c);
+    await lose(a, 1);
+    await write(a, 300, 300);
+    await saved(a);
+    await a.evaluate(async () => window.__rooms.sync([...window.__rooms.views().keys()][0]));
+    await a.route("**/api/room/**", (r) => r.abort()); // from now on no contact at all
+    ok((await lost(a)) > 0, "nichts verloren gegangen");
+    await count(c, 2);
+    await roomSettle(c);
+    const id = await c.evaluate(() => {
+      const e = window.__engine;
+      const id = e.pages[0].strokes[1].id;
+      e.selectIds(e.pages[0].id, new Set([id]));
+      e.deleteSelection();
+      return id;
+    });
+    await saved(c);
+    await roomSettle(c);
+    // what was written without contact is still new, and the deleted one is gone
+    await write(a, 400, 200);
+    await saved(a);
+    await lose(a, 0);
+    await a.unroute("**/api/room/**");
+    await roomSettle(a, c, a, c);
+    for (const [p, who] of [[a, "Anna"], [c, "Cem"]]) {
+      const l = await p.evaluate(() => window.__engine.pages[0].strokes.map((x) => x.id));
+      ok(l.length === 2 && !l.includes(id), `${who}: ${l.length} Striche, der gelöschte ${l.includes(id) ? "ist wieder da" : "bleibt weg"}`);
+    }
+  },
+
   async "Gemeinsam: Zufall, drei Leute im selben Heft, nichts verschwindet, nichts bleibt stehen"(b, s) {
     const all = await Promise.all([1, 2, 3].map(() => device(b, s, null, true)));
     await all[0].context().addCookies([{ name: "mega", value: s.cookie, url: s.url }]);
@@ -1269,6 +1426,8 @@ const tests = {
       for (const i of minus) removed.add(i);
     };
     const mine = (p) => p.evaluate(() => window.__engine.pages.flatMap((q) => q.strokes.map((t) => t.id)));
+    // now and then a packet arrives, but the answer doesn't
+    for (const p of all) await lose(p, 0.3);
     for (let i = 0; i < 70; i++) {
       const p = all[rnd(3)];
       const r = rnd(20);
@@ -1291,6 +1450,7 @@ const tests = {
       } else await p.waitForTimeout(rnd(700));
     }
     for (const p of off) await p.context().setOffline(false);
+    for (const p of all) await lose(p, 0);
     // what arrives is put together with what isn't saved yet, so there may be something to send again
     for (let i = 0; i < 3; i++) {
       await Promise.all(all.map(saved));
