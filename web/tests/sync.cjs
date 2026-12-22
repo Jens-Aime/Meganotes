@@ -1940,7 +1940,7 @@ const tests = {
     await post(c);
     await until(c, () => JSON.parse(localStorage.getItem("meganotes.friends.v1")).friends.length === 1, "nicht befreundet");
     // a room, and a friend in it
-    await a.click("text=/^Lernen$/");
+    await a.click("text=/^Freunde$/ >> nth=0");
     a.typing = "Abi-Keller";
     await a.click("text=Lernraum einrichten");
     await a.waitForSelector(".dialog h2:has-text('Abi-Keller')");
@@ -1988,7 +1988,7 @@ const tests = {
     await a.waitForSelector(".toast.cheer:has-text('Mia'):has-text('👏')");
     // the other own device knows the room, too, and is the same person
     await settle(a, a2);
-    await a2.click("text=/^Lernen$/");
+    await a2.click("text=/^Freunde$/ >> nth=0");
     await a2.click(".space-row:has-text('Abi-Keller')");
     await a2.waitForSelector(".seat[aria-label='Mia lernt']");
     await c.waitForTimeout(400);
@@ -2002,7 +2002,7 @@ const tests = {
     const disk = fs.readdirSync(path.join(s.data, "rooms")).filter((f) => fs.statSync(path.join(s.data, "rooms", f)).isFile()).map((f) => fs.readFileSync(path.join(s.data, "rooms", f)).toString("latin1")).join();
     for (const word of ["Abi", "Lena", "Mia", "Stochastik"]) ok(!disk.includes(word), "lesbar auf dem Server: " + word);
     // closed by whoever made it: gone for everybody
-    await a.click("text=/^Lernen$/");
+    await a.click("text=/^Freunde$/ >> nth=0");
     await a.click(".space-row");
     await a.click("text=Lernraum schließen");
     await a.waitForSelector(".space-first");
@@ -2010,6 +2010,101 @@ const tests = {
     await c.waitForSelector(".space [role=alert]");
     await c.click("text=Lernraum verlassen");
     await c.waitForSelector(".space-first");
+  },
+
+  async "Feed: Heft zeigen, durchblättern, Herz, übernehmen, wieder wegnehmen"(b, s) {
+    const [[a, a2], c, x] = await Promise.all([pair(b, s), device(b, s, null, true), device(b, s, null, true)]);
+    const post = (p) => p.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    const mine = async (p, name) => {
+      await p.click("text=/^Freunde$/ >> nth=0");
+      await p.click(".social >> text=Mein Code");
+      await p.fill("[aria-label='Dein Name']", name);
+      await p.click(".dialog button:has-text('Weiter')");
+      await p.fill("[aria-label=Benutzername]", `${name}_feed`);
+      await p.click("text=Sichern");
+      await p.waitForSelector(".handle");
+      await p.click(".dialog >> text=Fertig");
+    };
+    await Promise.all([mine(a, "Lena"), mine(c, "Mia"), mine(x, "Tom")]);
+    await c.click(".social [aria-label='Freund hinzufügen']");
+    await c.fill("[aria-label='Benutzername, Link oder Code']", "lena_feed");
+    await c.click(".dialog button:has-text('Weiter')");
+    await c.click("text=Anfragen");
+    await c.click(".dialog >> text=Fertig");
+    await post(a);
+    await a.click(".post >> text=Annehmen");
+    await a.waitForSelector(".social [aria-label=Mia]");
+    await post(c);
+    await c.waitForSelector(".social [aria-label=Lena]");
+    // an empty notebook has nothing to show
+    await a.click("text=/^Dokumente$/");
+    await create(a, "Leer");
+    await library(a);
+    await a.click("text=/^Freunde$/ >> nth=0");
+    await a.click("text=Heft zeigen");
+    await a.click(".pick-books >> text=Leer");
+    await a.waitForSelector("[role=alert]:has-text('noch nichts')");
+    await a.click(".dialog >> text=Abbrechen");
+    await a.click("text=/^Dokumente$/");
+    await a.click(".lib-quick >> text=Notizbuch");
+    await a.fill("input[placeholder=Titel]", "Ableitungen");
+    await a.click("text=Erstellen");
+    await a.waitForFunction(() => window.__engine?.pages.length > 0);
+    await write(a, 200, 200);
+    await a.click("[aria-label=Mehr]");
+    await a.click(".menu >> text=Seite danach einfügen");
+    await a.waitForFunction(() => window.__engine.pages.length === 2);
+    await a.waitForTimeout(400);
+    await write(a, 200, 250);
+    await a.waitForFunction(() => window.__engine.pages[1].strokes.length === 1);
+    await saved(a);
+    await a.click("[aria-label=Exportieren]");
+    await a.click(".menu >> text=Heft senden");
+    await a.click("text=Allen Freunden zeigen");
+    await a.waitForSelector(".send-way:has-text('Allen Freunden zeigen'):disabled >> svg");
+    await a.click(".dialog >> text=Fertig");
+    // there it is, page by page; a dot says there is something new
+    await c.click("text=/^Dokumente$/");
+    await post(c);
+    await c.waitForSelector(".views .dot");
+    await c.click("text=/^Freunde$/ >> nth=0");
+    await c.waitForSelector(".feed li:has-text('Ableitungen'):has-text('Lena')");
+    await c.waitForFunction(() => { const l = [...document.querySelectorAll(".feed-pages img")]; return l.length === 2 && l.every((i) => i.complete && i.naturalWidth > 500); });
+    await c.click("[aria-label='Gefällt mir']");
+    await c.waitForSelector(".heart.on");
+    await library(a);
+    await a.click("text=/^Freunde$/ >> nth=0");
+    await post(a);
+    await a.waitForSelector(".feed li .heart.on:has-text('Mia')");
+    // the other own device shows the same
+    await settle(a, a2);
+    await a2.click("text=/^Freunde$/ >> nth=0");
+    await a2.waitForSelector(".feed li:has-text('Ableitungen'):has-text('Du')");
+    // take it along and write in it
+    await c.click(".feed >> text=Übernehmen");
+    await c.click(".dialog button:has-text('Öffnen')");
+    await c.waitForFunction(() => window.__engine?.pages.length === 2 && window.__engine.pages[0].strokes.length === 1);
+    await library(c);
+    await c.click("text=/^Freunde$/ >> nth=0");
+    // shown once more: the new one takes the place of the old one
+    await a.click("text=Heft zeigen");
+    await a.click(".pick-books >> text=Ableitungen");
+    await a.waitForSelector(".dialog", { state: "detached" });
+    await post(c);
+    await c.waitForFunction(() => document.querySelectorAll(".feed > li").length === 1 && !document.querySelector(".heart.on"));
+    // somebody who isn't a friend sees nothing, whatever they send is thrown away
+    await post(x);
+    eq(await x.locator(".feed > li").count(), 0, "Fremde sehen das Heft");
+    // taken back from the other device: gone for everybody, but not what was taken along
+    await settle(a, a2);
+    await a2.click("[aria-label='Ableitungen nicht mehr zeigen']");
+    await a2.waitForSelector(".feed-none");
+    await post(c);
+    await c.waitForSelector(".feed-none");
+    await c.click("text=/^Dokumente$/");
+    await c.waitForSelector("[aria-label='Ableitungen öffnen']");
+    const disk = fs.readdirSync(s.data).filter((f) => /^(boxes|shares)/.test(f) && fs.statSync(path.join(s.data, f)).isFile()).map((f) => fs.readFileSync(path.join(s.data, f)).toString("latin1")).join();
+    ok(!disk.includes("Ableitungen"), "lesbar auf dem Server");
   },
 
   async "Freunde: zwei Geräte, die vorher jedes für sich Freunde hatten, werden eine Person"(b, s) {

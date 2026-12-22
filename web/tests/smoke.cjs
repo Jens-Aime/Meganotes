@@ -1956,6 +1956,36 @@ z.close()`;
     ok(pen === colors[0], pen);
   },
 
+  async "Garten: laufende Zeit zählt sofort, am Ende steht eine Pflanze"(p) {
+    await p.click("text=/^Lernen$/");
+    const garden = p.locator("[aria-label=Garten]");
+    ok((await garden.textContent()).includes("0 Pflanzen") && (await garden.locator(".dream").count()) === 5, "leerer Garten");
+    await garden.locator("text=/25 Min/").click();
+    await p.waitForSelector(".grows");
+    ok(!(await garden.locator(".dream, button").count()), "Traumgarten bleibt stehen");
+    const back = async (min) => {
+      await p.evaluate((ms) => {
+        const t = JSON.parse(localStorage.getItem("meganotes.timer.v1"));
+        t.timer.from -= ms;
+        localStorage.setItem("meganotes.timer.v1", JSON.stringify(t));
+      }, min * 60_000);
+      await p.reload();
+      await p.waitForSelector(".learn-hub");
+    };
+    const size = () => p.locator(".grows").evaluate((g) => +/[\d.]+/.exec(g.getAttribute("transform"))[0]);
+    const small = await size();
+    await back(12);
+    ok((await p.textContent(".today-face b")) === "12" && (await size()) > small + 0.3, "laufende Zeit: " + (await p.textContent(".today-face b")));
+    ok((await p.locator("[aria-label=Woche] header").textContent()).includes("12 Min."), "Woche ohne laufende Zeit");
+    ok((await garden.textContent()).includes("0 Pflanzen"), "zu früh gezählt");
+    await back(13);
+    // seen through: the plant stays, and the time isn't counted twice
+    await p.click(".learn-hub .clock-btn");
+    await p.click("text=Beenden");
+    await p.waitForFunction(() => document.querySelector("[aria-label=Garten]").textContent.includes("1 Pflanze"));
+    ok(!(await p.locator(".grows").count()) && (await p.textContent(".today-face b")) === "25", "doppelt gezählt: " + (await p.textContent(".today-face b")));
+  },
+
   async "Formel: Tastenfeld, antippen und ändern, aus Text, vergrößern, in der PDF"(p) {
     await newNotebook(p, "Formeln");
     await p.click("[aria-label=Einfügen]");
@@ -2306,7 +2336,7 @@ z.close()`;
     await p.click("[aria-label='Pfad'] >> text=Dokumente");
     await p.click("text=Lernen");
     ok((await p.textContent(".subjects")).includes("Mathe35 Min."), "Fach fehlt: " + (await p.textContent(".subjects")));
-    eq((await p.textContent(".grown")).trim(), "1", "gewachsen");
+    eq((await p.textContent(".grown")).trim(), "1 Pflanze", "gewachsen");
   },
 
   async "Lernuhr: Hintergrundklang nur beim Lernen"(p) {

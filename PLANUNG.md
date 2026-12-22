@@ -345,3 +345,15 @@ Die native Swift-App bleibt das Ziel für den App Store. Datenmodell und Tutor-P
 2. **Fächer-Fokus** für den Tutor-Start: Mathe, Sprachen oder alles?
 3. **Zielgruppe:** Schüler (Jugendschutz, Eltern-Einwilligung) oder Studierende/Erwachsene?
 4. **Plattform später:** Nur iPad/Mac, oder auch Android/Windows?
+
+## Öffentlicher Feed und offene Lernräume
+
+Seit 0.51 gibt es einen Feed unter Freunden (`web/src/model/feed.ts`): verschlüsselt, 30 Tage, nur auf Einladung.
+Bevor Fremde etwas voneinander sehen, braucht es:
+
+- Konten, damit Sperren wirken und nicht nur ein neues Gerät nötig ist
+- Melden, Blockieren und jemanden, der Meldungen zeitnah prüft und entfernt
+- eine Altersprüfung, die mehr ist als eine Frage, und getrennte Bereiche für Kinder
+- eine Lösung für fremde Arbeitsblätter und Schulbuchseiten in geteilten Heften
+- Nutzungsbedingungen, Impressum und Datenschutzerklärung dafür
+- öffentlich Gezeigtes läge lesbar auf dem Server, anders als alles bisher

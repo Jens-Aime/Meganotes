@@ -3768,8 +3768,27 @@ body:has(.teacher-bar, .player, .grid-bar) .rec-pill {
   width: 100%;
   min-height: 150px;
 }
-.sun {
-  fill: #f6cf6b;
+.dream {
+  opacity: 0.28;
+}
+.soil {
+  fill: #a9744c;
+}
+.grows {
+  transition: transform 1s;
+}
+.garden-panel > header small {
+  color: var(--text-2);
+}
+.garden-view {
+  position: relative;
+}
+.garden-view > .btn {
+  position: absolute;
+  left: 50%;
+  top: 12px;
+  transform: translateX(-50%);
+  white-space: nowrap;
 }
 .hill.h0 {
   fill: #cfe5cb;
@@ -6124,5 +6143,158 @@ input.seat-subject::placeholder {
 @media (prefers-reduced-motion: reduce) {
   .desk .steam {
     animation: none;
+  }
+}
+
+/* ---- friends and what they share ---- */
+.views button {
+  position: relative;
+}
+.views .dot {
+  position: absolute;
+  top: 2px;
+  right: -9px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+.social {
+  display: grid;
+  gap: 16px;
+  max-width: 660px;
+  margin: 4px auto 0;
+}
+.social .send-friends {
+  margin: 0;
+}
+.feed {
+  display: grid;
+  gap: 16px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.feed > li {
+  overflow: hidden;
+  border-radius: 18px;
+  background: var(--surface);
+}
+.feed-head,
+.feed-foot {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 16px;
+}
+.feed-head .avatar {
+  width: 42px;
+  height: 42px;
+  font-size: 18px;
+}
+.feed-head > span:nth-child(2) {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  overflow-wrap: anywhere;
+}
+.feed-head small {
+  color: var(--text-2);
+}
+.feed-pages {
+  position: relative;
+  display: flex;
+  aspect-ratio: 1 / 1.1;
+  overflow-x: auto;
+  scroll-snap-type: x mandatory;
+  background: var(--surface-2);
+  scrollbar-width: none;
+}
+.feed-pages > img {
+  flex: 0 0 100%;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  scroll-snap-align: center;
+}
+.feed-pages > p {
+  margin: auto;
+  color: var(--text-2);
+}
+.feed-dots {
+  display: flex;
+  justify-content: center;
+  gap: 6px;
+  padding-top: 10px;
+}
+.feed-dots i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--border);
+}
+.feed-dots i.on {
+  background: var(--accent);
+}
+.heart {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 44px;
+  padding: 0 8px;
+  color: var(--text-2);
+}
+.heart svg {
+  width: 26px;
+  height: 26px;
+}
+.heart.on {
+  color: #e0485c;
+}
+.heart.on svg {
+  fill: currentColor;
+}
+.feed-none {
+  display: grid;
+  justify-items: center;
+  gap: 14px;
+  padding: 34px 18px;
+  border-radius: 18px;
+  background: var(--surface);
+}
+.feed-none svg.art {
+  width: 180px;
+}
+.pick-books {
+  display: grid;
+  gap: 6px;
+}
+.pick-books button {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 52px;
+  padding: 6px 10px;
+  border-radius: 12px;
+  text-align: left;
+}
+.pick-books button:hover {
+  background: var(--surface-2);
+}
+.pick-books i {
+  flex: none;
+  width: 28px;
+  height: 36px;
+  border-radius: 4px 6px 6px 4px;
+}
+.avatar.all {
+  background: var(--accent);
+}
+@media (max-width: 520px) {
+  .views {
+    gap: 14px;
+  }
+  .views h1 {
+    font-size: 23px;
   }
 }

@@ -24,6 +24,9 @@ import { readPages, searchPages, unreadPages, type Hit, type Unread } from "../m
 import { getSettings } from "../model/settings";
 import { errorText, hasKey } from "../tutor/ai";
 import { joinSpace } from "../model/spaces";
+import { lastLook } from "../model/feed";
+import { Social } from "../ui/Feed";
+import { SpaceDialog } from "../ui/Spaces";
 import { accept, dismiss, useFriends, type Note } from "../model/friends";
 import { readHeft } from "../model/heft";
 import { useAccount } from "../tutor/account";
@@ -57,6 +60,7 @@ const FOLDER_KEY = "meganotes.folder";
 const VIEW_KEY = "meganotes.view";
 
 const SORT_KEY = "meganotes.sort";
+type View = "" | "lernen" | "freunde";
 const SORTS = { auto: "Automatisch", name: "Name", changed: "Zuletzt geändert", created: "Erstellt" } as const;
 type Sort = keyof typeof SORTS;
 
@@ -74,7 +78,7 @@ export function Library({
   onReceive: (a: Arrival) => void;
 }) {
   const account = useAccount();
-  const { inbox } = useFriends();
+  const { inbox, posts } = useFriends();
   const [space, setSpace] = useState<string | null>(null);
   const rooms = useRooms();
   const [study, setStudy] = useState<{ scope: Scope; title: string; folderId: string | null } | null>(null);
@@ -136,19 +140,20 @@ export function Library({
   const fileRef = useRef<HTMLInputElement>(null);
   const scanRef = useRef<HTMLInputElement>(null);
   const [scans, setScans] = useState<File[] | null>(null);
-  const [learnView, setLearnView] = useState(() => {
+  const [view, setView] = useState<View>(() => {
     try {
-      return sessionStorage.getItem(VIEW_KEY) === "lernen";
+      const v = sessionStorage.getItem(VIEW_KEY);
+      return v === "lernen" || v === "freunde" ? v : "";
     } catch {
-      return false;
+      return "";
     }
   });
-  const show = (learn: boolean) => {
+  const show = (v: View) => {
     setPicked(null);
-    setLearnView(learn);
+    setView(v);
     setQuery("");
     try {
-      sessionStorage.setItem(VIEW_KEY, learn ? "lernen" : "");
+      sessionStorage.setItem(VIEW_KEY, v);
     } catch {
       /* ignore */
     }
@@ -714,7 +719,7 @@ export function Library({
       void joinSpace(x.code).then((id) => {
         dismiss(x);
         setFolderId(null);
-        show(true);
+        show("freunde");
         setSpace(id);
       }, failed);
     else onReceive({ ...(x.kind === "heft" ? { code: x.code } : { room: x.code }), note: x, folderId });
@@ -723,7 +728,8 @@ export function Library({
   const grid = (children: ReactNode) => <div className="nb-grid">{children}</div>;
   const empty = notebooks !== null && all.length === 0 && folders.length === 0 && !trash;
   const top = !trash && !q && !folder;
-  const studying = top && learnView;
+  const social = top && view === "freunde" && !!account.share;
+  const studying = (top && view === "lernen") || social;
   const title = trash ? "Papierkorb" : q ? "Suche" : (folder?.name ?? "Dokumente");
 
   return (
@@ -771,15 +777,23 @@ export function Library({
           {top ? (
             <nav className="views">
               <h1>
-                <button aria-pressed={!learnView} onClick={() => show(false)}>
+                <button aria-pressed={!studying} onClick={() => show("")}>
                   Dokumente
                 </button>
               </h1>
               <h1>
-                <button aria-pressed={learnView} onClick={() => show(true)}>
+                <button aria-pressed={studying && !social} onClick={() => show("lernen")}>
                   Lernen
                 </button>
               </h1>
+              {account.share && (
+                <h1>
+                  <button aria-pressed={social} onClick={() => show("freunde")}>
+                    Freunde
+                    {!social && posts.some((p) => p.from && (p.came ?? p.at) > lastLook()) && <i className="dot" aria-label="Neues" />}
+                  </button>
+                </h1>
+              )}
             </nav>
           ) : (
             <h1>{title}</h1>
@@ -915,8 +929,11 @@ export function Library({
             </button>
           </div>
         )}
-        {notebooks === null ? null : studying ? (
-          <Learn folders={folders} notebooks={all} onOpen={onOpen} onFriends={() => onReceive({ tab: "me" })} space={space} onSpace={setSpace} />
+        {space && <SpaceDialog id={space} onClose={() => setSpace(null)} onFriends={() => onReceive({ tab: "scan" })} />}
+        {notebooks === null ? null : social ? (
+          <Social notebooks={all} space={space} onSpace={setSpace} onAdd={(tab) => onReceive({ tab })} onTake={(code) => onReceive({ code, folderId: null })} />
+        ) : studying ? (
+          <Learn folders={folders} notebooks={all} onOpen={onOpen} onFriends={() => onReceive({ tab: "me" })} />
         ) : trash ? (
           binned.length ? (
             grid(binned.map(card))

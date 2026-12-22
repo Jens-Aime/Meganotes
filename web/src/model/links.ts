@@ -61,10 +61,32 @@ async function call(id: string, init: RequestInit = {}) {
   throw new Error((await r.json().catch(() => null))?.error ?? "Das hat nicht geklappt. Bitte versuch es noch einmal.");
 }
 
-export async function sendLink(notebookId: string): Promise<SentLink> {
+async function maySend() {
   await refreshAccount();
   // asked first: nobody should wait for an upload that is then refused
   if (!getAccount().maySend) throw new SignInNeeded();
+}
+
+/** Something small beside a notebook, e.g. pictures of its pages; `name` says what it is. */
+export async function leave(name: string, plain: Uint8Array<ArrayBuffer>): Promise<{ code: string; secret: string; until: number }> {
+  await maySend();
+  const code = newCode(LENGTH);
+  const secret = newCode();
+  const keys = await deriveKeys(code, SALT);
+  const r = await call(keys.vault, { method: "PUT", body: await seal(keys, name, plain, false), headers: { "content-type": "application/octet-stream", "x-kill": await sha(secret) } });
+  return { code, secret, until: (await r.json()).until };
+}
+/** null if it is no longer there */
+export async function fetchLeft(name: string, code: string, max: number): Promise<Uint8Array<ArrayBuffer> | null> {
+  const keys = await deriveKeys(code, SALT);
+  const r = await fetch(`./api/share/${keys.vault}`, { cache: "no-store" });
+  if (r.status === 404) return null;
+  if (!r.ok) throw new Error();
+  return open(keys, name, new Uint8Array(await r.arrayBuffer()), max);
+}
+
+export async function sendLink(notebookId: string): Promise<SentLink> {
+  await maySend();
   const h = await makeHeft(notebookId);
   const tooBig = () => new Error("Das Heft ist für einen Link zu groß. Schick es als Datei.");
   if (heftSize(h) > MAX) throw tooBig();
@@ -98,7 +120,7 @@ export async function fetchLink(code: string): Promise<Heft> {
   }
 }
 
-export async function deleteLink(l: SentLink) {
+export async function deleteLink(l: Pick<SentLink, "code" | "secret">) {
   await call((await deriveKeys(l.code, SALT)).vault, { method: "DELETE", headers: { "x-kill": l.secret } });
   store(links().filter((x) => x.code !== l.code));
 }

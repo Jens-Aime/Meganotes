@@ -346,5 +346,28 @@ export type Person =
     }
   /** a room for learning together, see spaces.ts */
   | { id: string; kind: "space"; code: string; name: string; /** only whoever made it can close it for all */ kill?: string; /** who this person is in it */ member: string; createdAt: number }
+  /** a notebook somebody shows to all friends, see feed.ts */
+  | {
+      id: string;
+      kind: "post";
+      /** address of the friend; null = one's own */
+      from: string | null;
+      name: string;
+      title: string;
+      pages: number;
+      /** links to the whole notebook and to pictures of its pages */
+      code: string;
+      preview: string;
+      at: number;
+      until: number;
+      /** when it arrived here */
+      came?: number;
+      liked?: boolean;
+      /** own ones only */
+      notebookId?: string;
+      secrets?: { code: string; secret: string }[];
+    }
+  /** a friend liked an own post */
+  | { id: string; kind: "heart"; post: string; name: string }
   /** asked by user name, no answer yet */
   | { id: string; kind: "asked"; handle: string; token: string; at: number };

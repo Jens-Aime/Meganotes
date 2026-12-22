@@ -150,6 +150,14 @@ export function SpaceDialog({ id, onClose, onFriends }: { id: string; onClose: (
         </ul>
         {asking && (
           <div className="send-friends" aria-label="Wen einladen?">
+            {friends.length > 1 && (
+              <button disabled={friends.every((f) => sent.includes(f.address))} onClick={() => friends.filter((f) => !sent.includes(f.address)).forEach(call)} aria-label="Alle einladen">
+                <span className="avatar all">
+                  <Icon.people />
+                </span>
+                <span>Alle</span>
+              </button>
+            )}
             {friends.map((f) => (
               <button key={f.address} disabled={sent.includes(f.address)} onClick={() => call(f)} aria-label={`${f.name} einladen`}>
                 <Avatar {...f} />

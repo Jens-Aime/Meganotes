@@ -44,12 +44,17 @@ export type Note = Came &
 type Own = Extract<Person, { kind: "own" }>;
 type Asked = Extract<Person, { kind: "asked" }>;
 type Known = Extract<Person, { kind: "friend" }>;
+export type Post = Extract<Person, { kind: "post" }>;
 
 interface State {
   me: { address: string; name: string; handle?: string } | null;
   friends: Friend[];
   /** asked by user name, no answer yet */
   asked: { token: string; handle: string }[];
+  /** what friends (and one self) are showing, newest first */
+  posts: Post[];
+  /** who liked an own post, by its id */
+  hearts: Map<string, string[]>;
   inbox: Note[];
 }
 
@@ -65,17 +70,21 @@ const cleanFriend = (v: unknown): Friend[] => {
 // ------------------------------------------------------------------ what is known
 
 let people = new Map<string, Person>();
-let state: State = { me: null, friends: [], asked: [], inbox: [] };
+let state: State = { me: null, friends: [], asked: [], posts: [], hearts: new Map(), inbox: [] };
 const listeners = new Set<() => void>();
 
 const owns = () => [...people.values()].filter((p): p is Own => "kind" in p && p.kind === "own").sort((a, b) => Number(!!b.handle) - Number(!!a.handle) || a.since - b.since || (a.address < b.address ? -1 : 1));
 const knows = () => [...people.values()].filter((p): p is Known => "kind" in p && p.kind === "friend");
+const entries = () => [...people.values()];
 const asks = () => [...people.values()].filter((p): p is Asked => "kind" in p && p.kind === "asked");
 
 function show(inbox = state.inbox) {
   const [main] = owns();
   const mine = new Set(owns().map((o) => o.address));
   const name = (people.get("me") as { name?: string } | undefined)?.name;
+  const friendly = new Map(knows().map((f) => [f.address, f.name]));
+  const hearts = new Map<string, string[]>();
+  for (const p of entries()) if ("kind" in p && p.kind === "heart") hearts.set(p.post, [...(hearts.get(p.post) ?? []), p.name]);
   state = {
     me: main && name ? { address: main.address, name, ...(main.handle ? { handle: main.handle } : {}) } : null,
     friends: knows()
@@ -85,6 +94,12 @@ function show(inbox = state.inbox) {
     asked: asks()
       .sort((a, b) => a.at - b.at)
       .map(({ token, handle }) => ({ token, handle })),
+    // under the name they have here; nothing of people who are no longer friends
+    posts: entries()
+      .filter((p): p is Post => "kind" in p && p.kind === "post" && p.until > Date.now() && (p.from === null || friendly.has(p.from)))
+      .map((p) => (p.from === null ? { ...p, name: name ?? "" } : { ...p, name: friendly.get(p.from)! }))
+      .sort((a, b) => b.at - a.at),
+    hearts,
     inbox,
   };
   listeners.forEach((l) => l());
@@ -139,7 +154,7 @@ onRemoteChanges((c) => {
   });
 });
 
-async function change(put: Person[], remove: string[] = []) {
+export async function change(put: Person[], remove: string[] = []) {
   const tx = (await db()).transaction("people", "readwrite");
   for (const p of put) void tx.store.put(p), people.set(p.id, p);
   for (const id of remove) void tx.store.delete(id), people.delete(id);
@@ -190,6 +205,9 @@ async function drop(address: string, note: Record<string, unknown>, as = (people
   const body = await seal(keys, NOTE, new TextEncoder().encode(JSON.stringify({ ...note, from, name: state.me!.name })));
   await call(`box/${keys.vault}`, { method: "POST", body, headers: binary });
 }
+
+/** A note about something in the feed. */
+export const dropNote = (address: string, note: Record<string, unknown>) => drop(address, note);
 
 /** Sets up the own letterbox (once) under a name others will see. */
 export async function introduce(name: string) {
@@ -337,6 +355,10 @@ async function understand(o: Own, n: number, plain: string, byName: boolean): Pr
     await knock(f).catch(() => {});
     return null;
   }
+  if (["post", "unpost", "heart"].includes(v.kind)) {
+    if (isFriend(f.address)) await feedNote(f.address, v);
+    return null;
+  }
   if (v.kind !== "heft" && v.kind !== "room" && v.kind !== "space") return null;
   const code = typeof v.code === "string" ? readCode(v.code, v.kind === "heft" ? LENGTH : ROOM_CODE) : null;
   // under the name it has on this device
@@ -345,6 +367,29 @@ async function understand(o: Own, n: number, plain: string, byName: boolean): Pr
   came.name = known.name;
   if (v.kind !== "heft") return { ...came, kind: v.kind, code, title: text(v.title, 200) || (v.kind === "room" ? "Heft" : "Lernraum") };
   return { ...came, kind: "heft", code, title: text(v.title, 200) || "Heft", pages: Math.max(1, Math.min(5000, Math.round(Number(v.pages)) || 1)) };
+}
+
+/** At most so many of one friend; the oldest make room. */
+const POSTS_EACH = 40;
+async function feedNote(from: string, v: Record<string, unknown>) {
+  const key = typeof v.id === "string" && /^[\w-]{6,40}$/.test(v.id) ? v.id : null;
+  if (!key) return;
+  // the address is part of the name: nobody can replace or remove what somebody else shows
+  const id = `post:${from}:${key}`;
+  if (v.kind === "unpost") return change([], [id]);
+  if (v.kind === "heart") {
+    const mine = people.get(`post:${key}`);
+    if (mine && "kind" in mine && mine.kind === "post" && mine.from === null) await change([{ id: `heart:${key}:${from}`, kind: "heart", post: mine.id, name: state.friends.find((x) => x.address === from)!.name }]);
+    return;
+  }
+  const [code, preview] = [v.code, v.preview].map((c) => (typeof c === "string" ? readCode(c, LENGTH) : null));
+  if (!code || !preview) return;
+  const now = Date.now();
+  const until = Math.min(typeof v.until === "number" ? v.until : 0, now + 31 * 86_400_000);
+  if (until <= now) return;
+  const old = entries().filter((p): p is Post => "kind" in p && p.kind === "post" && p.from === from && p.id !== id).sort((a, b) => b.at - a.at).slice(POSTS_EACH - 1);
+  const at = Math.min(now, typeof v.at === "number" && v.at > now - 31 * 86_400_000 ? v.at : now);
+  await change([{ id, kind: "post", from, name: "", title: text(v.title, 200) || "Heft", pages: Math.max(1, Math.min(5000, Math.round(Number(v.pages)) || 1)), code, preview, at, until, came: now }], old.map((p) => p.id));
 }
 
 async function empty(o: Own): Promise<Note[]> {
@@ -391,7 +436,8 @@ export async function lookForPost() {
     for (const o of owns()) all.push(...(await empty(o).catch(() => state.inbox.filter((x) => x.box === o.address))));
     const inbox = all.filter((x) => !done.has(x.n));
     if (JSON.stringify(inbox) !== JSON.stringify(state.inbox)) show(inbox);
-    const old = asks().filter((a) => a.at < Date.now() - FORGET);
+    const now = Date.now();
+    const old = entries().filter((p) => "kind" in p && ((p.kind === "asked" && p.at < now - FORGET) || (p.kind === "post" && p.until < now) || (p.kind === "heart" && !people.has(p.post))));
     if (old.length) await change([], old.map((a) => a.id));
   } finally {
     looking = false;

@@ -91,6 +91,8 @@ export const useClock = () => useSyncExternalStore(subscribe, () => state);
 
 export const elapsed = (t: Timer, now = Date.now()) => Math.max(0, (t.held ?? now) - t.from - t.lost);
 const worked = (t: Timer) => Math.max(0, elapsed(t) - (t.head ?? 0));
+/** What has been worked in the running phase; it only becomes a session when the phase ends. */
+export const underWay = (t: Timer | null) => (t?.phase === "work" ? worked(t) : 0);
 /** length of the running phase, 0 = open end */
 export const planned = (t: Timer) => (t.phase === "work" ? t.work : restMinutes(t)) * MIN;
 function restMinutes(t: Timer) {

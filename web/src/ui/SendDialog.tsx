@@ -8,6 +8,7 @@ import { downloadBytes, exportPdf } from "../pdf/export";
 import { SignIn } from "../tutor/SignIn";
 import { refreshAccount, useAccount } from "../tutor/account";
 import { Avatar } from "./Friends";
+import { usePublish } from "./Feed";
 import { Icon } from "./icons";
 import { Dialog } from "./Menu";
 import { Qr } from "./Qr";
@@ -47,6 +48,8 @@ export function SendDialog({ notebookId, onClose, onFriends }: { notebookId: str
   const [link, setLink] = useState<SentLink | null>(null);
   const [old, setOld] = useState(() => sentLinks(notebookId));
   const [copied, setCopied] = useState("");
+  const [shown, setShown] = useState(false);
+  const feed = usePublish(() => setShown(true));
   const alive = useRef(true);
   useEffect(() => {
     alive.current = true;
@@ -111,7 +114,7 @@ export function SendDialog({ notebookId, onClose, onFriends }: { notebookId: str
       if (link?.code === l.code) setLink(null);
     });
   const earlier = old.filter((l) => l.code !== link?.code);
-  const done = !!link || sent.length > 0;
+  const done = !!link || shown || sent.length > 0;
 
   return (
     <Dialog title="Senden" onClose={onClose} cancel={!done} footer={done ? <button className="link strong" onClick={onClose}>Fertig</button> : undefined}>
@@ -158,6 +161,13 @@ export function SendDialog({ notebookId, onClose, onFriends }: { notebookId: str
           </div>
         )}
         <div className="send-ways">
+          {account.share && friends.length > 0 && (
+            <button className="send-way" disabled={!!busy || !!feed.busy || shown} onClick={() => void feed.show(notebookId)}>
+              {shown ? <Icon.check /> : <Icon.people />}
+              <b>Allen Freunden zeigen</b>
+              <small>{feed.busy ? "Wird geteilt …" : "30 Tage"}</small>
+            </button>
+          )}
           {account.share && (
             <button className="send-way" disabled={!!busy} onClick={() => void asLink()}>
               <Icon.link />
@@ -173,7 +183,12 @@ export function SendDialog({ notebookId, onClose, onFriends }: { notebookId: str
         </div>
         </>
       )}
-      {signIn && !account.maySend && <SignIn />}
+      {(feed.signIn || (signIn && !account.maySend)) && <SignIn />}
+      {feed.error && (
+        <p className="hint error" role="alert">
+          {feed.error}
+        </p>
+      )}
       {busy && (
         <p className="hint" role="status">
           {busy}

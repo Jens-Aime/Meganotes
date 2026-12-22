@@ -3,12 +3,11 @@ import { listCards } from "../model/cards";
 import { onRemoteChanges } from "../model/db";
 import { useAll } from "../model/log";
 import { addDays, byDay, byFolder, dayOf, duration, level, MIN, parseDay, streak } from "../model/study";
-import { setGoal, useClock } from "../model/timer";
+import { elapsed, planned, setGoal, start, underWay, useClock } from "../model/timer";
 import type { Folder, Notebook } from "../model/types";
 import { CardsDialog } from "../ui/Cards";
 import { ClockButton, Ring, StartClock } from "../ui/Clock";
 import { Icon } from "../ui/icons";
-import { SpaceDialog, Spaces } from "../ui/Spaces";
 import { Exams } from "./Exams";
 import { Garden } from "./Garden";
 import { Grades } from "./Grades";
@@ -17,9 +16,16 @@ import { Todos } from "./Todos";
 import { askText } from "../ui/ask";
 
 /** Everything around learning: today, the clock, what is due and what has grown so far. */
-export function Learn({ folders, notebooks, onOpen, onFriends, space, onSpace }: { folders: Folder[]; notebooks: Notebook[]; onOpen: (id: string, page?: number) => void; onFriends: () => void; space: string | null; onSpace: (id: string | null) => void }) {
+export function Learn({ folders, notebooks, onOpen, onFriends }: { folders: Folder[]; notebooks: Notebook[]; onOpen: (id: string, page?: number) => void; onFriends: () => void }) {
   const sessions = useAll("sessions");
   const { timer, goal } = useClock();
+  const [, tick] = useState(0);
+  // the running time counts at once, not only when the round is over
+  useEffect(() => {
+    if (!timer) return;
+    const t = setInterval(() => tick((n) => n + 1), 5000);
+    return () => clearInterval(t);
+  }, [timer]);
   const [due, setDue] = useState<{ all: number; due: number } | null>(null);
   const [cards, setCards] = useState(false);
   const [week, setWeek] = useState(0);
@@ -34,16 +40,21 @@ export function Learn({ folders, notebooks, onOpen, onFriends, space, onSpace }:
   const lvl = useMemo(() => level(sessions ?? []), [sessions]);
   if (!sessions) return null;
 
-  const done = days.get(today)?.ms ?? 0;
+  const now = underWay(timer);
+  const done = (days.get(today)?.ms ?? 0) + now;
+  const on = (d: string) => (days.get(d)?.ms ?? 0) + (d === today ? now : 0);
   const row = streak(days, today);
   const monday = addDays(today, -((parseDay(today).getDay() + 6) % 7) + week * 7);
   const list = Array.from({ length: 7 }, (_, i) => addDays(monday, i));
   const inWeek = sessions.filter((s) => list.includes(dayOf(s.at)));
-  const total = inWeek.reduce((n, s) => n + s.ms, 0);
-  const top = Math.max(goal * MIN * 1.25, ...list.map((d) => days.get(d)?.ms ?? 0));
+  const total = list.reduce((n, d) => n + on(d), 0);
+  const top = Math.max(goal * MIN * 1.25, ...list.map(on));
   const subjects = byFolder(inWeek);
   const month = today.slice(0, 7);
   const grown = sessions.filter((s) => s.kind === "focus" && s.full && dayOf(s.at).startsWith(month)).sort((a, b) => a.at - b.at);
+
+  const long = timer ? planned(timer) || 15 * MIN : 0;
+  const growing = timer?.phase === "work" ? { ms: planned(timer) || Math.max(15 * MIN, elapsed(timer)), share: Math.min(1, elapsed(timer) / long) } : null;
 
   return (
     <div className="learn-hub">
@@ -90,8 +101,6 @@ export function Learn({ folders, notebooks, onOpen, onFriends, space, onSpace }:
         )}
       </section>
 
-      <Spaces openId={space} onOpen={onSpace} />
-      {space && <SpaceDialog id={space} onClose={() => onSpace(null)} onFriends={onFriends} />}
 
       {!!due?.all && (
         <button className="panel cards-tile" onClick={() => setCards(true)}>
@@ -125,7 +134,7 @@ export function Learn({ folders, notebooks, onOpen, onFriends, space, onSpace }:
         <div className="week">
           <i className="goal-line" style={{ bottom: 26 + (120 * goal * MIN) / top }} aria-hidden="true" />
           {list.map((d) => {
-            const ms = days.get(d)?.ms ?? 0;
+            const ms = on(d);
             return (
               <div key={d} className={"week-day" + (d === today ? " today" : "") + (ms >= goal * MIN ? " full" : "")}>
                 <span className="week-bar" title={`${parseDay(d).toLocaleDateString("de-DE", { weekday: "long", day: "numeric", month: "long" })}: ${duration(ms)}`}>
@@ -156,13 +165,21 @@ export function Learn({ folders, notebooks, onOpen, onFriends, space, onSpace }:
 
       <section className="panel wide garden-panel" aria-label="Garten">
         <header>
-          <h3>{parseDay(today).toLocaleDateString("de-DE", { month: "long" })}</h3>
+          <h3>Garten</h3>
+          <small>{parseDay(today).toLocaleDateString("de-DE", { month: "long" })}</small>
           <span className="spacer" />
           <span className="grown">
-            <Icon.leaf /> {grown.length}
+            <Icon.leaf /> {grown.length} {grown.length === 1 ? "Pflanze" : "Pflanzen"}
           </span>
         </header>
-        <Garden sessions={grown} />
+        <div className="garden-view">
+          <Garden sessions={grown} growing={growing} />
+          {!grown.length && !timer && (
+            <button className="btn primary" onClick={() => start({ id: "pomodoro", work: 25, rest: 5 })}>
+              <Icon.play /> 25 Min. für die erste Pflanze
+            </button>
+          )}
+        </div>
       </section>
 
       {cards && (

@@ -70,8 +70,11 @@ const W = 760,
   H = 190;
 const hill = (row: number, x: number) => 104 + row * 36 + Math.sin(x / 150 + row * 2.1) * 7;
 
-/** One plant for every session of the month that was seen through. */
-export function Garden({ sessions }: { sessions: Session[] }) {
+/** What an empty garden could look like. */
+const DREAM = [24, 50, 15, 95, 30].map((min, i) => ({ s: { id: `traum${i}`, kind: "focus", at: 0, ms: min * MIN } as Session, x: 190 + i * 95, row: [1, 0, 2, 0, 1][i] }));
+
+/** One plant for every session of the month that was seen through; the one that is `growing` right now stands in front. */
+export function Garden({ sessions, growing }: { sessions: Session[]; growing?: { ms: number; share: number } | null }) {
   const list = sessions.slice(-72);
   // spread out from the middle, so that a few plants stand together
   const slots = Math.max(9, Math.ceil(list.length / 3) + 1);
@@ -84,8 +87,7 @@ export function Garden({ sessions }: { sessions: Session[] }) {
     return { s, row, x };
   });
   return (
-    <svg className="garden" viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`${list.length} Pflanzen in diesem Monat`}>
-      <circle cx={W - 80} cy={38} r="16" className="sun" />
+    <svg className="garden" viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`${list.length} Pflanzen in diesem Monat${growing ? ", eine wächst gerade" : ""}`}>
       {[0, 1, 2].map((row) => (
         <g key={row}>
           <path className={`hill h${row}`} d={`M0 ${H}${Array.from({ length: 20 }, (_, i) => `L${(i * W) / 19} ${hill(row, (i * W) / 19).toFixed(1)}`).join("")}L${W} ${H}Z`} />
@@ -96,8 +98,23 @@ export function Garden({ sessions }: { sessions: Session[] }) {
                 <Plant s={s} />
               </g>
             ))}
+          {!list.length &&
+            !growing &&
+            DREAM.filter((p) => p.row === row).map(({ s, x }) => (
+              <g key={s.id} className="dream" transform={`translate(${x} ${hill(row, x) + 3}) scale(${0.95 + row * 0.12})`}>
+                <Plant s={s} />
+              </g>
+            ))}
         </g>
       ))}
+      {growing && (
+        <g transform={`translate(${W / 2} ${hill(1, W / 2) + 26})`}>
+          <ellipse cx="0" cy="1" rx="26" ry="5" className="soil" />
+          <g className="grows" transform={`scale(${(0.5 + 1.3 * growing.share).toFixed(3)})`}>
+            <Plant s={{ id: "jetzt", kind: "focus", at: 0, ms: growing.ms }} />
+          </g>
+        </g>
+      )}
     </svg>
   );
 }
