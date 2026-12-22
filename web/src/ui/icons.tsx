@@ -370,6 +370,12 @@ export const Icon = {
       <path d="M12 5v14" />
     </I>
   ),
+  calc: () => (
+    <I>
+      <rect x="5" y="3" width="14" height="18" rx="2.5" />
+      <path d="M8.5 7.5h7M8.7 12h.01M12 12h.01M15.3 12h.01M8.7 16.5h.01M12 16.5h.01M15.3 16.5h.01" />
+    </I>
+  ),
   graph: () => (
     <I>
       <path d="M5 4v15h15" />

@@ -919,9 +919,14 @@ const tests = {
   async "Elemente einsetzen, eigene speichern, Lesemodus schreibt nicht"(p) {
     p.on("dialog", (d) => d.accept("Mein Pfeil"));
     await newNotebook(p);
-    const insert = async (name) => {
+    const insert = async (name, tab = "Vorlagen") => {
       await p.click("[aria-label=Einfügen]");
       await p.click(".menu >> text=Elemente");
+      await p.click(`.elements .seg-btn >> text=${tab}`);
+      if (tab === "Sticker") {
+        await p.click(`.stickers [aria-label=${name}]`);
+        return p.waitForSelector(".sel-menu");
+      }
       await p.click(`.el-item >> text="${name}"`);
       await p.waitForSelector(".sel-menu");
     };
@@ -931,10 +936,13 @@ const tests = {
     await p.click("[aria-label='Mehr für die Auswahl']");
     await p.click(".menu >> text=Als Element speichern");
     await p.waitForSelector(".sel-menu", { state: "detached" });
-    await insert("Mein Pfeil");
+    await insert("Mein Pfeil", "Eigene");
     ok((await page0(p)).s.length === 2 * n, "eigenes Element fehlt");
     await insert("Haftnotiz gelb");
     await p.waitForFunction(() => window.__engine.pages[0].items?.length === 1);
+    await insert("Katze", "Sticker");
+    await insert("Merke", "Sticker");
+    await p.waitForFunction(() => window.__engine.pages[0].items?.length === 3);
     await p.click("[aria-label=Lesemodus]");
     await drag(p, line(300, 500, 500, 420));
     await drag(p, line(300, 500, 500, 420), "touch");
@@ -955,6 +963,60 @@ const tests = {
       return changes;
     });
     ok(gaps > 20, "Linie nicht gestrichelt: " + gaps);
+  },
+
+  async "Handy: in Heft und Bibliothek ist alles erreichbar, nichts liegt übereinander"(p) {
+    await p.setViewportSize({ width: 375, height: 667 });
+    await newNotebook(p, "Ein ziemlich langer Titel für ein Heft");
+    const check = (sel) =>
+      p.evaluate((sel) => {
+        const bad = [];
+        const boxes = [...document.querySelectorAll(sel)].map((e) => [e.getAttribute("aria-label") ?? e.textContent, e.getBoundingClientRect()]).filter(([, r]) => r.width);
+        for (const [n, r] of boxes) {
+          if (r.left < -1 || r.right > innerWidth + 1) bad.push(n + " ragt hinaus");
+          for (const [m, q] of boxes) if (m !== n && r.left + 1 < q.right - 1 && q.left + 1 < r.right - 1 && r.top + 1 < q.bottom - 1 && q.top + 1 < r.bottom - 1) bad.push(n + " über " + m);
+        }
+        if (document.documentElement.scrollWidth > innerWidth) bad.push("Seite breiter als das Handy");
+        return bad;
+      }, sel);
+    const bad = await check(".nav button");
+    ok(!bad.length, bad.join(", "));
+    await drag(p, line(120, 400, 260, 420));
+    await p.click("[aria-label=Rückgängig]");
+    await p.click("[aria-label=Mehr]");
+    await p.click(".menu >> text=Wiederholen");
+    ok((await page0(p)).s.length === 1, "Wiederholen");
+    await p.click("[aria-label=Mehr]");
+    await p.click(".menu >> text=Lesemodus");
+    await p.click("[aria-label=Lesemodus]");
+    await library(p);
+    const top = await check(".library header button, .library header input");
+    ok(!top.length, "Bibliothek: " + top.join(", "));
+  },
+
+  async "Rechner: rechnen, Ergebnis weiterverwenden, aufs Blatt, daneben schreiben"(p) {
+    await newNotebook(p);
+    await p.click("[aria-label=Einfügen]");
+    await p.click(".menu >> text=Rechner");
+    const key = (t) => p.click(`.calc-keys >> button:text-is("${t}")`);
+    for (const k of ["2", "·", "sin", "3", "0", ")", "+", "4"]) await key(k);
+    ok((await p.textContent(".calc output")) === "= 5", "Vorschau: " + (await p.textContent(".calc output")));
+    await key("=");
+    for (const k of ["÷", "2", "="]) await key(k);
+    ok((await p.locator(".calc li b").last().textContent()) === "2,5", "Ans geht nicht");
+    await p.keyboard.type("1/0");
+    await p.keyboard.press("Enter");
+    await p.waitForSelector(".calc [role=alert]");
+    await key("C");
+    await p.keyboard.type("tan(45)");
+    for (let i = 0; i < 4; i++) await p.click("[aria-label='Zeichen löschen']");
+    ok((await p.inputValue("[aria-label=Rechnung]")) === "", "tan( wird nicht als Ganzes gelöscht");
+    await drag(p, line(600, 400, 700, 420));
+    ok((await page0(p)).s.length === 1, "neben dem Rechner kann man nicht schreiben");
+    await p.click("[aria-label='Rechnung aufs Blatt']");
+    await p.waitForFunction(() => window.__engine.pages[0].items?.[0]?.text === "Ans÷2 = 2,5");
+    await p.click("[aria-label='Rechner schließen']");
+    ok((await p.locator(".calc").count()) === 0, "Rechner geht nicht zu");
   },
 
   async "Seitenübersicht: verschieben, kopieren, löschen, als Bilder teilen"(p) {

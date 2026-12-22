@@ -1240,6 +1240,13 @@ export class NoteEngine {
     });
   }
 
+  /** Is there anything selected that has a colour? (pictures and stickers don't) */
+  get colorable() {
+    const page = this.selectionPage();
+    const ids = this.selection?.ids;
+    return !!page && !!ids && (page.strokes.some((s) => ids.has(s.id)) || (page.items ?? []).some((i) => i.type !== "image" && ids.has(i.id)));
+  }
+
   recolorSelection(color: string) {
     const page = this.selectionPage();
     if (!page || !this.selection) return;

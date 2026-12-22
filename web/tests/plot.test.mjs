@@ -1,7 +1,7 @@
 // node --test tests/plot.test.mjs
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { layoutPlot, parseFormula, readNumber } from "../src/editor/plot.ts";
+import { calculate, layoutPlot, parseFormula, readNumber } from "../src/editor/plot.ts";
 
 const at = (s, x) => parseFormula(s)(x);
 const near = (a, b, m) => assert.ok(Math.abs(a - b) < 1e-9, `${m}: ${a} statt ${b}`);
@@ -46,4 +46,16 @@ test("Alles liegt im Bild, auch bei seltsamen Bereichen", () => {
     assert.ok(p.ticks.length < 120 && p.labels.length > 1, `${s}: ${p.ticks.length} Striche, ${p.labels.length} Zahlen`);
     for (const c of p.curves.flat(2)) assert.ok(c[0] >= -0.01 && c[0] <= p.w + 0.01 && c[1] >= -0.01 && c[1] <= p.h + 0.01, `${s}: ${c} liegt außerhalb`);
   }
+});
+
+test("Taschenrechner", () => {
+  const deg = { deg: true, ans: 7 }, rad = { deg: false, ans: 0 };
+  for (const [s, want, mode = deg] of [
+    ["2+3·4", "14"], ["2x3", "6"], ["1/3", "0,333333333333"], ["0,1+0,2", "0,3"], ["0,3-0,2-0,1", "0"], ["sin(30)", "0,5"], ["cos(90)", "0"], ["cos(60)", "0,5"], ["tan(45)", "1"], ["tan(135)", "−1"], ["sin(180)", "0"], ["sin(-360)", "0"],
+    ["arcsin(1)", "90"], ["sin(π)", "0", rad], ["sin(π/2)", "1", rad], ["5!", "120"], ["2·3!", "12"], ["2^3!", "64"], ["ans·2", "14"], ["2ans", "14"], ["√(2)²", "2"], ["10^20", "1·10^20"], ["1/10^9", "1·10^(−9)"], ["−5+2", "−3"], ["e^(ln(5))", "5"], ["12!", "479001600"], ["|−3|", "3"],
+  ]) assert.equal(calculate(s, mode).text, want, s);
+  for (const s of ["1/0", "√(−1)", "tan(90)", "3,5!", "200!", "ln(0)", "2+", "y", ""]) assert.throws(() => calculate(s, deg), (e) => e.message.length > 5, s);
+  // a result can be calculated on with
+  assert.equal(calculate(calculate("1/10^9", deg).text + "·10^9", deg).text, "1");
+  assert.throws(() => parseFormula("ans"));
 });

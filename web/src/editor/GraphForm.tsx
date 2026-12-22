@@ -46,7 +46,7 @@ export function GraphForm({ ink, onPick }: { ink: string; onPick: (c: Clip) => v
   const canvas = useRef<HTMLCanvasElement>(null);
   const { plot, error } = useMemo(() => {
     try {
-      const fs = v.f.filter((s, i) => i === 0 || s.trim()).map(parseFormula);
+      const fs = v.f.filter((s, i) => i === 0 || s.trim()).map((s) => parseFormula(s));
       const y = v.y.some((s) => s.trim()) ? (v.y.map(readNumber) as [number, number]) : undefined;
       const plot = layoutPlot(fs, readNumber(v.x[0]), readNumber(v.x[1]), y);
       return plot.curves.some((c) => c.length) ? { plot, error: null } : { plot: null, error: "In diesem Bereich gibt es nichts zu zeichnen." };

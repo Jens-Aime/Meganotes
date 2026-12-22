@@ -6,6 +6,7 @@ import { strokeBBox, unionBBox, type BBox } from "../ink/geometry";
 import { Icon } from "../ui/icons";
 import { deleteElement, listElements, PRESETS, presetClip, presetStrokes } from "./elements";
 import { ownImages, type Clip } from "./clipboard";
+import { drawSticker, stickerClip, stickerSize, STICKERS, type Sticker } from "./stickers";
 
 function Preview({ strokes, items = [], bbox, note }: { strokes: Stroke[]; items?: PageItem[]; bbox: BBox; note?: string }) {
   const ref = useRef<HTMLCanvasElement>(null);
@@ -32,6 +33,21 @@ function Preview({ strokes, items = [], bbox, note }: { strokes: Stroke[]; items
   return <canvas ref={ref} width={160} height={144} className="el-canvas" />;
 }
 
+function StickerView({ sticker }: { sticker: Sticker }) {
+  const ref = useRef<HTMLCanvasElement>(null);
+  const { w, h } = stickerSize(sticker);
+  const k = sticker.text ? 1.6 : 1.5;
+  useEffect(() => {
+    const ctx = ref.current!.getContext("2d")!;
+    ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height);
+    drawSticker(ctx, sticker, k);
+  }, [sticker, k]);
+  return <canvas ref={ref} width={w * k} height={h * k} />;
+}
+
+type Tab = "presets" | "stickers" | "own";
+let lastTab: Tab = "presets";
+
 const INK = "#1d1d1f";
 const previews = PRESETS.map((p) => {
   const strokes = presetStrokes(p, INK);
@@ -42,53 +58,85 @@ export function ElementPicker({ color, onPick }: { color: string; onPick: (c: Cl
   const [own, setOwn] = useState<SavedElement[]>([]);
   const [editing, setEditing] = useState(false);
   useEffect(() => void listElements().then(setOwn), []);
+  const [tab, setTab] = useState<Tab>(lastTab);
+  const show = (t: Tab) => (setTab((lastTab = t)), setEditing(false));
   return (
     <div className="elements">
       <div className="el-head">
-        <b>Deine Elemente</b>
-        {own.length > 0 && (
+        <div className="seg">
+          {(
+            [
+              ["presets", "Vorlagen"],
+              ["stickers", "Sticker"],
+              ["own", "Eigene"],
+            ] as const
+          ).map(([t, label]) => (
+            <button key={t} className={"seg-btn" + (t === tab ? " active" : "")} aria-pressed={t === tab} onClick={() => show(t)}>
+              {label}
+            </button>
+          ))}
+        </div>
+        {tab === "own" && own.length > 0 && (
           <button className="link" onClick={() => setEditing(!editing)}>
             {editing ? "Fertig" : "Bearbeiten"}
           </button>
         )}
       </div>
-      {own.length === 0 ? (
-        <p className="hint">Noch keine gespeichert.</p>
-      ) : (
+      {tab === "stickers" && (
+        <>
+          <div className="stickers">
+            {STICKERS.filter((s) => !s.text).map((s) => (
+              <button key={s.name} aria-label={s.name} onClick={async () => onPick(await stickerClip(s))}>
+                <StickerView sticker={s} />
+              </button>
+            ))}
+          </div>
+          <div className="stickers labels">
+            {STICKERS.filter((s) => s.text).map((s) => (
+              <button key={s.name} aria-label={s.name} onClick={async () => onPick(await stickerClip(s))}>
+                <StickerView sticker={s} />
+              </button>
+            ))}
+          </div>
+        </>
+      )}
+      {tab === "own" &&
+        (own.length === 0 ? (
+          <p className="hint">Noch keine gespeichert.</p>
+        ) : (
+          <div className="el-grid">
+            {own.map((e) => (
+              <button
+                key={e.id}
+                className="el-item"
+                onClick={async () => {
+                  if (!editing) return onPick(await ownImages(e));
+                  if (!confirm(`„${e.name}“ löschen?`)) return;
+                  await deleteElement(e);
+                  setOwn(await listElements());
+                }}
+              >
+                <Preview strokes={e.strokes} items={e.items} bbox={e.bbox} />
+                <span>{e.name}</span>
+                {editing && (
+                  <i className="el-del">
+                    <Icon.trash />
+                  </i>
+                )}
+              </button>
+            ))}
+          </div>
+        ))}
+      {tab === "presets" && (
         <div className="el-grid">
-          {own.map((e) => (
-            <button
-              key={e.id}
-              className="el-item"
-              onClick={async () => {
-                if (!editing) return onPick(await ownImages(e));
-                if (!confirm(`„${e.name}“ löschen?`)) return;
-                await deleteElement(e);
-                setOwn(await listElements());
-              }}
-            >
-              <Preview strokes={e.strokes} items={e.items} bbox={e.bbox} />
-              <span>{e.name}</span>
-              {editing && (
-                <i className="el-del">
-                  <Icon.trash />
-                </i>
-              )}
+          {PRESETS.map((p, i) => (
+            <button key={p.name} className="el-item" onClick={async () => onPick(await presetClip(p, color))}>
+              <Preview {...previews[i]} note={p.note} />
+              <span>{p.name}</span>
             </button>
           ))}
         </div>
       )}
-      <div className="el-head">
-        <b>Vorlagen</b>
-      </div>
-      <div className="el-grid">
-        {PRESETS.map((p, i) => (
-          <button key={p.name} className="el-item" onClick={async () => onPick(await presetClip(p, color))}>
-            <Preview {...previews[i]} note={p.note} />
-            <span>{p.name}</span>
-          </button>
-        ))}
-      </div>
     </div>
   );
 }

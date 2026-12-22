@@ -9,10 +9,11 @@ import { NoteEngine, type Selection, type ToolState } from "./engine";
 import { Toolbar, PEN_COLORS, PEN_SIZES, HL_COLORS, HL_SIZES, ERASER_SIZES, TAPE_COLORS, TEXT_SIZES, loadPresets, savePresets, type Presets } from "./Toolbar";
 import { ownImages, setClip, useClip, type Clip } from "./clipboard";
 import { TextEditor } from "./TextEditor";
+import { Calculator } from "./Calculator";
 import { ElementPicker } from "./ElementPicker";
 import { GraphForm } from "./GraphForm";
 import { Beside, saveBeside, savedBeside } from "./Beside";
-import { saveElement } from "./elements";
+import { contentBox, saveElement } from "./elements";
 import { TeacherBar } from "./TeacherBar";
 import { itemBBox, prepareImage, textHeight } from "../ink/items";
 import { strokeBBox, unionBBox, type BBox } from "../ink/geometry";
@@ -94,6 +95,8 @@ function loadTools(): ToolState {
   return base;
 }
 
+const PHONE = "(max-width: 620px)";
+
 export function Editor({
   notebookId,
   onClose,
@@ -139,6 +142,15 @@ export function Editor({
   };
   const [elements, setElements] = useState<DOMRect | null>(null);
   const [sending, setSending] = useState(false);
+  const [calc, setCalc] = useState(false);
+  // not everything fits next to the title on a phone
+  const [phone, setPhone] = useState(() => matchMedia(PHONE).matches);
+  useEffect(() => {
+    const m = matchMedia(PHONE);
+    const on = () => setPhone(m.matches);
+    m.addEventListener("change", on);
+    return () => m.removeEventListener("change", on);
+  }, []);
   const [graph, setGraph] = useState<DOMRect | null>(null);
   /** another notebook next to this one, to look things up */
   const [beside, setBeside] = useState(() => !!savedBeside(notebookId)?.id);
@@ -1045,6 +1057,13 @@ export function Editor({
     setBeside(!beside);
   };
   const moreItems: MenuItem[] = [
+    ...(phone
+      ? [
+          ...(hist.redo ? [{ label: "Wiederholen", icon: <Icon.redo />, onClick: () => engineRef.current?.redo() }] : []),
+          { label: reading ? "Weiterschreiben" : "Lesemodus", icon: <Icon.book />, onClick: () => toggleReading() },
+          { label: "Lehrermodus", icon: <Icon.board />, onClick: () => enterTeaching() },
+        ]
+      : []),
     { label: beside ? "Heft daneben schließen" : "Heft daneben legen", icon: <Icon.split />, onClick: toggleBeside },
     { label: "Seite danach einfügen", icon: <Icon.plus />, onClick: () => void addPage() },
     { label: "PDF-Seiten einfügen", icon: <Icon.file />, onClick: () => pdfRef.current?.click() },
@@ -1106,9 +1125,11 @@ export function Editor({
           <button className="icon-btn" disabled={!hist.undo} onClick={() => engineRef.current?.undo()} aria-label="Rückgängig">
             <Icon.undo />
           </button>
-          <button className="icon-btn" disabled={!hist.redo} onClick={() => engineRef.current?.redo()} aria-label="Wiederholen">
-            <Icon.redo />
-          </button>
+          {!phone && (
+            <button className="icon-btn" disabled={!hist.redo} onClick={() => engineRef.current?.redo()} aria-label="Wiederholen">
+              <Icon.redo />
+            </button>
+          )}
         </div>
         <div className="nav-title">
           {editingTitle && nb ? (
@@ -1136,18 +1157,17 @@ export function Editor({
         <div className="nav-right">
           <RoomButton notebookId={notebookId} pageIds={nb?.pageIds ?? []} onPage={(i) => engineRef.current?.scrollToPage(i)} onInvite={() => setTogether(true)} />
           <ClockButton />
-          <button
-            className={"icon-btn" + (reading ? " active" : "")}
-            onClick={toggleReading}
-            aria-label="Lesemodus"
-            title="Lesemodus"
-          >
-            <Icon.book />
-          </button>
-          <button className="teacher-btn" onClick={enterTeaching} aria-label="Lehrermodus" title="Lehrermodus">
-            <Icon.board />
-            <span>Lehrer</span>
-          </button>
+          {(!phone || reading) && (
+            <button className={"icon-btn" + (reading ? " active" : "")} onClick={toggleReading} aria-label="Lesemodus" title="Lesemodus">
+              <Icon.book />
+            </button>
+          )}
+          {!phone && (
+            <button className="teacher-btn" onClick={enterTeaching} aria-label="Lehrermodus" title="Lehrermodus">
+              <Icon.board />
+              <span>Lehrer</span>
+            </button>
+          )}
           <button
             className={"tutor-btn" + (showTutor ? " active" : "")}
             onClick={() => setShowTutor(!showTutor)}
@@ -1274,6 +1294,15 @@ export function Editor({
         )}
         <div className="canvas-wrap">
           <div ref={hostRef} className="canvas-host" />
+          {calc && (
+            <Calculator
+              onClose={() => setCalc(false)}
+              onPlace={(text) => {
+                const t: TextItem = { id: uid(), type: "text", x: 0, y: 0, w: Math.min(420, 40 + text.length * 10), text, size: 16, color: tools.penColor };
+                place({ strokes: [], items: [t], bbox: contentBox([], [t]) });
+              }}
+            />
+          )}
           {selection && selRect && !dragging && (
             <div
               className={"sel-menu" + (narrow ? " narrow" : "")}
@@ -1301,17 +1330,19 @@ export function Editor({
               <button onClick={() => copySelection()}>Kopieren</button>
               <button onClick={() => copySelection(true)}>Ausschneiden</button>
               {!narrow && <button onClick={() => engineRef.current?.duplicateSelection()}>Duplizieren</button>}
-              <span className="sel-colors">
-                {presets.penColors.slice(0, 5).map((c) => (
-                  <button
-                    key={c}
-                    className="color-dot tiny"
-                    style={{ ["--c" as string]: c }}
-                    onClick={() => engineRef.current?.recolorSelection(c)}
-                    aria-label={`Farbe ${c}`}
-                  />
-                ))}
-              </span>
+              {engineRef.current?.colorable && (
+                <span className="sel-colors">
+                  {presets.penColors.slice(0, 5).map((c) => (
+                    <button
+                      key={c}
+                      className="color-dot tiny"
+                      style={{ ["--c" as string]: c }}
+                      onClick={() => engineRef.current?.recolorSelection(c)}
+                      aria-label={`Farbe ${c}`}
+                    />
+                  ))}
+                </span>
+              )}
               <button className="sel-tutor" onClick={askAboutSelection}>
                 <Icon.tutor /> Tutor fragen
               </button>
@@ -1390,6 +1421,7 @@ export function Editor({
             { label: "Foto aufnehmen", icon: <Icon.camera />, onClick: () => cameraRef.current?.click() },
             { label: "PDF-Seiten", icon: <Icon.file />, onClick: () => pdfRef.current?.click() },
             { label: "Funktionsgraph", icon: <Icon.graph />, onClick: () => setGraph(insertMenu) },
+            { label: "Rechner", icon: <Icon.calc />, onClick: () => setCalc(true) },
             { label: "Elemente", icon: <Icon.shapes />, onClick: () => setElements(insertMenu) },
             { label: "Tonaufnahme", icon: <Icon.mic />, onClick: () => setDialog("audio") },
             { label: "Abdeckband zum Abfragen", icon: <Icon.tape />, onClick: () => setTools((t) => ({ ...t, tool: "tape" })) },

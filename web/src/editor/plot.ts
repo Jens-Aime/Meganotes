@@ -33,9 +33,28 @@ const CONSTS: Record<string, number> = { pi: Math.PI, e: Math.E };
 const NAMES = [...Object.keys(FUNCS), ...Object.keys(CONSTS), "x"].sort((a, b) => b.length - a.length);
 const SUP: Record<string, string> = { "⁰": "0", "¹": "1", "²": "2", "³": "3", "⁴": "4", "⁵": "5", "⁶": "6", "⁷": "7", "⁸": "8", "⁹": "9", "⁻": "-" };
 
+/** For the calculator: angles in degrees if wanted, the last result, and x as a times sign. */
+export interface Calc {
+  deg: boolean;
+  ans: number;
+}
+const near0 = (v: number) => (Math.abs(v) < 1e-15 ? 0 : v);
+function angles({ deg }: Calc): Record<string, Fn> {
+  const into = deg ? Math.PI / 180 : 1;
+  const sin = (x: number) => (deg && x % 180 === 0 ? 0 : near0(Math.sin(x * into)));
+  const cos = (x: number) => (deg && (x - 90) % 180 === 0 ? 0 : near0(Math.cos(x * into)));
+  const tan = (x: number) => (cos(x) ? (deg && (x - 45) % 90 === 0 ? Math.sign(Math.tan(x * into)) : sin(x) / cos(x)) : NaN);
+  const back = (f: Fn) => (x: number) => f(x) / into;
+  return { sin, cos, tan, arcsin: back(Math.asin), asin: back(Math.asin), arccos: back(Math.acos), acos: back(Math.acos), arctan: back(Math.atan), atan: back(Math.atan) };
+}
+/** 0,3 − 0,2 − 0,1 is 0, not −0,00000000000000003 */
+const add = (a: number, b: number) => (Math.abs(a + b) < 1e-15 * Math.max(Math.abs(a), Math.abs(b)) ? 0 : a + b);
+const factorial = (n: number) => (Number.isInteger(n) && n >= 0 && n <= 170 ? Array.from({ length: n }, (_, i) => i + 1).reduce((a, b) => a * b, 1) : NaN);
+
 type Tok = { t: "num"; v: number } | { t: "name"; v: string } | { t: "op"; v: string };
 
-function tokens(src: string): Tok[] {
+function tokens(src: string, calc?: Calc): Tok[] {
+  const names = calc ? ["ans", ...NAMES] : NAMES;
   const s = src
     .toLowerCase()
     .replace(/^\s*(?:[a-z]\s*\(\s*x\s*\)|y)\s*=/, "")
@@ -62,13 +81,13 @@ function tokens(src: string): Tok[] {
       continue;
     }
     if (/[a-z]/.test(c)) {
-      const n = NAMES.find((k) => s.startsWith(k, i));
-      if (!n) throw new Error(`„${/^[a-z]+/.exec(s.slice(i))![0]}“ kenne ich nicht. Die Variable heißt x.`);
-      out.push({ t: "name", v: n });
+      const n = names.find((k) => s.startsWith(k, i));
+      if (!n) throw new Error(`„${/^[a-z]+/.exec(s.slice(i))![0]}“ kenne ich nicht.${calc ? "" : " Die Variable heißt x."}`);
+      out.push(calc && n === "x" ? { t: "op", v: "*" } : { t: "name", v: n });
       i += n.length;
       continue;
     }
-    if (!"+-*/^()|".includes(c)) throw new Error(`Das Zeichen „${c}“ verstehe ich nicht.`);
+    if (!"+-*/^()|!".includes(c)) throw new Error(`Das Zeichen „${c}“ verstehe ich nicht.`);
     out.push({ t: "op", v: c });
     i++;
   }
@@ -76,9 +95,10 @@ function tokens(src: string): Tok[] {
 }
 
 /** Turns "2x^2 - 3 sin(x)" into a function. Throws an error with a readable text. */
-export function parseFormula(src: string): Fn {
+export function parseFormula(src: string, calc?: Calc): Fn {
+  const funcs = calc ? { ...FUNCS, ...angles(calc) } : FUNCS;
   if (src.length > 300) throw new Error("Die Formel ist zu lang.");
-  const ts = tokens(src);
+  const ts = tokens(src, calc);
   if (!ts.length) throw new Error("Gib eine Formel ein, zum Beispiel x^2 - 3.");
   let i = 0;
   let bars = 0;
@@ -90,10 +110,10 @@ export function parseFormula(src: string): Fn {
     for (;;) {
       if (take("+")) {
         const l = a, r = product();
-        a = (x) => l(x) + r(x);
+        a = (x) => add(l(x), r(x));
       } else if (take("-")) {
         const l = a, r = product();
-        a = (x) => l(x) - r(x);
+        a = (x) => add(l(x), -r(x));
       } else return a;
     }
   };
@@ -126,7 +146,11 @@ export function parseFormula(src: string): Fn {
     return power();
   };
   const power = (): Fn => {
-    const a = atom();
+    let a = atom();
+    while (take("!")) {
+      const n = a;
+      a = (x) => factorial(n(x));
+    }
     if (!take("^")) return a;
     const b = unary(); // right to left, and 2^-x works
     return (x) => pow(a(x), b(x));
@@ -157,8 +181,9 @@ export function parseFormula(src: string): Fn {
       throw new Error(`Vor „${t.v}“ fehlt etwas.`);
     }
     if (t.v === "x") return (x) => x;
+    if (t.v === "ans") return () => calc!.ans;
     if (t.v in CONSTS) return () => CONSTS[t.v];
-    const f = FUNCS[t.v];
+    const f = funcs[t.v];
     // sin^2(x) means sin(x)^2
     const e = take("^") ? atom() : null;
     let a: Fn;
@@ -176,6 +201,15 @@ export function parseFormula(src: string): Fn {
   const f = sum();
   if (i < ts.length) throw new Error(op(")") ? "Da ist eine Klammer zu viel." : "Die Formel verstehe ich nicht ganz.");
   return f;
+}
+
+/** The result the way it is written by hand: "0,333333333333", "1,5·10^20". Throws a readable error if there is none. */
+export function calculate(src: string, calc: Calc): { value: number; text: string } {
+  const value = parseFormula(src, calc)(NaN);
+  if (!Number.isFinite(value)) throw new Error("Das geht nicht.");
+  const v = Number(value.toPrecision(12));
+  const [m, e] = (Math.abs(v) >= 1e12 || (v && Math.abs(v) < 1e-6) ? v.toExponential() : String(v)).split("e");
+  return { value, text: (m + (e ? `·10^${+e < 0 ? `(${+e})` : +e}` : "")).replace(".", ",").replace(/-/g, "−") };
 }
 
 /** Odd roots of negative numbers exist: x^(1/3) is drawn on both sides. */
