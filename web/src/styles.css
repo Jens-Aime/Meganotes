@@ -5142,3 +5142,28 @@ body:has(.teacher-bar, .player, .grid-bar) .rec-pill {
   white-space: nowrap;
   color: var(--text-2);
 }
+.page-past {
+  display: flex;
+  gap: 24px;
+  align-items: flex-start;
+}
+.past-big {
+  flex: 0 1 auto;
+  border-radius: 6px;
+  box-shadow: 0 1px 8px rgba(0, 0, 0, 0.18);
+}
+.past-list {
+  flex: 1;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(104px, 1fr));
+  gap: 18px 10px;
+}
+@media (max-width: 720px) {
+  .page-past {
+    flex-direction: column;
+    align-items: center;
+  }
+  .past-list {
+    align-self: stretch;
+  }
+}

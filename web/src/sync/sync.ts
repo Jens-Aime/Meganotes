@@ -305,6 +305,9 @@ async function afterwards(goneFiles: string[], goneNotebooks: string[]) {
       if (page.pdf) used.add(page.pdf.fileId);
       for (const it of page.items ?? []) if (it.type === "image") used.add(it.fileId);
     }
+    for (let c = await d.transaction("history").store.openCursor(); c; c = await c.continue()) {
+      for (const it of c.value.page.items ?? []) if (it.type === "image") used.add(it.fileId);
+    }
     const tx = d.transaction(["files", "texts", "outbox", "bases"], "readwrite");
     for (const id of goneFiles) {
       const key = `files/${id}`;

@@ -17,6 +17,8 @@ export interface Settings {
   darkDesk: boolean;
   /** two fingers only move the page, they do not zoom */
   zoomLock: boolean;
+  /** pages side by side instead of one below the other */
+  sideways: boolean;
   shapeHold: boolean;
   fingerTaps: boolean;
   liveTutor: boolean;
@@ -34,6 +36,7 @@ const defaults: Settings = {
   fingerDraw: false,
   darkDesk: false,
   zoomLock: false,
+  sideways: false,
   shapeHold: true,
   fingerTaps: true,
   liveTutor: false,

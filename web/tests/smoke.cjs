@@ -2385,6 +2385,116 @@ z.close()`;
     eq((await ids()).length, 3, "zurück");
   },
 
+  async "Zur Seite blättern: wischen, zurückfedern, vergrößert schieben, schreiben"(p) {
+    await newNotebook(p, "Quer");
+    for (let i = 0; i < 3; i++) {
+      await p.click("[aria-label='Seite hinzufügen']");
+      await p.waitForTimeout(450);
+    }
+    await p.evaluate(() => window.__engine.scrollToPage(1));
+    await p.waitForTimeout(300);
+    await p.evaluate(() => { const k = "meganotes.settings.v1"; localStorage.setItem(k, JSON.stringify({ ...JSON.parse(localStorage.getItem(k) ?? "{}"), sideways: true })); });
+    await p.waitForTimeout(700);
+    await p.reload();
+    await inEditor(p);
+    await p.waitForTimeout(500);
+    const at = () => p.evaluate(() => window.__engine.currentIndex());
+    const rect = (i) => p.evaluate((i) => { const e = window.__engine; return { ...e.pageScreenRect(e.pages[i]), vw: e.vw, vh: e.vh }; }, i);
+    const swipe = async (x0, x1, y0 = 500, y1 = 505, n = 8, id = 7) => {
+      await input(p, "touch", [["down", id, x0, y0]]);
+      for (let i = 1; i <= n; i++) {
+        await input(p, "touch", [["move", id, x0 + ((x1 - x0) * i) / n, y0 + ((y1 - y0) * i) / n]]);
+        await p.waitForTimeout(16);
+      }
+      await input(p, "touch", [["up", id, x1, y1]]);
+      await p.waitForTimeout(450);
+    };
+    const middle = async (i) => { const r = await rect(i); ok(Math.abs(r.x + r.w / 2 - r.vw / 2) < 1, `Seite ${i + 1} nicht in der Mitte: ${JSON.stringify(r)}`); };
+    eq(await at(), 1, "gemerkte Seite");
+    await middle(1);
+    ok((await rect(2)).x >= (await rect(2)).vw, "nächste Seite ragt herein");
+    await swipe(600, 250);
+    eq(await at(), 2, "weiter");
+    await middle(2);
+    await swipe(250, 600);
+    await swipe(250, 600);
+    eq(await at(), 0, "zurück");
+    // before the first there is nothing, and a small pull springs back
+    await swipe(250, 600);
+    eq(await at(), 0, "vor der ersten");
+    await middle(0);
+    await swipe(600, 540, 500, 503, 20);
+    eq(await at(), 0, "kleiner Zug");
+    await middle(0);
+    // down inside the page as always
+    await swipe(400, 405, 700, 300);
+    eq(await at(), 0, "nach unten");
+    ok((await rect(0)).y < -50, "nicht geschoben");
+    // enlarged: first to the edge of the page, then on
+    await p.evaluate(() => { const e = window.__engine; e.scrollToPage(0); e.zoomBy(1.6, 100, 300); });
+    await p.waitForTimeout(300);
+    await swipe(600, 420);
+    eq(await at(), 0, "vergrößert verschoben");
+    ok((await rect(0)).x < 0, "nichts verschoben");
+    await swipe(700, 100);
+    await swipe(700, 100);
+    eq(await at(), 1, "über den Rand geblättert");
+    // the pencil writes on the page that is shown, and the page behind the last one is ready
+    await p.evaluate(() => { window.__engine.fitWidth(); window.__engine.scrollToPage(3); });
+    await p.waitForTimeout(300);
+    await swipe(600, 200);
+    eq(await at(), 4, "leere nächste Seite");
+    await drag(p, line(200, 300, 400, 320));
+    await p.waitForTimeout(400);
+    eq(await p.evaluate(() => [window.__engine.pages.length, window.__engine.pages[4]?.strokes.length]), [5, 1], "geschrieben");
+    eq(await at(), 4, "stehen geblieben");
+    await middle(4);
+    // keyboard, or a remote control for presentations
+    await p.keyboard.press("PageUp");
+    eq(await at(), 3, "Taste zurück");
+    await p.keyboard.press("PageDown");
+    await p.keyboard.press("PageDown");
+    eq(await at(), 4, "Taste weiter");
+    await p.keyboard.press("Control+a");
+    eq(await p.evaluate(() => window.__engine.selection?.ids.size), 1, "alles auswählen");
+  },
+
+  async "Frühere Stände: was weg war, kommt zurück"(p) {
+    await newNotebook(p, "Damals");
+    for (let i = 0; i < 6; i++) await drag(p, line(200, 260 + i * 40, 420, 270 + i * 40));
+    await p.waitForTimeout(1500);
+    const n = async () => (await page0(p)).s.length;
+    const open = async () => {
+      await p.click("[aria-label=Mehr]");
+      await p.click("text=Frühere Stände");
+      await p.waitForSelector("[role=dialog][aria-label='Frühere Stände']");
+      await p.waitForTimeout(400);
+    };
+    await open();
+    ok(await p.isVisible("text=noch keine früheren Stände"), "leer erwartet");
+    await p.click(".dialog >> text=Abbrechen");
+    await p.click("[aria-label=Mehr]");
+    await p.click("text=Seite leeren");
+    await p.waitForTimeout(1500);
+    // also after a restart, when nothing can be undone any more
+    await p.reload();
+    await inEditor(p);
+    eq(await n(), 0, "geleert");
+    await open();
+    eq(await p.locator(".past-list .grid-page").count(), 1, "Stände");
+    await p.click(".dialog >> text=Zurückholen");
+    eq(await n(), 6, "zurück");
+    await p.evaluate(() => window.__engine.undo());
+    eq(await n(), 0, "rückgängig");
+    await p.evaluate(() => window.__engine.redo());
+    await p.waitForTimeout(1500);
+    await p.reload();
+    await inEditor(p);
+    eq(await n(), 6, "gespeichert");
+    // gone with the notebook
+    await p.evaluate(async () => { const d = await window.__sync.db(); const nb = (await d.getAll("notebooks"))[0]; await window.__sync.deleteNotebook(nb); if ((await d.count("history")) !== 0) throw new Error("Stand bleibt liegen"); });
+  },
+
   async "Rückgängig zeigt, was es ändert"(p) {
     await newNotebook(p, "Woanders");
     await drag(p, line(200, 200, 400, 200));

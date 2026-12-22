@@ -268,6 +268,10 @@ export class NoteEngine {
   private penLost = false;
   /** the page can be moved, but not zoomed */
   zoomLocked = false;
+  private sideways = false;
+  /** the page a swipe started on */
+  private turnedFrom = -1;
+  private wheeled = { x: 0, t: 0 };
   private zoomAnim = 0;
   private zoomTimer = 0;
   private zoomHint = document.createElement("div");
@@ -430,10 +434,11 @@ export class NoteEngine {
   setPagesInPlace(pages: Page[]) {
     const i = this.currentIndex();
     const id = this.sheets[i]?.id;
-    const y = this.layout[i]?.y ?? 0;
+    const { x, y } = this.layout[i] ?? { x: 0, y: 0 };
     this.setPages(pages);
     const k = this.sheets.findIndex((p) => p.id === id);
     if (k >= 0) this.offY += (y - this.layout[k].y) * this.zoom;
+    if (k >= 0 && this.sideways) this.offX += (x - this.layout[k].x) * this.zoom;
     this.clampView();
     this.requestRender();
   }
@@ -549,8 +554,24 @@ export class NoteEngine {
     this.requestRender();
   }
 
+  /** Pages side by side, one at a time: a swipe turns the page. */
+  setSideways(on: boolean) {
+    if (on === this.sideways) return;
+    const i = this.currentIndex();
+    this.sideways = on;
+    this.computeLayout();
+    this.scrollToPage(i);
+  }
+
   private computeLayout() {
     this.docW = Math.max(1, ...this.sheets.map((p) => p.width));
+    if (this.sideways) {
+      // the next page waits just outside the screen
+      const step = this.cell();
+      this.layout = this.sheets.map((p, i) => ({ x: i * step + (this.docW - p.width) / 2, y: 0 }));
+      this.docH = Math.max(1, ...this.sheets.map((p) => p.height));
+      return;
+    }
     let y = 0;
     this.layout = this.sheets.map((p) => {
       const l = { x: (this.docW - p.width) / 2, y };
@@ -564,6 +585,7 @@ export class NoteEngine {
 
   private resize() {
     const r = this.host.getBoundingClientRect();
+    const here = this.currentIndex();
     const atFit = this.fitted && r.width > 0 && r.width !== this.vw && Math.abs(this.zoom / this.fitZoom() - 1) < 0.01;
     const top = -this.offY / this.zoom;
     this.dpr = Math.min(window.devicePixelRatio || 1, 3);
@@ -573,6 +595,7 @@ export class NoteEngine {
       c.width = Math.max(1, Math.round(r.width * this.dpr));
       c.height = Math.max(1, Math.round(r.height * this.dpr));
     }
+    if (this.sideways) this.computeLayout();
     if (!this.fitted && this.pages.length) this.fitWidth();
     else if (atFit) {
       // turned the iPad or opened a side panel: still fits, still the same place
@@ -580,9 +603,59 @@ export class NoteEngine {
       this.offY = -top * this.zoom;
       this.scheduleIdle();
     }
+    if (this.sideways) this.offX = this.range(here)[1];
     this.clampView();
     this.requestRender();
     this.drawOverlay();
+  }
+
+  /** from one page to the next, when they lie side by side */
+  private cell() {
+    return this.docW + (PAD * 2 + 4) / this.fitZoom();
+  }
+
+  /** Between these the page may be moved sideways without turning it. */
+  private range(i: number) {
+    const left = i * this.cell() * this.zoom,
+      w = this.docW * this.zoom;
+    if (w + PAD * 2 <= this.vw) return [(this.vw - w) / 2 - left, (this.vw - w) / 2 - left];
+    return [this.vw - w - PAD - left, PAD - left];
+  }
+
+  /** After a swipe: on to the next page, or back to where it belongs. */
+  private settle(from: number, vx: number) {
+    this.turnedFrom = from;
+    const [min, max] = this.range(from);
+    const over = this.offX < min ? this.offX - min : this.offX > max ? this.offX - max : 0;
+    const turn = Math.abs(over) > this.vw * 0.22 || (Math.abs(over) > 4 && Math.abs(vx) > 0.35 && Math.sign(vx) === Math.sign(over));
+    const to = Math.max(0, Math.min(this.sheets.length - 1, from - (turn ? Math.sign(over) : 0)));
+    if (!over) return false;
+    this.turnTo(to, over > 0);
+    return true;
+  }
+
+  /** Glides to a page; `end`: to its right side, when coming from there. */
+  private turnTo(i: number, end = false) {
+    const [min, max] = this.range(i);
+    const x0 = this.offX,
+      y0 = this.offY;
+    const x1 = i === this.turnedFrom ? Math.max(min, Math.min(max, x0)) : end ? min : max;
+    const y1 = i === this.turnedFrom ? y0 : PAD;
+    const t0 = performance.now();
+    cancelAnimationFrame(this.inertiaRaf);
+    const step = () => {
+      const k = Math.min(1, (performance.now() - t0) / 240);
+      const e = 1 - (1 - k) ** 3;
+      this.offX = x0 + (x1 - x0) * e;
+      this.offY = y0 + (y1 - y0) * e;
+      if (k === 1) this.clampView();
+      this.requestRender();
+      this.requestOverlay();
+      if (k < 1) this.inertiaRaf = requestAnimationFrame(step);
+      else this.scheduleIdle();
+    };
+    this.interacting = true;
+    step();
   }
 
   /** the zoom at which the page fills the width: 100 % */
@@ -630,9 +703,11 @@ export class NoteEngine {
 
   fitWidth() {
     if (!this.vw) return;
+    const at = this.currentIndex();
     this.zoom = this.fitZoom();
-    const ci = this.fitted ? this.currentIndex() : 0;
+    const ci = !this.fitted ? 0 : this.sideways ? at : this.currentIndex();
     this.fitted = true;
+    if (this.sideways) this.offX = this.range(ci)[1];
     this.offY = PAD - (this.layout[ci]?.y ?? 0) * this.zoom;
     this.clampView();
     this.requestRender();
@@ -640,6 +715,19 @@ export class NoteEngine {
   }
 
   private clampView() {
+    if (this.sideways) {
+      const i = this.currentIndex();
+      const [min, max] = this.range(i);
+      if (this.gesture?.panning) {
+        // the finger pulls the next page in; before the first and behind the last it gets heavy
+        const [first, last] = [this.range(0)[1], this.range(this.sheets.length - 1)[0]];
+        if (this.offX > first) this.offX = first + (this.offX - first) * 0.35;
+        if (this.offX < last) this.offX = last + (this.offX - last) * 0.35;
+      } else this.offX = Math.min(max, Math.max(min, this.offX));
+      const h = (this.sheets[i]?.height ?? 0) * this.zoom;
+      this.offY = Math.min(PAD, Math.max(Math.min(PAD, this.vh - h - PAD * 3), this.offY));
+      return;
+    }
     const cw = this.docW * this.zoom;
     const ch = this.docH * this.zoom;
     if (cw + PAD * 2 <= this.vw) this.offX = (this.vw - cw) / 2;
@@ -662,6 +750,7 @@ export class NoteEngine {
     const l = this.layout[index];
     if (!l) return;
     this.offY = PAD - l.y * this.zoom;
+    if (this.sideways) this.offX = this.range(index)[1];
     this.clampView();
     this.requestRender();
     this.scheduleIdle();
@@ -670,13 +759,13 @@ export class NoteEngine {
   /** Back to a view as it was: how far a page was scrolled, and how big. */
   viewNow(pageId: string) {
     const l = this.layout[this.pages.findIndex((p) => p.id === pageId)];
-    return l ? { id: pageId, x: this.offX, y: this.offY + l.y * this.zoom, zoom: this.zoom } : null;
+    return l ? { id: pageId, x: this.sideways ? this.offX + l.x * this.zoom : this.offX, y: this.offY + l.y * this.zoom, zoom: this.zoom } : null;
   }
   backTo(v: { id: string; x: number; y: number; zoom: number }) {
     const l = this.layout[this.pages.findIndex((p) => p.id === v.id)];
     if (!l) return;
     this.zoom = v.zoom;
-    this.offX = v.x;
+    this.offX = this.sideways ? v.x - l.x * v.zoom : v.x;
     this.offY = v.y - l.y * v.zoom;
     this.clampView();
     this.requestRender();
@@ -690,7 +779,9 @@ export class NoteEngine {
     if (!l) return;
     const top = (l.y + r.y) * this.zoom + this.offY;
     const bottom = top + r.h * this.zoom;
-    if (top < 80 || bottom > this.vh - 80) {
+    const there = !this.sideways || i === this.currentIndex();
+    if (!there) this.offX = this.range(i)[1];
+    if (!there || top < 80 || bottom > this.vh - 80) {
       this.offY = this.vh / 3 - (l.y + r.y) * this.zoom;
       this.clampView();
       this.requestRender();
@@ -711,6 +802,10 @@ export class NoteEngine {
   }
 
   currentIndex(): number {
+    if (this.sideways) {
+      const middle = (this.vw / 2 - this.offX) / this.zoom;
+      return Math.max(0, Math.min(this.sheets.length - 1, Math.round((middle - this.docW / 2) / this.cell())));
+    }
     const cy = (this.vh * 0.4 - this.offY) / this.zoom;
     let best = 0;
     for (let i = 0; i < this.layout.length; i++) {
@@ -855,7 +950,7 @@ export class NoteEngine {
       p = this.sheets[i];
     const x = this.offX + l.x * this.zoom,
       y = this.offY + l.y * this.zoom;
-    return y <= this.vh + 200 && y + p.height * this.zoom >= -200 && x <= this.vw && x + p.width * this.zoom >= 0;
+    return y <= this.vh + 200 && y + p.height * this.zoom >= -200 && x <= this.vw + 200 && x + p.width * this.zoom >= -200;
   }
 
   private drop(id: string) {
@@ -887,7 +982,7 @@ export class NoteEngine {
       const sw = page.width * this.zoom;
       const sh = page.height * this.zoom;
       if (!this.near(i)) continue;
-      const visible = sy < this.vh && sy + sh > 0;
+      const visible = sy < this.vh && sy + sh > 0 && sx < this.vw && sx + sw > 0;
 
       // shadow + paper
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -1521,7 +1616,7 @@ export class NoteEngine {
   selectAll() {
     const page = this.currentPage();
     const ids = new Set([...(page?.strokes ?? []), ...(page?.items ?? [])].map((x) => x.id));
-    if (!page || !ids.size) return false;
+    if (!page || !ids.size || this.reading) return false;
     this.selectIds(page.id, ids);
     return true;
   }
@@ -1944,6 +2039,7 @@ export class NoteEngine {
     }
     const m = pts.length > 1 ? { x: (pts[0].x + pts[1].x) / 2, y: (pts[0].y + pts[1].y) / 2 } : { x: pts[0].x, y: pts[0].y };
     const d = pts.length > 1 ? Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y) : 1;
+    if (!this.gesture?.panning) this.turnedFrom = this.currentIndex();
     this.gesture = {
       kind: pts.length > 1 ? "pinch" : "pan",
       panning: false,
@@ -2531,6 +2627,7 @@ export class NoteEngine {
       const v = g?.panning && !g.zooming && !cancelled ? speed(g.samples, performance.now()) : { x: 0, y: 0 };
       if (g?.axis === "y") v.x = 0;
       if (g?.axis === "x") v.y = 0;
+      if (this.sideways && g?.panning && this.settle(g.zooming ? this.currentIndex() : this.turnedFrom, v.x)) return;
       if (Math.hypot(v.x, v.y) > 0.3) this.inertia(v.x, v.y);
       else this.scheduleIdle();
     }
@@ -2564,8 +2661,25 @@ export class NoteEngine {
     if (e.ctrlKey || e.metaKey) {
       this.zoomBy(Math.exp(-e.deltaY * 0.01), p.x, p.y);
     } else {
+      const i = this.currentIndex();
       this.offX -= e.deltaX;
       this.offY -= e.deltaY;
+      if (this.sideways && Math.abs(e.deltaX) > Math.abs(e.deltaY)) {
+        // on a trackpad: against the edge it turns, once per swipe
+        const [min, max] = this.range(i);
+        const w = this.wheeled,
+          now = performance.now();
+        if (now - w.t > 200) w.x = 0;
+        w.t = now;
+        const next = i + Math.sign(e.deltaX);
+        if ((this.offX < min || this.offX > max) && w.x !== Infinity && Math.abs((w.x += e.deltaX)) > 60 && this.sheets[next]) {
+          w.x = Infinity;
+          this.turnedFrom = i;
+          this.offX = Math.min(max, Math.max(min, this.offX));
+          return this.turnTo(next, e.deltaX < 0);
+        }
+        if (w.x === Infinity) return;
+      }
       this.clampView();
       this.requestRender();
     }

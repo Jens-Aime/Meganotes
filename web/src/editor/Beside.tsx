@@ -125,7 +125,10 @@ export function Beside({ notebookId, livePages, onClose, onSwap }: { notebookId:
     };
   }, [id, notebookId, choose]);
 
-  useEffect(() => engine.current?.setDarkDesk(settings.darkDesk), [settings.darkDesk, id]);
+  useEffect(() => {
+    engine.current?.setDarkDesk(settings.darkDesk);
+    engine.current?.setSideways(settings.sideways);
+  }, [settings.darkDesk, settings.sideways, id]);
   // the same notebook on both sides: show what is being written over there
   useEffect(() => {
     if (id === notebookId && engine.current?.pages.length && livePages.length) engine.current.setPagesInPlace(livePages);

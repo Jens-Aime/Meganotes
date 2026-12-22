@@ -1,8 +1,9 @@
-import { openDB, unwrap, type DBSchema, type IDBPDatabase } from "idb";
+import { openDB, unwrap, type DBSchema, type IDBPDatabase, type IDBPObjectStore, type StoreNames } from "idb";
 import type { Card, Exam, Lesson, Folder, Grade, Notebook, Page, Point, Recording, Room, SavedElement, Session, StoredFile, Stroke, Template, Todo } from "./types";
 import { A4 } from "./types";
 import { calendarPages } from "../ink/calendar";
 import { uid } from "./ids";
+import { HISTORY_DAYS, HISTORY_MAX, thinOut, worthKeeping, type Kept } from "./history";
 import { relink } from "./jump";
 import { trackChanges } from "../sync/track";
 import { tellWindows, watchWindows } from "./windows";
@@ -43,6 +44,8 @@ interface MegaDB extends DBSchema {
   versions: { key: string; value: Version; indexes: { byNotebook: string } };
   /** deleted pages, only on this device, see TRASH_DAYS */
   bin: { key: string; value: Binned; indexes: { byNotebook: string } };
+  /** earlier states of pages, only on this device, see history.ts */
+  history: { key: [string, number]; value: Kept; indexes: { byNotebook: string } };
 }
 
 /** A deleted page (packed) and where it was. */
@@ -149,7 +152,7 @@ function lost() {
 export function db() {
   if (lost()) dbp = opened = null;
   if (!dbp) {
-    dbp = openDB<MegaDB>("meganotes", 11, {
+    dbp = openDB<MegaDB>("meganotes", 12, {
       upgrade(d, oldVersion) {
         if (oldVersion < 1) {
           d.createObjectStore("notebooks", { keyPath: "id" });
@@ -183,6 +186,7 @@ export function db() {
         if (oldVersion < 9) d.createObjectStore("lessons", { keyPath: "id" });
         if (oldVersion < 10) d.createObjectStore("grades", { keyPath: "id" });
         if (oldVersion < 11) d.createObjectStore("bin", { keyPath: "id" }).createIndex("byNotebook", "notebookId");
+        if (oldVersion < 12) d.createObjectStore("history", { keyPath: ["id", "at"] }).createIndex("byNotebook", "notebookId");
       },
       // a newer version of the app wants to upgrade in another tab: let it
       blocking(_cur, _next, ev) {
@@ -231,7 +235,7 @@ let applying: Promise<RemoteChange[]> | null = null;
  * While changes from another device are being written, saving waits. What was about to be
  * saved was made from the old version, so afterwards it is merged instead of overwriting.
  */
-export async function applyRemote(write: () => Promise<RemoteChange[]>) {
+export async function applyRemote(write: () => Promise<RemoteChange[]>, stored = false) {
   while (applying) await applying.catch(() => {});
   const run = write();
   applying = run;
@@ -242,14 +246,25 @@ export async function applyRemote(write: () => Promise<RemoteChange[]>) {
       if (c.after) versions.set(c.id, c.after.updatedAt as number);
       else versions.delete(c.id);
     }
+    if (!stored) void keepRemote(changes).catch(() => {});
     if (changes.length) remoteListeners.forEach((l) => l(changes));
   } finally {
     applying = null;
   }
 }
 
+/** Others can rub out what was written here; another window (`stored`) has seen to it itself. */
+async function keepRemote(changes: RemoteChange[]) {
+  for (const c of changes) {
+    if (c.store !== "pages" || !c.before || !c.after) continue;
+    const tx = (await db()).transaction("history", "readwrite");
+    await keep(tx.store as unknown as HistoryStore, packPage(c.before as unknown as Page), c.after as unknown as Page);
+    await tx.done;
+  }
+}
+
 const readable = (c: RemoteChange, r?: Rec) => (r && c.store === "pages" ? (unpackPage(r as unknown as Page) as unknown as Rec) : r);
-watchWindows((changes) => void applyRemote(async () => changes.map((c) => ({ ...c, before: readable(c, c.before), after: readable(c, c.after) }))));
+watchWindows((changes) => void applyRemote(async () => changes.map((c) => ({ ...c, before: readable(c, c.before), after: readable(c, c.after) })), true));
 
 async function rebased<T extends { id: string }>(store: string, value: T): Promise<T> {
   while (applying) {
@@ -339,6 +354,23 @@ export async function getFaces(list: Notebook[]): Promise<Map<string, Face>> {
   return out;
 }
 
+type HistoryStore = IDBPObjectStore<MegaDB, ArrayLike<StoreNames<MegaDB>>, "history", "readwrite">;
+
+/** Before a page is overwritten; `old` is packed. */
+async function keep(store: HistoryStore, old: Page, next: Page) {
+  const now = Date.now();
+  const times = (await store.getAllKeys(IDBKeyRange.bound([old.id, 0], [old.id, Infinity]))).map(([, at]) => at);
+  if (!worthKeeping(old, next, times.at(-1), now)) return;
+  void store.put({ id: old.id, at: old.updatedAt, notebookId: old.notebookId, page: old });
+  for (const at of thinOut([...times, old.updatedAt], now)) void store.delete([old.id, at]);
+}
+
+/** Earlier states of a page, newest first. */
+export async function listHistory(pageId: string): Promise<Page[]> {
+  const all = await (await db()).getAll("history", IDBKeyRange.bound([pageId, 0], [pageId, Infinity]));
+  return all.reverse().map((k) => unpackPage(k.page));
+}
+
 /** The stored version of each page this window knows (`updatedAt`). */
 const versions = new Map<string, number>();
 const TRIES = 12;
@@ -358,8 +390,9 @@ export async function savePage(p: Page) {
         await applying.catch(() => {});
         await null; // until everybody has been told
       }
-      const tx = (await db()).transaction("pages", "readwrite");
-      const there = await tx.store.get(p.id);
+      const tx = (await db()).transaction(["pages", "history"], "readwrite");
+      const store = tx.objectStore("pages");
+      const there = await store.get(p.id);
       const knew = versions.get(p.id);
       // (while closing there is no time to wait)
       if (there && knew !== undefined && there.updatedAt !== knew && document.visibilityState === "visible") {
@@ -373,7 +406,8 @@ export async function savePage(p: Page) {
       }
       versions.set(p.id, value.updatedAt);
       try {
-        await tx.store.put(packPage(value));
+        if (there) await keep(tx.objectStore("history"), there, value);
+        await store.put(packPage(value));
         await tx.done;
       } catch (e) {
         if (knew === undefined) versions.delete(p.id);
@@ -417,7 +451,7 @@ export async function emptyBin(ids: string[]) {
 /** Permanently removes a notebook with everything that belongs only to it. */
 export async function deleteNotebook(nb: Notebook) {
   const d = await db();
-  const tx = d.transaction(["notebooks", "pages", "files", "thumbs", "texts", "ink", "audio", "audioChunks", "cards", "versions", "rooms", "roomState", "bin"], "readwrite");
+  const tx = d.transaction(["notebooks", "pages", "files", "thumbs", "texts", "ink", "audio", "audioChunks", "cards", "versions", "rooms", "roomState", "bin", "history"], "readwrite");
   const mine = new Set(nb.pageIds);
   const fileIds = new Set<string>();
   const stillUsed = new Set<string>();
@@ -447,6 +481,7 @@ export async function deleteNotebook(nb: Notebook) {
   for (const id of await tx.objectStore("cards").index("byNotebook").getAllKeys(nb.id)) void tx.objectStore("cards").delete(id);
   for (const id of await tx.objectStore("versions").index("byNotebook").getAllKeys(nb.id)) void tx.objectStore("versions").delete(id);
   for (const key of await tx.objectStore("roomState").index("byRoom").getAllKeys(nb.id)) void tx.objectStore("roomState").delete(key);
+  for (const key of await tx.objectStore("history").index("byNotebook").getAllKeys(nb.id)) void tx.objectStore("history").delete(key);
   if (await tx.objectStore("rooms").getKey(nb.id)) void tx.objectStore("rooms").delete(nb.id);
   void tx.objectStore("notebooks").delete(nb.id);
   await tx.done;
@@ -461,6 +496,10 @@ export async function purgeTrash() {
     if (nb.trashedAt && nb.trashedAt < limit) await deleteNotebook(nb);
   }
   await emptyBin((await (await db()).getAll("bin")).filter((b) => b.at < limit).map((b) => b.id));
+  const past = (await db()).transaction("history", "readwrite");
+  const keys = (await past.store.getAllKeys()).sort((a, b) => b[1] - a[1]);
+  keys.forEach((k, i) => (i >= HISTORY_MAX || k[1] < Date.now() - HISTORY_DAYS * 86400000) && void past.store.delete(k));
+  await past.done;
 }
 
 const STRAY = "meganotes.stray";

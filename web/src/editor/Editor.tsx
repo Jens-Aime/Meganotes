@@ -14,6 +14,7 @@ import { Calculator } from "./Calculator";
 import { ElementPicker } from "./ElementPicker";
 import { findTarget, linkAt } from "./follow";
 import { GraphForm } from "./GraphForm";
+import { PageHistory } from "./PageHistory";
 import { LinkDialog } from "./LinkDialog";
 import { linkBox } from "../ink/items";
 import { targetOf, type Target } from "../model/jump";
@@ -192,7 +193,7 @@ export function Editor({
   const [grid, setGrid] = useState<null | "view" | "select">(null);
   const [linkMenu, setLinkMenu] = useState<{ rect: DOMRect; url: string } | null>(null);
   const [dragging, setDragging] = useState(false);
-  const [dialog, setDialog] = useState<null | "cards" | "audio">(null);
+  const [dialog, setDialog] = useState<null | "cards" | "audio" | "history">(null);
   const [newCard, setNewCard] = useState<Blob | null>(null);
   const [playing, setPlaying] = useState<Recording | null>(null);
   /** handwriting turned into text, before it is used */
@@ -316,6 +317,7 @@ export function Editor({
     pencil.busy = () => engine.occupied || !!engine.helper?.occupied;
     (window as unknown as { __engine?: NoteEngine }).__engine = engine; // for debugging/tests
     engine.setDarkDesk(getSettings().darkDesk);
+    engine.setSideways(getSettings().sideways);
     // the next page is always there already, with the same paper (after a PDF: its size)
     engine.spareFor = (ps) => {
       const last = ps[ps.length - 1];
@@ -380,7 +382,8 @@ export function Editor({
     );
     engineRef.current?.setDarkDesk(settings.darkDesk);
     if (engineRef.current) engineRef.current.zoomLocked = settings.zoomLock;
-  }, [settings.fingerDraw, settings.darkDesk, settings.shapeHold, settings.zoomLock]);
+    engineRef.current?.setSideways(settings.sideways);
+  }, [settings.sideways, settings.fingerDraw, settings.darkDesk, settings.shapeHold, settings.zoomLock]);
 
   // changes from another device while the notebook is open
   useEffect(
@@ -464,6 +467,14 @@ export function Editor({
         setTimeout(() => !pasted.current && clipKeys.current.ask(), 120);
       } else if ((e.key === "Backspace" || e.key === "Delete") && engineRef.current?.selection) {
         engineRef.current.deleteSelection();
+      } else if (mod && e.key === "a" && !document.querySelector(".dialog-backdrop")) {
+        e.preventDefault();
+        engineRef.current?.selectAll();
+      } else if (["PageDown", "PageUp", "ArrowRight", "ArrowLeft"].includes(e.key) && !mod && !document.querySelector(".dialog-backdrop")) {
+        // also what a remote control for presentations sends
+        e.preventDefault();
+        const to = (engineRef.current?.currentIndex() ?? 0) + (e.key === "PageDown" || e.key === "ArrowRight" ? 1 : -1);
+        if (engineRef.current?.pages[to]) engineRef.current.scrollToPage(to);
       }
     };
     const paste = (e: ClipboardEvent) => {
@@ -1284,6 +1295,7 @@ export function Editor({
     ...(onSpare
       ? []
       : [
+          { label: "Frühere Stände", icon: <Icon.clock />, onClick: () => void flushAll().catch(() => {}).then(() => setDialog("history")) },
           { label: "Seite duplizieren", icon: <Icon.copy />, onClick: () => void duplicatePage(current) },
           ...(pages[current]?.pdf ? [{ label: "Seite drehen", icon: <Icon.turn />, onClick: () => turnPages([current]) }] : []),
           curPageMarked === undefined
@@ -1741,6 +1753,17 @@ export function Editor({
             if (linking.selected) return engineRef.current?.linkSelection(link);
             const t: TextItem = { id: uid(), ...linkBox(label, link) };
             place({ strokes: [], items: [t], bbox: contentBox([], [t]) });
+          }}
+        />
+      )}
+      {dialog === "history" && pages[current] && (
+        <PageHistory
+          page={pages[current]}
+          onClose={() => setDialog(null)}
+          onRestore={(old) => {
+            setDialog(null);
+            engineRef.current?.clearSelection();
+            engineRef.current?.change(old.id, { strokes: old.strokes, items: old.items ?? [] });
           }}
         />
       )}

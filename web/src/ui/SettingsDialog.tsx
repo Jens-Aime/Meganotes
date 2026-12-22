@@ -276,6 +276,10 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
           <input type="checkbox" checked={s.fingerTaps} onChange={(e) => updateSettings({ fingerTaps: e.target.checked })} />
         </label>
         <label className="toggle-row">
+          <span>Zur Seite blättern</span>
+          <input type="checkbox" checked={s.sideways} onChange={(e) => updateSettings({ sideways: e.target.checked })} />
+        </label>
+        <label className="toggle-row">
           <span>
             Zoom festhalten
           </span>
