@@ -245,83 +245,43 @@ button:disabled {
   width: 14%;
   background: linear-gradient(90deg, rgba(0, 0, 0, 0.28), rgba(0, 0, 0, 0.08) 70%, rgba(255, 255, 255, 0.08));
 }
-.nb-cover {
-  container-type: inline-size;
-}
-.nb-name {
-  /* the longest word fits in one line, and long names get smaller; words are only divided if nothing else helps */
-  --fit: calc(116cqw / var(--word));
-  --calm: calc(36cqw / sqrt(var(--all) / 5));
-  position: absolute;
-  inset: 11% 7% 9% 20%;
-  overflow: hidden;
+/* the whole name below the cover, in one size for all; words are divided by syllables.ts */
+.nb-title {
+  min-width: 0;
   display: -webkit-box;
   -webkit-box-orient: vertical;
-  -webkit-line-clamp: 7;
-  color: #fff;
-  font-size: clamp(9cqw, min(var(--fit), var(--calm)), 15cqw);
-  font-weight: 700;
-  line-height: 1.16;
-  letter-spacing: -0.01em;
-  text-align: left;
-  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
-  overflow-wrap: break-word;
-}
-.nb-name.endless {
-  hyphens: auto;
-}
-.nb-meta.low {
-  /* the date stands beside the button in the same line and must not cover it */
-  position: relative;
-  z-index: 1;
-  pointer-events: none;
-  justify-content: flex-end;
-  height: 34px;
-  margin: 6px 0 -34px;
-}
-.nb-meta.low > button {
-  pointer-events: auto;
-}
-.nb-meta.low + .nb-date {
-  white-space: nowrap;
+  -webkit-line-clamp: 4;
   overflow: hidden;
-  display: flex;
-  align-items: center;
-  min-height: 34px;
-  margin-top: 0;
-  padding-right: 44px;
+  margin-top: 10px;
+  font-weight: 600;
+  font-size: 15px;
+  line-height: 1.25;
+  -webkit-hyphens: manual;
+  hyphens: manual;
+  overflow-wrap: anywhere;
 }
 .nb-meta {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-top: 10px;
   gap: 4px;
 }
-.nb-title {
+.nb-meta .nb-date {
   min-width: 0;
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
   overflow: hidden;
-  overflow-wrap: break-word;
-  hyphens: auto;
-  font-weight: 600;
-  font-size: 14px;
-  line-height: 1.25;
-}
-/* the cover says it already, big enough to read; kept for screen readers */
-.nb-title.on-cover {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
+  text-overflow: ellipsis;
   white-space: nowrap;
+}
+.nb-meta .icon-btn {
+  flex: none;
+  margin-right: -6px;
 }
 .nb-date {
   font-size: 12px;
   color: var(--text-2);
+}
+.new-nb-preview {
+  width: 160px;
 }
 .nb-new {
   display: flex;

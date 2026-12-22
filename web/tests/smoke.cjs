@@ -1993,31 +1993,50 @@ z.close()`;
     ok(!(await p.locator(".reels").count()), "bleibt offen");
   },
 
-  async "Heftnamen: groß auf dem Umschlag, ganze Wörter, nichts abgeschnitten"(p) {
+  async "Heftnamen: vollständig, eine Größe, an Silben getrennt, nichts ragt heraus"(p) {
     await newNotebook(p, "Bio");
     await library(p);
-    const long = ["Quadratische Funktionen und Parabeln Übungsblatt", "Geschichte: Die Französische Revolution und ihre Folgen für Europa", "Donaudampfschifffahrtsgesellschaftskapitän", "x".repeat(60), "Mathe"];
+    const long = ["Klausurvorbereitung", "Wahrscheinlichkeitsrechnung", "Differentialgleichungen Skript WS 26/27", "GoStudent – Nachhilfe Mathe 8. Klasse", "Quadratische Funktionen", "x".repeat(60), "Mathe"];
     await p.evaluate(async (long) => {
       const d = await window.__sync.db();
       const n = (await d.getAll("notebooks"))[0];
       for (const [i, title] of long.entries()) await d.put("notebooks", { ...n, id: "n" + i, title, updatedAt: Date.now() + i });
+      await d.put("folders", { id: "f", name: "Wirtschaftswissenschaften", createdAt: 1 });
     }, long);
     await p.reload();
-    await p.waitForSelector(".nb-name >> text=Mathe");
-    for (const width of [1180, 390]) {
-      await p.setViewportSize({ width, height: 820 });
+    await p.waitForSelector(".nb-title >> text=Mathe");
+    for (const width of [1180, 820, 390, 320]) {
+      await p.setViewportSize({ width, height: 900 });
       const bad = await p.evaluate(() =>
-        [...document.querySelectorAll(".nb-name")].flatMap((e) => {
-          const cut = e.scrollHeight > e.clientHeight + 2 || e.scrollWidth > e.clientWidth + 1;
-          // a word in two lines has two boxes
-          const text = e.firstChild;
-          const split = [...text.data.matchAll(/\p{L}{2,14}(?!\p{L})/gu)].filter((m) => !/\p{L}/u.test(text.data[m.index - 1] ?? "")).some((m) => { const r = document.createRange(); r.setStart(text, m.index); r.setEnd(text, m.index + m[0].length); return r.getClientRects().length > 1; });
-          return cut || split ? [`${text.data.slice(0, 30)} ${cut ? "abgeschnitten" : "getrennt"} ${getComputedStyle(e).fontSize}`] : [];
+        [...document.querySelectorAll(".nb-card .nb-title")].flatMap((e) => {
+          const text = e.firstChild.data;
+          const card = e.closest(".nb-card").getBoundingClientRect();
+          const box = e.getBoundingClientRect();
+          const why = [];
+          if (e.scrollHeight > e.clientHeight + 2 || e.scrollWidth > e.clientWidth + 1) why.push("abgeschnitten");
+          if (box.right > card.right + 1 || box.top < e.previousElementSibling.getBoundingClientRect().bottom) why.push("daneben");
+          // where a new line begins inside a word, there has to be a hyphen
+          let before = null;
+          for (let i = 0; i < text.length; i++) {
+            const r = document.createRange();
+            r.setStart(e.firstChild, i), r.setEnd(e.firstChild, i + 1);
+            const q = [...r.getClientRects()].at(-1);
+            if (!q || text[i] === "\u00ad") continue;
+            if (before !== null && q.top > before + 4 && /\p{L}/u.test(text[i]) && /\p{L}/u.test(text[i - 1]) && !text.startsWith("xxx")) why.push("getrennt vor " + text.slice(i, i + 6));
+            before = q.top;
+          }
+          return why.length ? [`${text.slice(0, 26)}: ${why}`] : [];
         }),
       );
+      const dates = await p.evaluate(() => [...document.querySelectorAll(".nb-card .nb-date")].filter((e) => e.scrollWidth > e.clientWidth).map((e) => e.textContent));
+      ok(!dates.length, `${width}: Datum abgeschnitten: ${dates}`);
       ok(!bad.length, `${width}: ${bad.join("; ")}`);
+      ok((await p.evaluate(() => new Set([...document.querySelectorAll(".nb-title")].map((e) => getComputedStyle(e).fontSize)).size)) === 1, "verschiedene Größen");
     }
-    ok((await titles(p)).includes(long[1]), "Name für Vorlesehilfen fehlt");
+    // the menu of a notebook and of a folder can be reached
+    await p.click(".nb-card:has-text('Mathe') >> [aria-label=Optionen] >> nth=0");
+    await p.waitForSelector(".menu >> text=Umbenennen");
+    await p.keyboard.press("Escape");
   },
 
   async "Garten: laufende Zeit zählt sofort, am Ende steht eine Pflanze"(p) {

@@ -26,7 +26,7 @@ import { errorText, hasKey } from "../tutor/ai";
 import { joinSpace } from "../model/spaces";
 import { lastLook } from "../model/feed";
 import { Social } from "../ui/Feed";
-import { CoverTitle } from "../ui/Title";
+import { syllables } from "../ui/syllables";
 import { SpaceDialog } from "../ui/Spaces";
 import { accept, dismiss, useFriends, type Note } from "../model/friends";
 import { readHeft } from "../model/heft";
@@ -636,13 +636,24 @@ export function Library({
         ) : (
           <div className="nb-cover" style={{ background: nb.cover }}>
             <div className="nb-spine" />
-            <CoverTitle title={nb.title} />
           </div>
         )}
         {picked && <i className="grid-check">{picked.has(nb.id) ? "✓" : ""}</i>}
       </button>
-      <div className={"nb-meta" + (faces.of.has(nb.id) ? "" : " low")}>
-        <div className={"nb-title" + (faces.of.has(nb.id) ? "" : " on-cover")}>{nb.title}</div>
+      <div className="nb-title">{syllables(nb.title)}</div>
+      <div className="nb-meta">
+        <div className="nb-date">
+          {nb.trashedAt ? (
+            `wird in ${Math.max(1, Math.ceil(TRASH_DAYS - (Date.now() - nb.trashedAt) / DAY))} Tagen gelöscht`
+          ) : nb.folderId && nb.folderId !== folderId ? (
+            <span className="nb-folder">{folders.find((f) => f.id === nb.folderId)?.name ?? ""}</span>
+          ) : (
+            <>
+              {new Date(nb.updatedAt).toLocaleDateString("de-DE", { day: "numeric", month: "short", ...(new Date(nb.updatedAt).getFullYear() === new Date().getFullYear() ? {} : { year: "numeric" }) })} ·{" "}
+              {nb.pageIds.length} {nb.pageIds.length === 1 ? "Seite" : "Seiten"}
+            </>
+          )}
+        </div>
         <button
           className="icon-btn small"
           disabled={!!picked}
@@ -654,18 +665,6 @@ export function Library({
         >
           <Icon.more />
         </button>
-      </div>
-      <div className="nb-date">
-        {nb.trashedAt ? (
-          `wird in ${Math.max(1, Math.ceil(TRASH_DAYS - (Date.now() - nb.trashedAt) / DAY))} Tagen gelöscht`
-        ) : nb.folderId && nb.folderId !== folderId ? (
-          <span className="nb-folder">{folders.find((f) => f.id === nb.folderId)?.name ?? ""}</span>
-        ) : (
-          <>
-            {new Date(nb.updatedAt).toLocaleDateString("de-DE", { day: "numeric", month: "short", ...(new Date(nb.updatedAt).getFullYear() === new Date().getFullYear() ? {} : { year: "numeric" }) })} ·{" "}
-            {nb.pageIds.length} {nb.pageIds.length === 1 ? "Seite" : "Seiten"}
-          </>
-        )}
       </div>
     </div>
   );
@@ -694,8 +693,9 @@ export function Library({
             )}
           </span>
         </button>
+        <div className="nb-title">{syllables(f.name)}</div>
         <div className="nb-meta">
-          <div className="nb-title">{f.name}</div>
+          <div className="nb-date">{parts.join(" · ") || "leer"}</div>
           <button
             className="icon-btn small"
             disabled={!!picked}
@@ -708,7 +708,6 @@ export function Library({
             <Icon.more />
           </button>
         </div>
-        <div className="nb-date">{parts.join(" · ") || "leer"}</div>
       </div>
     );
   };
