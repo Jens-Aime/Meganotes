@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { listCards } from "../model/cards";
 import { createNotebook, deleteNotebook, getNotebook, onRemoteChanges } from "../model/db";
 import { booksOf } from "../model/gather";
@@ -7,6 +7,7 @@ import { change, remove, save, useAll } from "../model/log";
 import { progress, refreshPlan } from "../model/plan";
 import { sharedRoom, useRooms } from "../model/rooms";
 import { addDays, dayName, daysBetween, isoDay, parseDay } from "../model/study";
+import { topicsOf, topicStates, withCheck } from "../model/topics";
 import type { Exam, Folder, Notebook, PlanStep } from "../model/types";
 import { ExamGrade } from "./Grades";
 import { CardsDialog } from "../ui/Cards";
@@ -218,15 +219,72 @@ function label(s: PlanStep, notebooks: Notebook[]) {
   return s.notebookId ? `${nb} wiederholen` : "Alles wiederholen";
 }
 
+const LIGHTS = ["Noch nicht", "Teilweise", "Sitzt"] as const;
+const ago = (at: number, now: number) => {
+  const n = daysBetween(isoDay(new Date(at)), isoDay(new Date(now)));
+  return n === 0 ? "heute" : n === 1 ? "gestern" : `vor ${n} Tagen`;
+};
+
+/** Every topic with a traffic light; what is needed most stands at the top. */
+function TopicLights({ exam, text }: { exam: Exam; text: string }) {
+  const now = Date.now();
+  // the order stays while someone goes through the list
+  const topics = topicsOf(text);
+  const states = new Map(topicStates(topics, exam.checks, now).map((t) => [t.topic, t]));
+  const key = topics.join("\n");
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const order = useMemo(() => topicStates(topicsOf(key), exam.checks).map((t) => t.topic), [key]);
+  const list = order.flatMap((t) => states.get(t) ?? []);
+  if (!list.length) return null;
+  const lights = [2, 1, 0].map((c) => list.filter((t) => t.checks[t.checks.length - 1]?.c === c).length);
+  return (
+    <section className="lights" aria-label="Themen">
+      <span className="lights-bar">
+        {lights.map((n, i) => n > 0 && <i key={i} className={`c${2 - i}`} style={{ flexGrow: n }} />)}
+        {list.length > lights[0] + lights[1] + lights[2] && <i style={{ flexGrow: list.length - lights[0] - lights[1] - lights[2] }} />}
+      </span>
+      <ul>
+        {list.map((t) => {
+          const last = t.checks[t.checks.length - 1];
+          const today = !!last && ago(last.at, now) === "heute";
+          return (
+            <li key={t.topic} className={t.need >= 1 ? "due" : ""}>
+              <span className="light-name">
+                <b>{t.topic}</b>
+                {last && (
+                  <small>
+                    {t.checks.slice(-6).map((c) => (
+                      <i key={c.at} className={`c${c.c}`} />
+                    ))}
+                    {ago(last.at, now)}
+                  </small>
+                )}
+              </span>
+              <span className="light-set" role="radiogroup" aria-label={t.topic}>
+                {LIGHTS.map((l, c) => (
+                  <button key={l} role="radio" aria-checked={today && last.c === c} aria-label={l} className={`c${c}`} onClick={() => void change("exams", exam.id, (e) => ({ ...e, checks: withCheck(e.checks, t.topic, c as 0 | 1 | 2) }))} />
+                ))}
+              </span>
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  );
+}
+
 /** What will be asked; afterwards, what was asked. */
 function Topics({ exam, past }: { exam: Exam; past: boolean }) {
   const key = past ? "asked" : "topics";
   const [text, setText] = useState(exam[key] ?? "");
   return (
+    <>
     <label className="exam-topics">
       {past ? "Das kam dran" : "Das kommt dran"}
       <textarea rows={3} value={text} maxLength={5000} onChange={(e) => setText(e.target.value)} onBlur={() => text !== (exam[key] ?? "") && void change("exams", exam.id, (now) => ({ ...now, [key]: text }))} />
     </label>
+    {!past && <TopicLights exam={exam} text={text} />}
+    </>
   );
 }
 

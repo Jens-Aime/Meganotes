@@ -55,6 +55,17 @@ const newNotebook = async (p, title = "Test", template = "Leer", group = "Schrei
   await p.click("text=Erstellen");
   await inEditor(p);
 };
+const stroke = async (p, pts) => {
+  await p.mouse.move(...pts[0]);
+  await p.mouse.down();
+  for (const q of pts.slice(1)) await p.mouse.move(...q, { steps: 3 });
+  await p.mouse.up();
+};
+const methods = async (p, name) => {
+  await p.click("[aria-label=Mehr]");
+  await p.click(".menu >> text=Lernmethoden");
+  await p.click(`.method-ways >> text=${name}`);
+};
 const library = async (p) => {
   await p.click("[aria-label='Zurück zur Bibliothek']");
   await p.waitForSelector(".library");
@@ -1675,7 +1686,8 @@ z.close()`;
     await newNotebook(p, "Erstes");
     await library(p);
     await p.click(".nb-new");
-    await p.click(".menu >> text=Rechenaufgaben");
+    await p.click(".menu >> text=Lernmethoden");
+    await p.click(".method-ways >> text=Rechenaufgaben");
     await p.click(".drill-topics >> text=Lineare Gleichungen");
     await p.click(".drill-how >> text=Mittel");
     await p.click(".drill-how >> text=16");
@@ -1705,7 +1717,8 @@ z.close()`;
     await p.evaluate(() => window.__engine.scrollToPage(0));
     await p.waitForTimeout(400);
     await p.click("[aria-label=Mehr]");
-    await p.click(".menu >> text=Rechenaufgaben");
+    await p.click(".menu >> text=Lernmethoden");
+    await p.click(".method-ways >> text=Rechenaufgaben");
     ok((await p.getAttribute(".drill-topics button:has-text('Lineare Gleichungen')", "aria-pressed")) === "true", "Auswahl nicht gemerkt");
     await p.click(".drill-topics >> text=Integrale");
     await p.click(".dialog >> text=Fertig");
@@ -1715,6 +1728,222 @@ z.close()`;
     await p.waitForTimeout(600);
     await p.reload();
     await p.waitForFunction(() => window.__engine?.pages.length === 4 && window.__engine.pages[1].items?.length === 33);
+  },
+
+  async "Merkbilder: Vertrautes daneben, Liste einfügen, Merkhilfe an der Karte"(p) {
+    await newNotebook(p, "Bio");
+    await methods(p, "Merkbilder");
+    const f = (l) => p.locator(`[aria-label="${l}"]`);
+    await f("Merken 1").fill("Gleichungen");
+    ok((await f("Vertraut 1").inputValue()) === "Waage" && (await f("Symbol 1").textContent()) === "⚖️", "kein Vorschlag");
+    await f("Bedeutung 1").fill("Zwei Terme, die gleich sind");
+    // several lines at once; the rest of the list stays
+    await f("Merken 2").evaluate((el) => {
+      const d = new DataTransfer();
+      d.setData("text/plain", "Hamstring; Muskel hinten am Bein\nUlna; Elle");
+      el.dispatchEvent(new ClipboardEvent("paste", { clipboardData: d, bubbles: true, cancelable: true }));
+    });
+    ok((await f("Merken 3").inputValue()) === "Ulna" && (await f("Bedeutung 3").inputValue()) === "Elle" && (await f("Merken 4").count()) === 1, "Liste nicht eingefügt");
+    await f("Symbol 2").click();
+    ok(await p.locator("[aria-label='Klingt wie'] >> text=Hamster").count(), "klingt nicht wie Hamster");
+    await p.click("[aria-label='Klingt wie'] >> text=Hamster");
+    await f("Symbol 3").click();
+    await f("Symbol suchen").fill("lineal");
+    await p.click(".sign-grid button");
+    await f("Vertraut 3").fill("meine Elle zum Messen");
+    ok((await f("Symbol 3").textContent()) === "📏", "eigenes Wort ändert das Bild");
+    await p.click(".dialog >> text=Fertig");
+    await p.waitForFunction(() => window.__engine.pages.length === 2 && !document.querySelector(".dialog"));
+    const page = await p.evaluate(() => { const q = window.__engine.pages[1]; return { t: q.template, w: q.width, h: q.height, items: q.items.map((i) => ({ type: i.type, x: i.x, y: i.y, w: i.w, text: i.text })) }; });
+    ok(page.t === "links" && page.items.filter((i) => i.type === "image").length === 3, "drei Bilder: " + JSON.stringify(page.items));
+    ok(page.items.some((i) => i.text === "Auf einer Waage gibt es keine negativen Gewichte."), "Unterschied fehlt");
+    ok(page.items.every((i) => i.x > 0 && i.y > 0 && i.x + i.w < page.w && i.y < page.h), "neben dem Blatt");
+    // while learning: help only when asked for
+    await p.click("[aria-label=Mehr]");
+    await p.click(".menu >> text=Karteikarten");
+    await p.click("text=3 lernen");
+    ok(!(await p.locator(".card-hint").count()), "Merkhilfe verrät sich");
+    await p.click("[aria-label='Merkhilfe zeigen']");
+    ok((await p.textContent(".card-hint")).includes("Was ich links tue"), "Merkhilfe");
+    await p.click("text=Antwort zeigen");
+    await p.click(".grade.good");
+    await p.click(".dialog >> text=Abbrechen");
+    // and by hand: change words and picture of a hint
+    await p.click(".card-list >> text=Ulna");
+    await p.click("[aria-label=Merkbild]");
+    await p.click(".sign-grid >> text=/^Bein$/");
+    await p.locator(".hint-edit input").fill("Elle am Arm");
+    await p.click("text=Sichern");
+    await p.waitForSelector(".card-list");
+    const hints = () => p.evaluate(() => new Promise((ok) => { const r = indexedDB.open("meganotes"); r.onsuccess = () => { const q = r.result.transaction("cards").objectStore("cards").getAll(); q.onsuccess = () => (r.result.close(), ok(q.result.map((c) => `${c.front}|${c.hint ?? ""}`).sort())); }; }));
+    ok((await hints()).includes("Ulna|🦵\nElle am Arm"), JSON.stringify(await hints()));
+    // cards without a picture can be taken along
+    await p.click("text=Neue Karte");
+    await p.fill("[placeholder='Frage oder Begriff']", "Inflation");
+    await p.fill("[placeholder=Antwort]", "Preise steigen");
+    await p.click("text=Sichern");
+    await p.waitForSelector(".card-list >> text=Inflation");
+    await p.click(".dialog >> text=Fertig");
+    await methods(p, "Merkbilder");
+    await p.click("text=Aus Karteikarten");
+    ok((await f("Merken 1").inputValue()) === "Inflation" && (await f("Merken 2").inputValue()) === "", "nur Karten ohne Merkhilfe");
+    await p.click(".dialog >> text=Fertig");
+    await p.waitForFunction(() => window.__engine.pages.length === 3 && !document.querySelector(".dialog"));
+    const last = await hints();
+    ok(last.length === 4 && last.some((h) => h.startsWith("Inflation|🎈")), "Karte doppelt oder ohne Merkhilfe: " + JSON.stringify(last));
+  },
+
+  async "Gedächtnispalast: Stationen, Karten in der Reihenfolge, eigener Ort bleibt"(p) {
+    await newNotebook(p, "Planeten");
+    await methods(p, "Gedächtnispalast");
+    const f = (l) => p.locator(`[aria-label="${l}"]`);
+    await p.click(".palace-places >> text=Küche");
+    ok(await p.isDisabled(".dialog >> text=Fertig"), "leerer Palast");
+    for (const [i, t] of ["Merkur", "Venus", "Erde", "Mars"].entries()) await f(`Merken ${i + 1}`).fill(t);
+    ok((await f("Symbol 3").textContent()) === "🌍", "Erde ohne Bild");
+    await p.click(".dialog >> text=Fertig");
+    await p.waitForFunction(() => window.__engine.pages.length === 2 && !document.querySelector(".dialog"));
+    const count = () => p.evaluate(() => window.__engine.pages.map((q) => ["image", "tape", "text"].map((t) => (q.items ?? []).filter((i) => i.type === t).length).join("/")));
+    ok((await count())[1] === "2/4/9", (await count()).join());
+    // the cards show the station; the answer is what lies there
+    await p.click("[aria-label=Mehr]");
+    await p.click(".menu >> text=Karteikarten");
+    await p.click("text=4 lernen");
+    for (const t of ["Merkur", "Venus"]) {
+      await p.waitForSelector(".card-face img");
+      await p.click("text=Antwort zeigen");
+      ok((await p.textContent(".card-back")).includes(t), `${t} erwartet: ${await p.textContent(".card-back")}`);
+      await p.click(".grade.good");
+    }
+    await p.click(".dialog >> text=Abbrechen");
+    await p.click(".dialog >> text=Fertig");
+    // a photo of one's own: tap to add a station, tap one to take it away, drag to move
+    await methods(p, "Gedächtnispalast");
+    const photo = await p.evaluate(() => { const c = document.createElement("canvas"); c.width = 400; c.height = 300; const x = c.getContext("2d"); x.fillStyle = "#8ab"; x.fillRect(0, 0, 400, 300); return c.toDataURL("image/png").split(",")[1]; });
+    await p.setInputFiles("[aria-label='Foto eines Ortes']", { name: "a.png", mimeType: "image/png", buffer: Buffer.from(photo, "base64") });
+    await p.waitForSelector(".scene.edit");
+    await p.fill("[aria-label='Name des Ortes']", "Omas Garten");
+    const b = await p.locator(".scene.edit").boundingBox();
+    const at = (x, y) => [b.x + b.width * x, b.y + b.height * y];
+    for (const q of [[0.2, 0.2], [0.5, 0.5], [0.8, 0.8], [0.5, 0.2]]) await p.mouse.click(...at(...q));
+    await p.mouse.click(...at(0.5, 0.2));
+    await p.mouse.move(...at(0.8, 0.8));
+    await p.mouse.down();
+    await p.mouse.move(...at(0.8, 0.4), { steps: 5 });
+    await p.mouse.up();
+    ok((await p.locator(".tie-rows li").count()) === 1, "Zeilen");
+    for (const [i, t] of ["A", "B", "C", "D"].entries()) if (await f(`Merken ${i + 1}`).count()) await f(`Merken ${i + 1}`).fill(t);
+    ok((await p.locator(".tie-rows li").count()) === 3, "mehr Zeilen als Stationen");
+    await p.click(".dialog >> text=Fertig");
+    await p.waitForFunction(() => window.__engine.pages.length === 3 && !document.querySelector(".dialog"));
+    const own = await p.evaluate(() => new Promise((ok) => { const r = indexedDB.open("meganotes"); r.onsuccess = () => { const q = r.result.transaction("elements").objectStore("elements").getAll(); q.onsuccess = () => (r.result.close(), ok(q.result)); }; }));
+    const near = (q, x, y) => Math.hypot(q[0] - x, q[1] - y) < 0.03;
+    ok(own.length === 1 && own[0].name === "Omas Garten" && own[0].place.length === 3 && near(own[0].place[2], 0.8, 0.4), JSON.stringify(own));
+    // the place is there next time, but not among the drawings to insert
+    await p.reload();
+    await p.waitForFunction(() => window.__engine?.pages.length === 3);
+    await methods(p, "Gedächtnispalast");
+    await p.click(".palace-places >> text=Omas Garten");
+    await p.waitForSelector(".scene.edit");
+    await p.click("[aria-label='Omas Garten löschen']");
+    await p.click(".question-buttons >> text=Löschen");
+    await p.waitForFunction(() => !document.querySelector(".palace-places")?.textContent.includes("Omas"));
+    ok((await count())[2] === "1/3/7", (await count()).join());
+  },
+
+  async "Zahlen merken: Bilder zu Ziffern, eigenes Bild, Merkhaken lernen"(p) {
+    await newNotebook(p, "Geschichte");
+    await methods(p, "Zahlen merken");
+    await p.fill("[aria-label='Zahl 1']", "1789");
+    await p.fill("[aria-label='Wofür 1']", "Französische Revolution");
+    ok((await p.locator(".peg").allTextContents()).join() === "17📅Tag,89🍯Wabe", (await p.locator(".peg").allTextContents()).join());
+    await p.click("[aria-label='89 Wabe']");
+    await p.fill("[aria-label='Symbol suchen']", "biene");
+    await p.click(".sign-grid button");
+    ok((await p.locator(".peg").allTextContents())[1] === "89🐝Biene", "eigenes Bild nicht gemerkt");
+    await p.click(".dialog >> text=Fertig");
+    await p.waitForFunction(() => window.__engine.pages.length === 2 && !document.querySelector(".dialog"));
+    const one = await p.evaluate(() => window.__engine.pages[1].items.map((i) => i.text ?? i.type).join());
+    ok(one === "Französische Revolution,image,17,image,89,tape", one);
+    await methods(p, "Zahlen merken");
+    await p.click("text=Merkhaken");
+    await p.click(".tens >> text=20–29");
+    ok((await p.locator(".peg").count()) === 10, "zehn Bilder");
+    await p.click("text=20–29 lernen");
+    await p.waitForFunction(() => window.__engine.pages.length === 3 && !document.querySelector(".dialog"));
+    await p.click("[aria-label=Mehr]");
+    await p.click(".menu >> text=Karteikarten");
+    ok(await p.locator("text=11 lernen").count(), "Karten: " + (await p.textContent(".cards-top")));
+  },
+
+  async "Stoff sortieren: Art erkannt, Blätter und Verweise, aus der Prüfung heraus"(p) {
+    await newNotebook(p, "Mathe");
+    await library(p);
+    await p.click("text=/^Lernen$/");
+    await p.click("[aria-label='Neue Prüfung']");
+    await p.fill("[aria-label='Name der Prüfung']", "Klausur");
+    await p.click(".dialog >> text=Sichern");
+    await p.fill(".exam-topics textarea", "Quadratische Gleichungen lösen\nFunktion\nKurvendiskussion\nHauptstadt von Peru");
+    // traffic lights: what went worst or was never tried stands at the top next time
+    await p.locator(".exam-topics textarea").blur();
+    const light = (t, l) => p.click(`.lights [aria-label="${t}"] [aria-label="${l}"]`);
+    await light("Quadratische Gleichungen lösen", "Noch nicht");
+    await light("Quadratische Gleichungen lösen", "Sitzt");
+    await light("Funktion", "Noch nicht");
+    await light("Kurvendiskussion", "Teilweise");
+    await p.waitForSelector(".lights [aria-label=Kurvendiskussion] [aria-checked=true]");
+    await p.click(".dialog >> text=Fertig");
+    await p.click(".exam-head, .exam button");
+    await p.waitForSelector(".lights li");
+    const names = await p.locator(".light-name b").allTextContents();
+    ok(names.join() === "Hauptstadt von Peru,Funktion,Kurvendiskussion,Quadratische Gleichungen lösen", names.join());
+    ok((await p.locator(".lights [aria-checked=true]").count()) === 3 && (await p.locator(".light-name small i").count()) === 3, "ein Versuch am Tag");
+    await p.click(".study-ways >> text=Methoden");
+    await p.click(".method-ways >> text=Stoff sortieren");
+    const kinds = await p.locator(".kinds [aria-checked=true]").evaluateAll((l) => l.map((b) => b.getAttribute("aria-label")));
+    ok(kinds.join() === "Können,Vergleichen,Verstehen,Merken", kinds.join());
+    await p.click("[aria-label='Art 3'] >> [aria-label=Belegen]");
+    await p.fill("[aria-label='Antwort 4']", "Lima");
+    await p.click("[role=dialog][aria-label='Stoff sortieren'] .btn.primary");
+    await p.waitForFunction(() => window.__engine?.pages.length === 5);
+    const all = await p.evaluate(() => window.__engine.pages.map((q) => ({ t: q.template, id: q.id, links: (q.items ?? []).filter((i) => i.link).map((i) => i.link), box: q.strokes.length })));
+    ok(all.map((q) => q.t).join() === "blank,steps,links,evidence,vocab", all.map((q) => q.t).join());
+    ok(all[0].links.join() === all.slice(1).map((q) => `seite:${q.id}`).join() && all[0].box === 4, "Verweise: " + JSON.stringify(all[0]));
+    ok((await p.textContent(".title-btn")) === "Lernweg Klausur", await p.textContent(".title-btn"));
+  },
+
+  async "Aus dem Kopf: erst ohne, dann daneben, Fehlendes wird zur Karte"(p) {
+    await newNotebook(p, "Chemie");
+    await stroke(p, [[300, 250], [330, 230], [360, 255], [400, 235]]);
+    await methods(p, "Aus dem Kopf");
+    await p.waitForSelector(".recall-bar");
+    await p.waitForFunction(() => window.__engine.pages.length === 2 && window.__engine.currentIndex() === 1);
+    await p.waitForTimeout(500);
+    ok(!(await p.locator(".beside").count()), "Vorlage ist zu sehen");
+    const wrap = async () => p.locator(".canvas-wrap .canvas-host").boundingBox();
+    const write = async (fx, fy) => { const b = await wrap(); const [x, y] = [b.x + b.width * fx, b.y + b.height * fy]; await stroke(p, [[x, y], [x + 15, y - 15], [x + 30, y + 5], [x + 45, y - 10]]); };
+    await write(0.3, 0.5);
+    await p.waitForFunction(() => window.__engine.pages[1].strokes.length === 1);
+    await p.click("text=Vergleichen");
+    await p.waitForSelector(".beside .beside-page:text('1 / 2')");
+    await p.waitForTimeout(400);
+    await write(0.3, 0.7);
+    await p.waitForFunction(() => window.__engine.pages[1].strokes.length === 2);
+    const colors = await p.evaluate(() => window.__engine.pages[1].strokes.map((s) => s.color));
+    ok(colors[0] !== colors[1] && colors[1] === "#d32f2f", colors.join());
+    await p.click(".recall-bar >> text=Fertig");
+    await p.waitForSelector("text=1 neue Karte");
+    ok(!(await p.locator(".beside, .recall-bar").count()), "Vergleich bleibt offen");
+    await p.click("[aria-label=Mehr]");
+    await p.click(".menu >> text=Karteikarten");
+    await p.click("text=1 lernen");
+    await p.waitForSelector(".card-face .picture img");
+    ok((await p.textContent(".card-face")).includes("Chemie, Seite 1") && (await p.locator(".picture i").count()) === 1, "Karte ohne Frage");
+    await p.click(".dialog >> text=Abbrechen");
+    await p.click(".dialog >> text=Fertig");
+    // the pen is back to what it was
+    const pen = await p.evaluate(() => window.__engine.tools.penColor);
+    ok(pen === colors[0], pen);
   },
 
   async "Formel: Tastenfeld, antippen und ändern, aus Text, vergrößern, in der PDF"(p) {

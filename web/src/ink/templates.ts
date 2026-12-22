@@ -97,6 +97,11 @@ export class Pen {
       if (boxes) this.box(x + mm, yy - 5 * mm, 4 * mm, 4 * mm, this.strong, 0.7);
     }
   }
+  arrow(x1: number, y1: number, x2: number, y2: number, color = this.ink, width = 1.1) {
+    this.lines.push({ x1, y1, x2, y2, color, width });
+    const t = Math.atan2(y2 - y1, x2 - x1);
+    for (const d of [-0.45, 0.45]) this.lines.push({ x1: x2, y1: y2, x2: x2 - 6 * Math.cos(t + d), y2: y2 - 6 * Math.sin(t + d), color, width });
+  }
   axes(x: number, y: number, w: number, h: number, step = 5 * mm) {
     const g = this.squares(step, x, y, w, h);
     const cx = x + Math.round(g.w / step / 2) * step,
@@ -112,6 +117,32 @@ export class Pen {
       if (i > g.x + 1) this.vl(i, cy - 2, cy + 2, this.ink, 0.8);
     for (let i = cy - Math.floor((cy - g.y) / step / 2) * step * 2; i < g.y + g.h - 1; i += step * 2) if (i > g.y + 1) this.hl(i, cx - 2, cx + 2, this.ink, 0.8);
   }
+}
+
+export interface Area {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+/** Three pairs on a page: something new, something familiar, and how far the comparison goes. */
+export function linkBlocks(w: number, h: number): { left: Area; right: Area; same: Area; other: Area }[] {
+  const gap = 9 * mm,
+    each = (h - 2 * M - 2 * gap) / 3;
+  const half = (w - 2 * M - 14 * mm) / 2,
+    top = each * 0.46;
+  return [0, 1, 2].map((i) => {
+    const y = M + i * (each + gap);
+    const right = M + half + 14 * mm;
+    const low = { y: y + top + 4 * mm, h: each - top - 4 * mm, w: half };
+    return { left: { x: M, y, w: half, h: top }, right: { x: right, y, w: half, h: top }, same: { x: M, ...low }, other: { x: right, ...low } };
+  });
+}
+/** Three numbers on a page, each with a row of pictures and room for the story they tell. */
+export function storyBlocks(w: number, h: number): (Area & { pictures: number })[] {
+  const gap = 10 * mm,
+    each = (h - 2 * M - 2 * gap) / 3;
+  return [0, 1, 2].map((i) => ({ x: M, y: M + i * (each + gap), w: w - 2 * M, h: each, pictures: 42 * mm }));
 }
 
 interface Def {
@@ -446,6 +477,162 @@ export const TEMPLATES: Def[] = [
       DAYS.forEach((d, i) => p.text(d.slice(0, 2), M + i * w + 4, y - 5, 10));
       for (let i = 0; i <= 6; i++) p.hl(y + i * h, M, p.w - M, p.strong, 0.7);
       for (let i = 0; i <= 7; i++) p.vl(M + i * w, y, y + 6 * h, p.strong, 0.7);
+    },
+  },
+  // ------------------------------------------------------------ learning
+  {
+    id: "links",
+    name: "Verknüpfen",
+    group: "Lernen",
+    draw: (p) => {
+      for (const b of linkBlocks(p.w, p.h)) {
+        for (const r of [b.left, b.right]) p.box(r.x, r.y, r.w, r.h);
+        const x = b.left.x + b.left.w,
+          y = b.left.y + b.left.h / 2;
+        // the two sides are tied together
+        for (const d of [-4, 4]) p.hl(y + d, x + 4, b.right.x - 4, p.ink, 1.4);
+        p.text("Gleich", b.same.x, b.same.y + 9, 10);
+        p.text("Anders", b.other.x, b.other.y + 9, 10);
+        for (const r of [b.same, b.other]) for (let y = r.y + 14 + 7.5 * mm; y <= r.y + r.h + 0.01; y += 7.5 * mm) p.hl(y, r.x, r.x + r.w);
+      }
+    },
+  },
+  {
+    id: "map",
+    name: "Landkarte",
+    group: "Lernen",
+    draw: (p) => {
+      const top = header(p, [["Thema", 1]]) + 5 * mm;
+      const end = p.h - M - 26 * mm;
+      const known = M + (p.w - 2 * M) * 0.24;
+      p.points(5 * mm, 0.6);
+      p.box(M, top, p.w - 2 * M, end - top);
+      p.vl(known, top, end, p.strong, 0.8);
+      p.text("Kenne ich schon", M + 6, top + 14, 10);
+      p.text("Neu", known + 6, top + 14, 10);
+      // what is new grows out of what is known
+      for (const f of [0.3, 0.55, 0.8]) p.arrow(known - 9 * mm, top + (end - top) * f, known + 9 * mm, top + (end - top) * f);
+      p.text("In einem Satz", M, end + 7 * mm, 10);
+      for (const d of [15, 24]) p.hl(end + d * mm, M, p.w - M, p.strong, 0.7);
+    },
+  },
+  {
+    id: "steps",
+    name: "Schritt für Schritt",
+    group: "Lernen",
+    draw: (p) => {
+      const top = header(p, [["So geht", 1]]) + 10 * mm;
+      const end = p.h - M - 14 * mm;
+      const why = M + (p.w - 2 * M) * 0.64;
+      p.text("Schritt", M + 10 * mm, top - 5, 10);
+      p.text("Warum", why + 6, top - 5, 10);
+      const n = Math.max(4, Math.min(8, Math.floor((end - top) / (24 * mm))));
+      const h = (end - top) / n;
+      for (let i = 0; i <= n; i++) p.hl(top + i * h, M, p.w - M, p.strong, 0.7);
+      for (let i = 1; i <= n; i++) p.text(`${i}`, M + 4, top + (i - 1) * h + 20, 16);
+      p.vl(M + 8 * mm, top, end, p.strong, 0.7);
+      p.vl(why, top, end, p.strong, 0.7);
+      p.text("Ohne Hilfe geschafft", M, end + 9 * mm, 10);
+      for (let i = 0; i < 5; i++) p.box(M + 42 * mm + i * 9 * mm, end + 5 * mm, 5.5 * mm, 5.5 * mm);
+    },
+  },
+  {
+    id: "questions",
+    name: "Drei Fragen",
+    group: "Lernen",
+    draw: (p) => {
+      const top = header(p, [["Thema", 1]]) + 4 * mm;
+      const h = (p.h - M - top) / 3;
+      const mid = M + (p.w - 2 * M) * 0.4;
+      ["Was ist es?", "Was ist anders als bei …?", "Warum ist das so?"].forEach((t, i) => {
+        const y = top + i * h;
+        p.box(M, y, p.w - 2 * M, h - 5 * mm);
+        p.text(t, M + 6, y + 15, 11);
+        p.text("Antwort", mid + 6, y + 15, 10);
+        p.vl(mid, y, y + h - 5 * mm, p.strong, 0.8);
+        for (let yy = y + 14 * mm; yy < y + h - 7 * mm; yy += 8 * mm) p.hl(yy, M, p.w - M);
+      });
+    },
+  },
+  {
+    id: "explain",
+    name: "Erklären",
+    group: "Lernen",
+    draw: (p) => {
+      const top = header(p, [["Thema", 1]]) + 10 * mm;
+      const room = p.h - M - top;
+      p.list("So erkläre ich es jemandem, der es nicht kennt", M, top, p.w - 2 * M, room * 0.42);
+      const y = top + room * 0.42 + 13 * mm;
+      const w = (p.w - 2 * M - 8 * mm) / 2;
+      p.list("Hier stocke ich", M, y, w, room * 0.2);
+      p.list("Mein Beispiel", M + w + 8 * mm, y, w, room * 0.2);
+      const z = y + room * 0.2 + 13 * mm;
+      p.list("Noch einmal, einfacher", M, z, p.w - 2 * M, p.h - M - z);
+    },
+  },
+  {
+    id: "mistakes",
+    name: "Fehlerheft",
+    group: "Lernen",
+    draw: (p) => {
+      const n = Math.max(2, Math.round((p.h - 2 * M) / (62 * mm)));
+      const h = (p.h - 2 * M + 5 * mm) / n;
+      const w = (p.w - 2 * M) / 2;
+      for (let i = 0; i < n; i++) {
+        const y = M + i * h,
+          b = h - 5 * mm;
+        p.squares(5 * mm, M, y + 6 * mm, p.w - 2 * M, b - 17 * mm);
+        p.box(M, y, p.w - 2 * M, b);
+        p.vl(M + w, y, y + b - 11 * mm, p.strong, 0.8);
+        p.hl(y + b - 11 * mm, M, p.w - M, p.strong, 0.8);
+        p.text("Mein Fehler", M + 6, y + 13, 10);
+        p.text("So ist es richtig", M + w + 6, y + 13, 10);
+        p.text("Merken", M + 6, y + b - 4 * mm, 10);
+        // done once more on three different days
+        for (let k = 0; k < 3; k++) p.box(p.w - M - (k + 1) * 8 * mm, y + b - 8 * mm, 5 * mm, 5 * mm);
+      }
+    },
+  },
+  {
+    id: "evidence",
+    name: "Belege",
+    group: "Lernen",
+    draw: (p) => {
+      const top = header(p, [["Thema", 1]]) + 10 * mm;
+      const cols: [string, number][] = [["Behauptung", 0.32], ["Beleg, Zahl oder Beispiel", 0.44], ["Woher", 0.24]];
+      const n = Math.max(3, Math.floor((p.h - M - top) / (30 * mm)));
+      const h = (p.h - M - top) / n;
+      let x = M;
+      for (const [t, share] of cols) {
+        p.text(t, x + 5, top - 5, 10);
+        p.vl(x, top, p.h - M, p.strong, 0.7);
+        x += (p.w - 2 * M) * share;
+      }
+      p.vl(p.w - M, top, p.h - M, p.strong, 0.7);
+      for (let i = 0; i <= n; i++) p.hl(top + i * h, M, p.w - M, p.strong, 0.7);
+    },
+  },
+  {
+    id: "recall",
+    name: "Aus dem Kopf",
+    group: "Lernen",
+    draw: (p) => {
+      const top = header(p, [["Thema", 2.4], ["Datum", 1]]) + 4 * mm;
+      const x = p.w - M - (p.w - 2 * M) * 0.26;
+      p.rule(8 * mm, top + 8 * mm, p.h - M, M, x - 4 * mm);
+      p.vl(x, top, p.h - M, p.margin, 0.9);
+      p.text("Hat gefehlt", x + 6, top + 14, 10, p.margin);
+    },
+  },
+  {
+    id: "story",
+    name: "Zahlenbilder",
+    group: "Lernen",
+    draw: (p) => {
+      for (const b of storyBlocks(p.w, p.h)) {
+        p.box(b.x, b.y, b.w, b.pictures);
+        for (let y = b.y + b.pictures + 9 * mm; y <= b.y + b.h + 0.01; y += 8 * mm) p.hl(y, b.x, b.x + b.w);
+      }
     },
   },
   // ------------------------------------------------------------ music

@@ -304,3 +304,22 @@ export function makeTasks(topic: Topic, level: Level, count: number, rnd: Rnd = 
   }
   return [...out.values()];
 }
+
+/** Tasks of several topics, never two of the same kind in a row while there are others left. */
+export function mixTasks(topics: Topic[], level: Level, count: number, rnd: Rnd = Math.random): Task[] {
+  const each = topics.map((t, i) => makeTasks(t, level, Math.floor(count / topics.length) + (i < count % topics.length ? 1 : 0), rnd));
+  const out: Task[] = [];
+  let last = -1;
+  while (each.some((l) => l.length)) {
+    const left = each.map((l, i) => ({ i, n: l.length })).filter((x) => x.n);
+    // the kind that would end up alone at the end has to come now, otherwise chance decides
+    const free = left.filter((x) => x.i !== last);
+    const rest = left.reduce((n, x) => n + x.n, 0);
+    const must = free.filter((x) => 2 * x.n > rest);
+    const pool = must.length ? must : free.length ? free : left;
+    const { i } = pool[Math.floor(rnd() * pool.length)];
+    out.push(each[i].shift()!);
+    last = i;
+  }
+  return out;
+}

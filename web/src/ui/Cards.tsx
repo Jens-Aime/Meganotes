@@ -10,6 +10,7 @@ import { Picture } from "./CardSide";
 import { Dialog, Menu } from "./Menu";
 import { enough, Round, type Way } from "./Round";
 import { Icon } from "./icons";
+import { SignPicker } from "./SignPicker";
 import { sure } from "./ask";
 
 /** Learn and manage flashcards of one notebook (or of all). */
@@ -208,7 +209,14 @@ function SideText({ name, value, set, placeholder, busy }: { name: string; value
   );
 }
 
-type Draft = Pick<Card, "front" | "back" | "image" | "imageSide" | "cover">;
+type Draft = Pick<Card, "front" | "back" | "image" | "imageSide" | "cover" | "hint">;
+
+/** Signs and words of a hint, which are edited apart. */
+export const readHint = (h = ""): [string, string] => {
+  const [first, ...rest] = h.split("\n");
+  return /[\p{L}\d]/u.test(first) ? ["", h] : [first, rest.join("\n")];
+};
+export const writeHint = (s: string, words: string) => [s, words.trim()].filter(Boolean).join("\n");
 
 export function CardEditor({ initial, onSave, onClose }: { initial?: Draft; onSave: (d: Draft) => Promise<void>; onClose: () => void }) {
   const [front, setFront] = useState(initial?.front ?? "");
@@ -216,9 +224,20 @@ export function CardEditor({ initial, onSave, onClose }: { initial?: Draft; onSa
   const [side, setSide] = useState(initial?.imageSide ?? "front");
   /** a formula is being written on top: Escape closes only that */
   const [writing, setWriting] = useState(false);
+  const [[sign, words], setHint] = useState(() => readHint(initial?.hint));
+  const [picking, setPicking] = useState(false);
   const image = initial?.image;
   const cover = initial?.cover;
   const ready = !!cover || !!(front.trim() || (image && side === "front")) && !!(back.trim() || (image && side === "back"));
+  if (picking)
+    return (
+      <SignPicker
+        term={front.trim()}
+        onClose={() => setPicking(false)}
+        onPick={(x) => (setHint([x.s, words.trim() ? words : x.name]), setPicking(false))}
+        onRemove={sign ? () => (setHint(["", words]), setPicking(false)) : undefined}
+      />
+    );
   return (
     <Dialog
       title="Karteikarte"
@@ -227,7 +246,7 @@ export function CardEditor({ initial, onSave, onClose }: { initial?: Draft; onSa
         <button
           className="link strong"
           disabled={!ready}
-          onClick={() => void onSave({ front: front.trim(), back: back.trim(), ...(image ? { image, imageSide: side } : {}) })}
+          onClick={() => void onSave({ front: front.trim(), back: back.trim(), hint: writeHint(sign, words), ...(image ? { image, imageSide: side } : {}) })}
         >
           Sichern
         </button>
@@ -251,6 +270,15 @@ export function CardEditor({ initial, onSave, onClose }: { initial?: Draft; onSa
         )}
         <SideText name="Vorderseite" value={front} set={setFront} placeholder="Frage oder Begriff" busy={setWriting} />
         <SideText name="Rückseite" value={back} set={setBack} placeholder="Antwort" busy={setWriting} />
+        <div className="hint-edit">
+          <button type="button" className={"tie-sign" + (sign ? "" : " none")} aria-label="Merkbild" onClick={() => setPicking(true)}>
+            {sign || <Icon.plus />}
+          </button>
+          <label>
+            Merkhilfe
+            <input className="text-input" maxLength={400} value={words} placeholder="ist wie …" onChange={(e) => setHint([sign, e.target.value])} />
+          </label>
+        </div>
       </div>
     </Dialog>
   );

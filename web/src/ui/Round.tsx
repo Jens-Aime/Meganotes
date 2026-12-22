@@ -9,6 +9,7 @@ import { Side } from "./CardSide";
 import { Ring } from "./Clock";
 import { Icon } from "./icons";
 import { Dialog } from "./Menu";
+import { Hint, SignPicker } from "./SignPicker";
 
 export type Way = "flip" | "choose" | "type" | "pairs";
 
@@ -86,6 +87,12 @@ export function Round({ way, cards, all, turned, onClose }: { way: Way; cards: C
     [],
   );
 
+  /** something familiar to hold on to, found while learning */
+  const tie = (id: string, hint: string) => {
+    now.current.set(id, { ...now.current.get(id)!, hint });
+    void changeCard(id, { hint });
+  };
+
   const card = queue.length ? now.current.get(queue[0]) : undefined;
   const right = [...first.current.values()].filter(Boolean).length;
   return (
@@ -105,7 +112,7 @@ export function Round({ way, cards, all, turned, onClose }: { way: Way; cards: C
       ) : way === "pairs" ? (
         <Pairs key={turn} cards={queue.slice(0, queue.length < 9 && queue.length > 6 ? queue.length - 3 : 6).map((id) => face(now.current.get(id)!))} onDone={matched} />
       ) : way === "flip" ? (
-        <Flip key={turn} card={face(card)} onGrade={(g) => void answered(card.id, g)} />
+        <Flip key={turn} card={face(card)} onGrade={(g) => void answered(card.id, g)} onHint={(hint) => tie(card.id, hint)} />
       ) : way === "choose" ? (
         <Choose key={turn} card={face(card)} all={all.map(face)} onDone={(ok) => void answered(card.id, ok ? "good" : "again")} />
       ) : (
@@ -115,25 +122,70 @@ export function Round({ way, cards, all, turned, onClose }: { way: Way; cards: C
   );
 }
 
-function Flip({ card, onGrade }: { card: Card; onGrade: (g: Grade) => void }) {
+/** Help before the answer: only when asked for. */
+function Help({ card }: { card: Card }) {
   const [open, setOpen] = useState(false);
+  if (!card.hint) return null;
+  return open ? (
+    <Hint hint={card.hint} />
+  ) : (
+    <button
+      type="button"
+      className="icon-btn help"
+      aria-label="Merkhilfe zeigen"
+      onClick={(e) => {
+        e.stopPropagation();
+        setOpen(true);
+      }}
+    >
+      <Icon.bulb />
+    </button>
+  );
+}
+
+function Flip({ card, onGrade, onHint }: { card: Card; onGrade: (g: Grade) => void; onHint: (h: string) => void }) {
+  const [open, setOpen] = useState(false);
+  const [picking, setPicking] = useState(false);
+  const [hint, setHint] = useState(card.hint);
   useEffect(() => {
     const on = (e: KeyboardEvent) => {
+      if (picking) return;
       if (!open && (e.key === " " || e.key === "Enter")) (e.preventDefault(), setOpen(true));
       else if (open && "1234".includes(e.key)) onGrade(GRADES[+e.key - 1].g);
     };
     window.addEventListener("keydown", on);
     return () => window.removeEventListener("keydown", on);
   });
+  if (picking)
+    return (
+      <SignPicker
+        term={card.front}
+        onClose={() => setPicking(false)}
+        onPick={(x) => {
+          setHint(`${x.s}\n${x.name}`);
+          onHint(`${x.s}\n${x.name}`);
+          setPicking(false);
+        }}
+      />
+    );
   return (
     <div className="learn">
       <div className="card-face" onClick={() => setOpen(true)}>
         <Side card={card} side="front" open={open} />
+        {!open && <Help card={card} />}
         {open && !!(card.back || card.imageSide === "back") && (
           <div className="card-back">
             <Side card={card} side="back" />
           </div>
         )}
+        {open &&
+          (hint ? (
+            <Hint hint={hint} />
+          ) : (
+            <button type="button" className="icon-btn help" aria-label="Merkbild wählen" onClick={() => setPicking(true)}>
+              <Icon.bulb />
+            </button>
+          ))}
       </div>
       {open ? (
         <div className="grades">
@@ -168,6 +220,7 @@ function Choose({ card, all, onDone }: { card: Card; all: Card[]; onDone: (right
     <div className="learn">
       <div className="card-face">
         <Side card={card} side="front" />
+        {picked === null ? <Help card={card} /> : !right && card.hint && <Hint hint={card.hint} />}
       </div>
       <div className="choices">
         {list.map((x) => (
@@ -199,6 +252,7 @@ function Type({ card, onDone }: { card: Card; onDone: (right: boolean) => void }
     >
       <div className="card-face">
         <Side card={card} side="front" />
+        {!result ? <Help card={card} /> : result === "wrong" && card.hint && <Hint hint={card.hint} />}
       </div>
       <input className={"text-input answer" + (result ? ` ${result}` : "")} aria-label="Antwort" placeholder="Antwort" autoFocus autoComplete="off" autoCapitalize="off" autoCorrect="off" spellCheck={false} readOnly={!!result} value={text} onChange={(e) => setText(e.target.value)} />
       {result && result !== "right" && (

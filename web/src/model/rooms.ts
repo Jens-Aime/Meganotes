@@ -139,7 +139,7 @@ interface Envelope {
 
 const rec = (v: unknown) => v as Rec;
 const book = (nb: Notebook): Rec => ({ id: nb.id, title: nb.title, cover: nb.cover, pageIds: nb.pageIds });
-const card = ({ id, front, back, image, imageSide, cover, createdAt }: Card): Rec => ({ id, front, back, createdAt, ...(image ? { image } : {}), ...(imageSide ? { imageSide } : {}), ...(cover ? { cover } : {}) });
+const card = ({ id, front, back, image, imageSide, cover, hint, createdAt }: Card): Rec => ({ id, front, back, createdAt, ...(image ? { image } : {}), ...(imageSide ? { imageSide } : {}), ...(cover ? { cover } : {}), ...(hint ? { hint } : {}) });
 const examOf = (e: Exam): Rec => rec({ title: e.title, day: e.day });
 const partOf = (e: Exam): Rec => rec(cleanPart({ topics: e.topics, asked: e.asked, done: progress(e.plan) }));
 /** Whether a covering tape is lifted is up to everyone. */
@@ -533,7 +533,7 @@ class Shared {
             next.base = value;
             const m = mine ? merge("cards", base, card(mine), value) : value;
             if (mine && !same(m, value)) this.dirtyCards = true;
-            const { image: _i, imageSide: _s, ...rest } = (mine ?? { notebookId: id, due: now, interval: 0, ease: 2.5, reps: 0 }) as Card;
+            const { image: _i, imageSide: _s, hint: _h, ...rest } = (mine ?? { notebookId: id, due: now, interval: 0, ease: 2.5, reps: 0 }) as Card;
             const full = { ...rest, ...m } as unknown as Card;
             if (mine && same(mine, full)) continue;
             void cards.put(full);

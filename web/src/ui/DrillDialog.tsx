@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { formulaItem } from "../ink/items";
 import { formulaBox } from "../ink/formula";
-import { makeTasks, TOPICS, type Level, type Task } from "../model/drill";
+import { makeTasks, mixTasks, TOPICS, type Level, type Task } from "../model/drill";
 import { A4 } from "../model/types";
 import { newPage } from "../model/db";
 import { uid } from "../model/ids";
@@ -45,13 +45,15 @@ export function drillPages(name: string, tasks: Task[]): Page[] {
 
 interface Choice {
   topic: string;
+  /** several topics in turn, so one has to see which way of solving fits */
+  mix?: string[];
   level: Level;
   count: number;
 }
 function load(): Choice {
   try {
     const v = JSON.parse(localStorage.getItem(KEY) ?? "null");
-    if (TOPICS.some((t) => t.id === v?.topic) && [0, 1, 2].includes(v.level) && COUNTS.includes(v.count)) return v;
+    if (TOPICS.some((t) => t.id === v?.topic) && [0, 1, 2].includes(v.level) && COUNTS.includes(v.count)) return { ...v, mix: Array.isArray(v.mix) && TOPICS.some((t) => v.mix.includes(t.id)) ? v.mix : undefined };
   } catch {
     /* ignore */
   }
@@ -61,7 +63,19 @@ function load(): Choice {
 export function DrillDialog({ onDone, onClose }: { onDone: (pages: Page[], name: string) => void; onClose: () => void }) {
   const [v, set] = useState(load);
   const topic = TOPICS.find((t) => t.id === v.topic)!;
-  const tasks = useMemo(() => makeTasks(topic, v.level, v.count), [topic, v.level, v.count]);
+  const mix = v.mix && TOPICS.filter((t) => v.mix!.includes(t.id));
+  const name = mix ? "Gemischte Aufgaben" : topic.name;
+  const which = v.mix?.join();
+  const tasks = useMemo(
+    () => (mix ? mixTasks(mix, v.level, v.count) : makeTasks(topic, v.level, v.count)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [topic, which, v.level, v.count],
+  );
+  const pick = (id: string) => {
+    if (!mix) return set({ ...v, topic: id });
+    const next = v.mix!.includes(id) ? v.mix!.filter((x) => x !== id) : [...v.mix!, id];
+    if (next.length) set({ ...v, mix: next });
+  };
   const seg = <T,>(label: string, list: [T, string][], now: T, pick: (x: T) => void) => (
     <div className="seg" role="group" aria-label={label}>
       {list.map(([x, name]) => (
@@ -84,7 +98,7 @@ export function DrillDialog({ onDone, onClose }: { onDone: (pages: Page[], name:
             } catch {
               /* ignore */
             }
-            onDone(drillPages(topic.name, tasks), topic.name);
+            onDone(drillPages(name, tasks), name);
           }}
         >
           Fertig
@@ -94,7 +108,7 @@ export function DrillDialog({ onDone, onClose }: { onDone: (pages: Page[], name:
       <div className="drill">
         <div className="drill-topics">
           {TOPICS.map((t) => (
-            <button key={t.id} className={t.id === v.topic ? "active" : ""} aria-pressed={t.id === v.topic} onClick={() => set({ ...v, topic: t.id })}>
+            <button key={t.id} className={(mix ? mix.includes(t) : t.id === v.topic) ? "active" : ""} aria-pressed={mix ? mix.includes(t) : t.id === v.topic} onClick={() => pick(t.id)}>
               <span>
                 <Formula src={t.sign} size={t.sign.includes("\n") ? 12 : 15} max={118} />
               </span>
@@ -103,6 +117,7 @@ export function DrillDialog({ onDone, onClose }: { onDone: (pages: Page[], name:
           ))}
         </div>
         <div className="row drill-how">
+          {seg("Reihenfolge", [[false, "Ein Thema"], [true, "Gemischt"]], !!mix, (on) => set({ ...v, mix: on ? [...new Set([v.topic, ...TOPICS.slice(0, 3).map((t) => t.id)])].slice(0, 3) : undefined }))}
           {seg("Schwierigkeit", LEVELS.map((n, i) => [i as Level, n]), v.level, (level) => set({ ...v, level }))}
           {seg("Anzahl", COUNTS.map((n) => [n, `${n}`]), v.count, (count) => set({ ...v, count }))}
         </div>

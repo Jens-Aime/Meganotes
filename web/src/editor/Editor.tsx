@@ -14,7 +14,9 @@ import { Calculator } from "./Calculator";
 import { ElementPicker } from "./ElementPicker";
 import { findTarget, linkAt } from "./follow";
 import { FormulaDialog } from "./FormulaDialog";
-import { DrillDialog } from "../ui/DrillDialog";
+import { MethodsDialog } from "../ui/Methods";
+import type { Made } from "../learn/pages";
+import { cardsOfGaps } from "../model/gather";
 import { GraphForm } from "./GraphForm";
 import { PageHistory } from "./PageHistory";
 import { LinkDialog } from "./LinkDialog";
@@ -37,7 +39,7 @@ import { closeTab, openTab, useTabs } from "../model/tabs";
 import { TutorPanel, pushTutorMessage, type TutorRequest } from "../tutor/TutorPanel";
 import { useAccount } from "../tutor/account";
 import { errorText, hasKey, liveCheck, readHandwriting } from "../tutor/ai";
-import { addCards } from "../model/cards";
+import { addCards, changeCard } from "../model/cards";
 import { CardEditor, CardsDialog } from "../ui/Cards";
 import { AudioPlayer, RecordingsDialog } from "./Audio";
 import { canvasToBase64 } from "../tutor/claude";
@@ -205,7 +207,9 @@ export function Editor({
   const [grid, setGrid] = useState<null | "view" | "select">(null);
   const [linkMenu, setLinkMenu] = useState<{ rect: DOMRect; url: string } | null>(null);
   const [dragging, setDragging] = useState(false);
-  const [dialog, setDialog] = useState<null | "cards" | "audio" | "history" | "drill">(null);
+  const [dialog, setDialog] = useState<null | "cards" | "audio" | "history" | "methods">(null);
+  /** a page written from memory: first without looking, then next to the original */
+  const [recall, setRecall] = useState<null | { source: string; page: string; step: "write" | "compare"; before: Set<string>; pen: string; list: boolean }>(null);
   const [newCard, setNewCard] = useState<Blob | null>(null);
   const [cardText, setCardText] = useState<string | null>(null);
   const [playing, setPlaying] = useState<Recording | null>(null);
@@ -778,16 +782,63 @@ export function Editor({
   };
 
   /** Pages made by the app, after the current one; the solutions go to the end. */
-  const insertDrill = async ([sheet, solutions]: Page[]) => {
+  /** Pages made by the app: after this one, and what belongs to them at the end. */
+  const insertMade = async ({ pages: made, after = [], cards = [], hints = [] }: Pick<Made, "pages" | "after" | "cards" | "hints">) => {
     const e = engineRef.current!;
     const n = nbRef.current!;
     const at = Math.min(e.currentIndex() + 1, e.pages.length);
-    const [a, b] = [sheet, solutions].map((p) => ({ ...p, notebookId: n.id }));
-    const ps = [...e.pages.slice(0, at), a, ...e.pages.slice(at), b];
+    const [a, b] = [made, after].map((l) => l.map((p) => ({ ...p, notebookId: n.id })));
+    const ps = [...e.pages.slice(0, at), ...a, ...e.pages.slice(at), ...b];
     const nn = { ...n, pageIds: ps.map((x) => x.id), updatedAt: Date.now() };
-    await addPages(nn, [a, b]);
+    await addPages(nn, [...a, ...b]);
+    if (cards.length) await addCards(n.id, cards);
+    for (const h of hints) await changeCard(h.id, { hint: h.hint });
     setAllPages(ps, nn);
     setTimeout(() => e.scrollToPage(at), 30);
+    if (cards.length) flash(cards.length === 1 ? "1 neue Karte" : `${cards.length} neue Karten`);
+  };
+
+  const startRecall = async () => {
+    const e = engineRef.current!;
+    const source = e.pages[Math.min(e.currentIndex(), e.pages.length - 1)];
+    const size = { width: source.width, height: source.height };
+    const page = newPage("", "recall", "#ffffff", size);
+    const day = new Date().toLocaleDateString("de-DE", { day: "numeric", month: "short" });
+    page.items = [{ id: uid(), type: "text", x: size.width - 34 - (size.width - 68) / 3.4, y: 43, w: 120, text: day, size: 14, color: "#1d1d1f" }];
+    if (source.bookmark) page.items.push({ id: uid(), type: "text", x: 30, y: 43, w: (size.width - 68) * 0.66, text: source.bookmark, size: 14, color: "#1d1d1f", bold: true });
+    await insertMade({ pages: [page] });
+    if (beside) toggleBeside();
+    setRecall({ source: source.id, page: page.id, step: "write", before: new Set(), pen: tools.penColor, list: showPages });
+  };
+  const endRecall = () => {
+    if (recall?.step === "compare") {
+      setTools((x) => ({ ...x, penColor: recall.pen }));
+      if (beside) toggleBeside();
+      if (recall.list) setShowPages(true);
+    }
+    setRecall(null);
+  };
+  const goOnRecall = async () => {
+    const e = engineRef.current!;
+    const page = recall && e.page(recall.page);
+    const at = recall ? e.pages.findIndex((p) => p.id === recall.source) : -1;
+    if (!recall || !page || at < 0) return setRecall(null);
+    if (recall.step === "write") {
+      // now with the original next to it; what is added in red was missing
+      saveBeside(notebookId, notebookId, at);
+      setShowPages(false);
+      setShowTutor(false);
+      setBeside(true);
+      setTools((x) => ({ ...x, tool: "pen", penColor: "#d32f2f" }));
+      setRecall({ ...recall, step: "compare", before: new Set(page.strokes.map((s) => s.id)) });
+      return;
+    }
+    endRecall();
+    const gaps = page.strokes.filter((s) => s.kind === "pen" && !recall.before.has(s.id)).map((s) => s.id);
+    if (!gaps.length) return;
+    await flushAll().catch(() => {});
+    const n = await cardsOfGaps(notebookId, page, new Set(gaps), e.pages[at].bookmark || `${nbRef.current!.title}, Seite ${at + 1}`);
+    if (n) flash(n === 1 ? "1 neue Karte" : `${n} neue Karten`);
   };
 
   const movePage = (i: number, j: number) => {
@@ -1351,7 +1402,7 @@ export function Editor({
     ...(reading ? [] : [{ label: zoomWin ? "Zoomfenster schließen" : "Zoomfenster", icon: <Icon.magnify />, onClick: () => setZoomWin(!zoomWin) }]),
     { label: "Seite danach einfügen", icon: <Icon.plus />, onClick: () => void addPage() },
     { label: "PDF-Seiten einfügen", icon: <Icon.file />, onClick: () => pdfRef.current?.click() },
-    { label: "Rechenaufgaben", icon: <Icon.formula />, onClick: () => setDialog("drill") },
+    { label: "Lernmethoden", icon: <Icon.bulb />, onClick: () => setDialog("methods") },
     { label: "Aufnahmen", icon: <Icon.mic />, onClick: () => setDialog("audio") },
     { label: "Karteikarten", icon: <Icon.cards />, onClick: () => setDialog("cards") },
     ...(onSpare
@@ -1607,6 +1658,16 @@ export function Editor({
         )}
         <div className="canvas-wrap">
           <div ref={hostRef} className="canvas-host" />
+          {recall && !teaching && (
+            <div className="recall-bar" role="toolbar" aria-label="Aus dem Kopf">
+              <button className="btn primary" onClick={() => void goOnRecall()}>
+                {recall.step === "write" ? <Icon.eye /> : <Icon.check />} {recall.step === "write" ? "Vergleichen" : "Fertig"}
+              </button>
+              <button className="icon-btn" aria-label="Aus dem Kopf beenden" onClick={endRecall}>
+                <Icon.close />
+              </button>
+            </div>
+          )}
           {guide && !reading && !teaching && (
             <div className="guide-bar" role="toolbar" aria-label="Zeichengeräte">
               {(
@@ -1860,13 +1921,22 @@ export function Editor({
           }}
         />
       )}
-      {dialog === "drill" && (
-        <DrillDialog
+      {dialog === "methods" && (
+        <MethodsDialog
+          notebookId={notebookId}
           onClose={() => setDialog(null)}
-          onDone={(made) => {
+          onDone={async (made) => {
+            await insertMade(made);
             setDialog(null);
-            void insertDrill(made).catch((err) => void tell("Die Aufgaben konnten nicht eingefügt werden", errorOf(err)));
           }}
+          onRecall={
+            pages.length && !onSpare
+              ? () => {
+                  setDialog(null);
+                  void startRecall().catch((err) => void tell("Das hat nicht geklappt", errorOf(err)));
+                }
+              : undefined
+          }
         />
       )}
       {dialog === "history" && pages[current] && (

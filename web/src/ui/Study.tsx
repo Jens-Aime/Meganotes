@@ -6,7 +6,9 @@ import type { Notebook } from "../model/types";
 import { errorText, hasKey } from "../tutor/ai";
 import { useAccount } from "../tutor/account";
 import { SignIn } from "../tutor/SignIn";
+import { keepMade } from "../model/gather";
 import { CardsDialog } from "./Cards";
+import { MethodsDialog } from "./Methods";
 import { Icon } from "./icons";
 import { Dialog } from "./Menu";
 
@@ -28,6 +30,7 @@ export function StudyTools({ scope, title, topics = "", folderId = null, onOpen 
   const [found, setFound] = useState<Found[] | null>(null);
   const [cards, setCards] = useState<{ all: number; due: number } | null>(null);
   const [learning, setLearning] = useState(false);
+  const [methods, setMethods] = useState(false);
   const [busy, setBusy] = useState<{ what: string; done?: number } | null>(null);
   const [note, setNote] = useState<{ text: string; error?: boolean } | null>(null);
   const [unlock, setUnlock] = useState<AiKind | null>(null);
@@ -98,6 +101,20 @@ export function StudyTools({ scope, title, topics = "", folderId = null, onOpen 
   }, [open]);
 
   if (learning) return <CardsDialog title={title} notebookIds={books.map((b) => b.id)} onClose={() => (setLearning(false), void refresh())} />;
+  if (methods)
+    return (
+      <MethodsDialog
+        topics={topics}
+        title={title}
+        notebookId={books.length === 1 ? books[0].id : undefined}
+        onClose={() => setMethods(false)}
+        onDone={async (made) => {
+          const id = await keepMade(made, folderId ?? books[0]?.folderId ?? null);
+          setMethods(false);
+          onOpen(id);
+        }}
+      />
+    );
   const from = found === null ? " " : marked ? count(marked, "Markierung", "Markierungen") : "nichts markiert";
   return (
     <div className="study">
@@ -116,6 +133,11 @@ export function StudyTools({ scope, title, topics = "", folderId = null, onOpen 
           <Icon.shapes />
           <b>Lückenkarten</b>
           <small>{from}</small>
+        </button>
+        <button className="send-way" disabled={!!busy} onClick={() => setMethods(true)}>
+          <Icon.bulb />
+          <b>Methoden</b>
+          <small> </small>
         </button>
       </div>
       <div className="study-ai" role="group" aria-label="Mit KI erstellen">

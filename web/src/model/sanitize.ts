@@ -1,7 +1,7 @@
 // A backup may come from anywhere. Only well-formed data with known fields gets into
 // the database, so a broken or manipulated file can never make the app unusable.
 import { readTarget } from "./jump";
-import type { Card, Exam, Grade, Lesson, Folder, Notebook, Page, PageItem, PlanStep, Point, Recording, SavedElement, Session, Stroke, Todo, TutorMark } from "./types";
+import type { Card, Exam, Grade, Lesson, Folder, Notebook, Page, PageItem, PlanStep, Point, Recording, SavedElement, Session, Stroke, Todo, TopicCheck, TutorMark } from "./types";
 
 type Raw = Record<string, unknown>;
 
@@ -149,7 +149,8 @@ export function cleanElement(v: unknown): SavedElement | null {
   if (!key || !(strokes.length || items.length || fileId)) return null;
   const sheet = fileId ? { sheet: { fileId, width: num(s.width, 40, 5000, 595.28), height: num(s.height, 40, 5000, 841.89) } } : {};
   const n = (x: unknown, or: number) => num(x, -FAR, FAR, or);
-  return { id: key, name: text(e.name, 200, "Element"), createdAt: time(e.createdAt), strokes, items, bbox: { x: n(b.x, 0), y: n(b.y, 0), w: Math.max(1, n(b.w, 100)), h: Math.max(1, n(b.h, 100)) }, ...sheet };
+  const place = list(e.place).slice(0, 60).map((p) => [num(list(p)[0], 0, 1, 0.5), num(list(p)[1], 0, 1, 0.5)] as [number, number]);
+  return { id: key, name: text(e.name, 200, "Element"), createdAt: time(e.createdAt), strokes, items, bbox: { x: n(b.x, 0), y: n(b.y, 0), w: Math.max(1, n(b.w, 100)), h: Math.max(1, n(b.h, 100)) }, ...sheet, ...(place.length && items.length ? { place } : {}) };
 }
 
 export function cleanCard(v: unknown): Card | null {
@@ -164,6 +165,7 @@ export function cleanCard(v: unknown): Card | null {
     back: text(c.back, 5000),
     ...(c.imageSide === "back" ? { imageSide: "back" as const } : {}),
     ...(Array.isArray(c.cover) && c.cover.length ? { cover: c.cover.slice(0, 200).map((r) => [0, 1, 2, 3].map((i) => num(list(r)[i], -1, 2, 0)) as [number, number, number, number]) } : {}),
+    ...(typeof c.hint === "string" && c.hint ? { hint: text(c.hint, 500) } : {}),
     createdAt: time(c.createdAt),
     due: time(c.due),
     interval: num(c.interval, 0, 3650, 0),
@@ -197,6 +199,14 @@ export function cleanSession(v: unknown): Session | null {
   };
 }
 
+const cleanChecks = (v: unknown): TopicCheck[] =>
+  list(v)
+    .slice(-3000)
+    .flatMap((x) => {
+      const t = obj(x);
+      return typeof t.topic === "string" && t.topic ? [{ topic: text(t.topic, 500), at: time(t.at), c: Math.round(num(t.c, 0, 2, 0)) as TopicCheck["c"] }] : [];
+    });
+
 export function cleanExam(v: unknown): Exam | null {
   const e = obj(v);
   const key = id(e.id),
@@ -211,7 +221,7 @@ export function cleanExam(v: unknown): Exam | null {
     if (!sid || !d) return [];
     return [{ id: sid, day: d, kind: pick(s.kind, ["pages", "cards", "repeat", "test"], "repeat"), ...(notebookId ? { notebookId } : {}), ...(s.from !== undefined ? { from: page(s.from), to: page(s.to) } : {}), ...(s.done ? { done: true } : {}) }];
   });
-  return { id: key, title: text(e.title, 200, "Prüfung"), day: on, folderIds: cleanIds(e.folderIds), notebookIds: cleanIds(e.notebookIds), topics: text(e.topics, 5000), ...(e.asked ? { asked: text(e.asked, 5000) } : {}), ...(id(e.group) ? { group: id(e.group)! } : {}), plan, createdAt: time(e.createdAt) };
+  return { id: key, title: text(e.title, 200, "Prüfung"), day: on, folderIds: cleanIds(e.folderIds), notebookIds: cleanIds(e.notebookIds), topics: text(e.topics, 5000), ...(e.asked ? { asked: text(e.asked, 5000) } : {}), ...(list(e.checks).length ? { checks: cleanChecks(e.checks) } : {}), ...(id(e.group) ? { group: id(e.group)! } : {}), plan, createdAt: time(e.createdAt) };
 }
 
 /** What one member of a study group shares: notes and how far they are. */

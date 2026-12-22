@@ -40,7 +40,7 @@ export function rememberPaper({ template, paper, width, height, pdf }: Paper) {
 
 const BOX = 92;
 
-function Preview({ value, template }: { value: Paper; template: Template }) {
+export function Preview({ value, template }: { value: Paper; template: Template }) {
   const ref = useRef<HTMLCanvasElement>(null);
   const { paper, width, height } = value;
   const s = BOX / Math.max(width, height);
@@ -52,7 +52,7 @@ function Preview({ value, template }: { value: Paper; template: Template }) {
     const ctx = c.getContext("2d")!;
     ctx.setTransform(k, 0, 0, k, 0, 0);
     // fine patterns are drawn as if the page were smaller, otherwise squares blur into grey
-    const part = template === "millimeter" ? 0.25 : TEMPLATES.find((t) => t.id === template)?.group === "Planen" || isCalendar(template) ? 1 : 0.5;
+    const part = template === "millimeter" ? 0.25 : /Planen|Lernen/.test(TEMPLATES.find((t) => t.id === template)?.group ?? "") || isCalendar(template) ? 1 : 0.5;
     ctx.scale(1 / part, 1 / part);
     const size = { width: width * part, height: height * part };
     drawTemplate(ctx, { id: "", notebookId: "", ...size, template, paper, strokes: [], updatedAt: 0 }, template === "millimeter" ? 0.1 : 1.5 * part);

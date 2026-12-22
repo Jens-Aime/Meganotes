@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { makeTasks, TOPICS } from "../src/model/drill.ts";
+import { makeTasks, mixTasks, TOPICS } from "../src/model/drill.ts";
 import { parseFormula } from "../src/editor/plot.ts";
 
 const dice = (seed) => () => (seed = (seed * 48271) % 2147483647) / 2147483647;
@@ -94,3 +94,19 @@ for (const topic of TOPICS)
       assert.ok(seen > 300, `${topic.name} ${level}: nur ${seen} verschiedene`);
     }
   });
+
+test("Gemischt: alle Themen, richtige Anzahl, selten zweimal dasselbe", () => {
+  const three = TOPICS.slice(0, 3);
+  for (let n = 0; n < 30; n++) {
+    const made = mixTasks(three, 1, 10);
+    assert.equal(made.length, 10);
+  }
+  assert.equal(mixTasks([TOPICS[0]], 0, 6).length, 6);
+  // recognisable topics: never the same twice in a row
+  let id = 0;
+  const fake = ["a", "b", "c"].map((kind) => ({ id: kind, name: kind, sign: kind, make: () => ({ q: `${kind}${id++}`, a: "" }) }));
+  for (let n = 0; n < 200; n++) {
+    const kinds = mixTasks(fake, 0, 16).map((t) => t.q[0]);
+    assert.ok(kinds.every((k, i) => !i || k !== kinds[i - 1]), kinds.join(""));
+  }
+});

@@ -26,7 +26,7 @@ export function intervalText(c: Card, g: Grade) {
   return d === 0 ? "gleich" : d === 1 ? "1 Tag" : d < 60 ? `${d} Tage` : `${Math.round(d / 30)} Monate`;
 }
 
-export async function addCards(notebookId: string, list: Pick<Card, "front" | "back" | "image" | "imageSide">[]) {
+export async function addCards(notebookId: string, list: Pick<Card, "front" | "back" | "image" | "imageSide" | "hint">[]) {
   const tx = (await db()).transaction("cards", "readwrite");
   const now = Date.now();
   list.forEach((c, i) => void tx.store.put({ ...c, id: uid(), notebookId, createdAt: now + i, due: now, interval: 0, ease: 2.5, reps: 0 }));

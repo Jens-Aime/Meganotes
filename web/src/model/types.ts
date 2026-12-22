@@ -173,6 +173,8 @@ export interface SavedElement {
   bbox: { x: number; y: number; w: number; h: number };
   /** not a drawing but a whole page to write on: a PDF of one page */
   sheet?: { fileId: string; width: number; height: number };
+  /** a picture of a place one knows well: where things to remember are put, in order (0 to 1) */
+  place?: [number, number][];
 }
 export type OwnPaper = SavedElement & { sheet: NonNullable<SavedElement["sheet"]> };
 
@@ -225,6 +227,12 @@ export interface PlanStep {
   done?: boolean;
 }
 
+export interface TopicCheck {
+  topic: string;
+  at: number;
+  c: 0 | 1 | 2;
+}
+
 export interface Exam {
   id: string;
   title: string;
@@ -236,6 +244,8 @@ export interface Exam {
   topics: string;
   /** what was asked */
   asked?: string;
+  /** how well each topic went whenever it was tried without looking: 0 not yet, 1 partly, 2 well */
+  checks?: TopicCheck[];
   /** the shared notebook of those who are learning for it together */
   group?: string;
   plan: PlanStep[];
@@ -299,6 +309,8 @@ export interface Card {
   imageSide?: "front" | "back";
   /** parts of the picture that stay covered until the answer is shown: x, y, w, h from 0 to 1 */
   cover?: [number, number, number, number][];
+  /** something familiar the answer is tied to: signs on the first line, words below */
+  hint?: string;
   createdAt: number;
   due: number;
   /** days until the next repetition */

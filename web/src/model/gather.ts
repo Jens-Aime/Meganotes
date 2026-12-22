@@ -4,8 +4,10 @@ import { itemBBox, textHeight } from "../ink/items";
 import { strokeBBox, translateStroke, unionBBox, type BBox } from "../ink/geometry";
 import { renderBase, renderPageImage } from "../ink/pageRender";
 import { isDark } from "../ink/render";
-import { addPages, createNotebook, db, getPages, listFolders, listNotebooks, localChange, newPage, saveFile } from "./db";
+import { addPages, createNotebook, db, getNotebook, getPages, listFolders, listNotebooks, localChange, newPage, saveFile } from "./db";
 import { uid } from "./ids";
+import { addCards, changeCard } from "./cards";
+import type { Made } from "../learn/pages";
 import { A4, type Card, type Notebook, type Page, type PageItem, type Stroke, type TextItem } from "./types";
 
 export interface Scope {
@@ -69,6 +71,14 @@ export function spots(page: Page): Spot[] {
       const mine = written.filter((w) => overlap(w, g.box) > Math.min(0.35 * w.w * w.h, 0.8 * g.box.w * g.box.h));
       return { ...g, box: inPage(grow(unionBBox([g.box, ...mine])!, 6), page) };
     });
+}
+
+/** What was added to a page afterwards: a card for each group, with that part covered. */
+export async function cardsOfGaps(notebookId: string, page: Page, added: Set<string>, front: string): Promise<number> {
+  const marked = { ...page, items: page.items?.filter((i) => i.type !== "tape"), strokes: page.strokes.map((s) => (added.has(s.id) ? { ...s, kind: "highlighter" as const } : s)) };
+  const found = spots(marked).filter((s) => s.box.w * s.box.h > 60);
+  const book = await getNotebook(notebookId);
+  return book && found.length ? makeCards([{ book, page, index: 0, spots: found }], front) : 0;
 }
 
 export interface Found {
@@ -179,6 +189,15 @@ export async function keepSheet(sheet: Pick<Sheet, "pages">, title: string, made
   return nb.id;
 }
 
+/** Something from the learning methods as a notebook of its own. */
+export async function keepMade(made: Made, folderId: string | null): Promise<string> {
+  const pages = [...made.pages, ...(made.after ?? [])];
+  const id = made.tasks ? await keepSheet({ pages }, made.name, "tasks", folderId) : (await createNotebook({ title: made.name, cover: "#e07a5f", template: "blank", paper: "#ffffff", pages, folderId })).id;
+  if (made.cards?.length) await addCards(id, made.cards);
+  for (const h of made.hints ?? []) await changeCard(h.id, { hint: h.hint });
+  return id;
+}
+
 const today = () => new Date().toLocaleDateString("de-DE", { day: "numeric", month: "long", year: "numeric" });
 
 const png = (c: HTMLCanvasElement) => new Promise<Blob>((ok, no) => c.toBlob((b) => (b ? ok(b) : no(new Error("Bild fehlgeschlagen"))), "image/png"));
@@ -219,7 +238,7 @@ export async function makeSheet(found: Found[], title: string, folderId: string 
 const open = (p: Page): Page => ({ ...p, items: p.items?.filter((i) => i.type !== "tape") });
 
 /** One card per spot: the marked part is covered until the answer is shown. */
-export async function makeCards(found: Found[]): Promise<number> {
+export async function makeCards(found: Found[], front = ""): Promise<number> {
   const d = await db();
   const now = Date.now();
   let n = 0;
@@ -228,10 +247,13 @@ export async function makeCards(found: Found[]): Promise<number> {
       const id = `s-${s.id}`;
       if (await d.getKey("cards", id)) continue;
       // the lines around it say what is asked for
-      const near = [
+      const written = [
         ...f.page.strokes.filter((x) => x.kind === "pen").map(strokeBBox),
         ...(f.page.items ?? []).filter((i) => i.type !== "tape").map(itemBBox),
-      ].filter((b) => b.h < 90 && b.y + b.h > s.box.y - 44 && b.y < s.box.y + s.box.h + 8);
+      ].filter((b) => b.h < 90 && b.y < s.box.y + s.box.h + 8);
+      const above = (n: number) => written.filter((b) => b.y + b.h > s.box.y - n);
+      // with a question of its own the card looks further up for what stands before it
+      const near = front && !above(44).some((b) => !overlap(b, s.box)) ? above(130) : above(44);
       const wide = f.page.pdf ? { x: 0, y: s.box.y - 40, w: f.page.width, h: s.box.h + 56 } : grow(unionBBox([s.box, ...near])!, 8);
       const box = inPage(wide, f.page);
       const image = await png(await renderPageImage(open(f.page), Math.min(1400, Math.max(box.w, box.h) * 2), box));
@@ -239,7 +261,7 @@ export async function makeCards(found: Found[]): Promise<number> {
         const b = inPage(grow(m, 3, 2), f.page);
         return [(b.x - box.x) / box.w, (b.y - box.y) / box.h, b.w / box.w, b.h / box.h] as [number, number, number, number];
       });
-      await d.put("cards", { id, notebookId: f.book.id, front: "", back: "", image, cover, createdAt: now + n, due: now, interval: 0, ease: 2.5, reps: 0 } satisfies Card);
+      await d.put("cards", { id, notebookId: f.book.id, front, back: "", image, cover, createdAt: now + n, due: now, interval: 0, ease: 2.5, reps: 0 } satisfies Card);
       n++;
     }
     localChange(f.book.id, { cards: true });
