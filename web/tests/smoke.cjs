@@ -2159,7 +2159,7 @@ z.close()`;
       p.evaluate(async (what) => {
         const d = await window.__sync.db();
         const [nb] = await d.getAll("notebooks");
-        const [page] = await d.getAll("pages");
+        const page = await d.get("pages", nb.pageIds[0]);
         if (what === "lost") {
           await d.put("pages", { ...page, id: "lost" });
           await d.put("pages", { ...page, id: "empty", strokes: [], items: [] });
@@ -2457,6 +2457,106 @@ z.close()`;
     eq(await at(), 4, "Taste weiter");
     await p.keyboard.press("Control+a");
     eq(await p.evaluate(() => window.__engine.selection?.ids.size), 1, "alles auswählen");
+  },
+
+  async "Gedruckter Text in PDFs: auswählen, kopieren, markieren, als Karte"(p) {
+    const { PDFDocument, StandardFonts, degrees } = require("pdf-lib");
+    const d = await PDFDocument.create();
+    const font = await d.embedFont(StandardFonts.Helvetica);
+    for (const turn of [0, 90]) {
+      const pg = d.addPage([400, 600]);
+      if (turn) pg.setRotation(degrees(turn));
+      ["Eine Funktion heisst stetig, wenn", "kleine Aende-", "rungen nur kleine Folgen haben."].forEach((t, i) => pg.drawText(t, { x: 40, y: 500 - i * 24, size: 16, font }));
+    }
+    fs.writeFileSync(file("worte.pdf"), await d.save());
+    await p.context().grantPermissions(["clipboard-read", "clipboard-write"]).catch(() => {});
+    await p.evaluate(() => { window.__said = ""; navigator.clipboard.writeText = async (t) => void (window.__said = t); });
+    await pick(p, () => p.click("text=PDF oder ZIP importieren"), "worte.pdf");
+    await inEditor(p);
+    await p.click("[aria-label=Lasso]");
+    const on = (i, pts) => p.evaluate(([i, pts]) => { const e = window.__engine; const h = document.querySelector(".canvas-host").getBoundingClientRect(); return pts.map(([x, y]) => { const r = e.toScreen(e.pages[i].id, { x, y, w: 0, h: 0 }); return [h.x + r.x, h.y + r.y]; }); }, [i, pts]);
+    const pull = async (i, a, b) => {
+      const [s, t] = await on(i, [a, b]);
+      await p.mouse.move(...s);
+      await p.mouse.down();
+      await p.mouse.move((s[0] + t[0]) / 2, (s[1] + t[1]) / 2, { steps: 6 });
+      await p.mouse.move(...t, { steps: 6 });
+      await p.mouse.up();
+      await p.waitForSelector(".sel-menu >> text=Markieren");
+    };
+    const said = async () => { await p.click(".sel-menu >> text=Kopieren"); await p.waitForFunction(() => window.__said); return p.evaluate(() => { const t = window.__said; window.__said = ""; return t; }); };
+    // from "stetig" to "nur", over the line ends (y from the top: 600 - 500 = 100)
+    await pull(0, [205, 96], [100, 143]);
+    eq(await said(), "stetig, wenn kleine Aenderungen nur", "Text");
+    // a tap means one word
+    const [t] = await on(0, [[75, 95]]);
+    await p.mouse.click(...t);
+    eq(await said(), "Eine Funktion".split(" ")[1], "Wort");
+    // a marker exactly over the lines
+    await pull(0, [45, 96], [290, 96]);
+    await p.click(".sel-menu >> text=Markieren");
+    const s = await p.evaluate(() => window.__engine.pages[0].strokes.map((s) => [s.kind, s.points[0], s.points.at(-1), s.size]));
+    eq(s.length, 1, "Marker");
+    ok(s[0][0] === "highlighter" && s[0][1][0] > 38 && s[0][1][0] < 52 && Math.abs(s[0][1][1] - 95) < 3 && s[0][2][0] > 265, JSON.stringify(s));
+    // on a turned page, straight into a card
+    await p.evaluate(() => window.__engine.scrollToPage(1));
+    await p.waitForTimeout(400);
+    const w = await p.evaluate(() => [window.__engine.pages[1].width, window.__engine.pages[1].height]);
+    eq(w, [600, 400], "gedreht");
+    await pull(1, [504, 45], [504, 270]);
+    await p.click(".sel-menu >> text=Karteikarte");
+    eq(await p.evaluate(() => [...document.querySelectorAll(".dialog textarea")].map((x) => x.value).join("|")), "|Eine Funktion heisst stetig, wenn", "Karte");
+    await p.click(".dialog >> text=Abbrechen");
+  },
+
+  async "Platz schaffen zwischen den Zeilen, Ausgewähltes auf die andere Seite ziehen"(p) {
+    await newNotebook(p, "Platz");
+    for (const y of [250, 300, 350]) await drag(p, line(200, y, 400, y));
+    const ys = () => p.evaluate(() => { const e = window.__engine; const b = e.pages[0]; return b.strokes.map((s) => Math.round(e.toScreen(b.id, { x: s.points[0][0], y: s.points[0][1], w: 0, h: 0 }).y)); });
+    const y0 = await ys();
+    await p.click("[aria-label=Einfügen]");
+    await p.click("text=Platz schaffen");
+    await p.waitForSelector(".room-bar");
+    await drag(p, line(300, 322, 300, 402));
+    const y1 = await ys();
+    eq([y1[0], y1[1]], [y0[0], y0[1]], "oben bleibt");
+    ok(Math.abs(y1[2] - y0[2] - 80) <= 3, `unten rückt: ${y0} ${y1}`);
+    ok(!(await p.isVisible(".room-bar")), "danach vorbei");
+    // pulling up closes the gap, but never runs into the line above
+    await p.click("[aria-label=Einfügen]");
+    await p.click("text=Platz schaffen");
+    await drag(p, line(300, 360, 300, 120));
+    const y2 = await ys();
+    ok(y2[2] > y2[1] && y2[2] - y2[1] < 20, `zu weit: ${y2}`);
+    await p.evaluate(() => { window.__engine.undo(); window.__engine.undo(); });
+    eq(await ys(), y0, "rückgängig");
+    // to the next page and back
+    await p.click("[aria-label='Seite hinzufügen']");
+    await p.waitForTimeout(500);
+    await p.evaluate(() => { const e = window.__engine; e.scrollToPage(0); e.selectIds(e.pages[0].id, new Set([e.pages[0].strokes[0].id])); });
+    await p.evaluate(() => { const e = window.__engine; const h = e.vh; const b = e.pages[1]; const top = e.toScreen(b.id, { x: 0, y: 0, w: 0, h: 0 }).y; e.offY -= top - h * 0.6; e.clampView(); e.requestRender(); });
+    await p.waitForTimeout(200);
+    // (the first line is out of sight now: select one that isn't)
+    await p.evaluate(() => { const e = window.__engine; const a = e.pages[0]; const y = (e.vh * 0.3 - e.toScreen(a.id, { x: 0, y: 0, w: 0, h: 0 }).y) / e.zoom; e.clearSelection(); e.change(a.id, { strokes: [...a.strokes, { ...a.strokes[0], id: "wander", points: [[100, y, 0.5], [160, y + 6, 0.5], [220, y, 0.5]] }] }); e.selectIds(a.id, new Set(["wander"])); });
+    const from = await p.evaluate(() => { const e = window.__engine; const r = e.selectionScreenRect(); const h = document.querySelector(".canvas-host").getBoundingClientRect(); return [h.x + r.x + r.w / 2, h.y + r.y + r.h / 2, h.y + e.vh * 0.8]; });
+    await p.click("[aria-label=Lasso]");
+    await p.evaluate(() => { const e = window.__engine; e.selectIds(e.pages[0].id, new Set(["wander"])); });
+    await p.mouse.move(from[0], from[1]);
+    await p.mouse.down();
+    await p.mouse.move(from[0] + 30, (from[1] + from[2]) / 2, { steps: 5 });
+    await p.mouse.move(from[0] + 30, from[2], { steps: 5 });
+    await p.mouse.up();
+    const where = () => p.evaluate(() => window.__engine.pages.map((x) => x.strokes.filter((s) => s.id === "wander").length));
+    eq(await where(), [0, 1], "umgezogen");
+    const r = await p.evaluate(() => { const e = window.__engine; const r = e.selectionScreenRect(); const h = document.querySelector(".canvas-host").getBoundingClientRect(); return [e.selection.pageId === e.pages[1].id, h.y + r.y + r.h / 2]; });
+    ok(r[0] && Math.abs(r[1] - from[2]) < 3, `liegt woanders: ${r} ${from}`);
+    await p.evaluate(() => window.__engine.undo());
+    eq(await where(), [1, 0], "ein Schritt zurück");
+    await p.evaluate(() => window.__engine.redo());
+    await p.waitForTimeout(1500);
+    await p.reload();
+    await inEditor(p);
+    eq(await where(), [0, 1], "gespeichert");
   },
 
   async "Frühere Stände: was weg war, kommt zurück"(p) {

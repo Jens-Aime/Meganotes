@@ -47,11 +47,16 @@ interface Snap {
   items: PageItem[];
 }
 
-interface Op {
+interface Change {
   pageId: string;
   before: Snap;
   after: Snap;
 }
+interface Op extends Change {
+  /** the other page, if something was moved from one to the other */
+  also?: Change;
+}
+const EDGE = 46; // px from the edge of the screen where dragging scrolls on
 
 export interface Selection {
   pageId: string;
@@ -70,6 +75,12 @@ export interface EngineCallbacks {
   onEraserDone?(): void;
   /** tap in reading mode, or with a finger, that hit nothing of ours */
   onTap?(page: Page, x: number, y: number): void;
+  /** the lasso found nothing written on a PDF page: maybe the printed text is meant */
+  onLassoMissed?(page: Page, path: [number, number][], frame: boolean): void;
+  /** making room between lines was started or is over */
+  onSpacing?(on: boolean): void;
+  /** something new begins: whatever refers to the printed text can go */
+  onTextLeft?(): void;
   /** the selection is being moved, scaled or turned */
   onDragging?(on: boolean): void;
   /** something was crossed out and removed */
@@ -229,15 +240,22 @@ export class NoteEngine {
   } = null;
   /** set square, ruler or compass lying on the page */
   guide: Guide | null = null;
+  private edgeRaf = 0;
+  private spacing: { pageId: string; y: number } | null = null;
+  private textMark: { pageId: string; boxes: BBox[] } | null = null;
   private guideGrab: null | { part: "knob" | "body"; from: Guide; start: Map<number, [number, number]>; now: Map<number, [number, number]> } = null;
   private erasing: null | { pointerId: number; page: Page; before: Snap; x: number; y: number; changed: boolean } = null;
   private lasso: null | { pointerId: number; page: Page; poly: [number, number][] } = null;
   private dragSel: null | {
     pointerId: number;
     page: Page;
-    mode: "move" | "scale" | "rotate";
+    mode: "move" | "scale" | "rotate" | "space";
     sx: number;
     sy: number;
+    /** where the pointer is now */
+    py: number;
+    /** how far up and down it may go when making room */
+    room?: [number, number];
     t: Transform;
   } = null;
   /** handles on a clean shape, to change it after drawing */
@@ -471,7 +489,7 @@ export class NoteEngine {
       items: mergeList(old.items ?? [], s.items ?? [], page.items ?? [], true),
     });
     if (this.erasing?.page.id === page.id) this.erasing.before = rebase(this.erasing.before);
-    for (const op of [...this.undoStack, ...this.redoStack, ...(this.unfinished ? [this.unfinished] : [])]) {
+    for (const op of [...this.undoStack, ...this.redoStack, ...(this.unfinished ? [this.unfinished] : [])].flatMap((o): Change[] => (o.also ? [o, o.also] : [o]))) {
       if (op.pageId !== page.id) continue;
       op.before = rebase(op.before);
       op.after = rebase(op.after);
@@ -1163,6 +1181,12 @@ export class NoteEngine {
       ctx.stroke();
       ctx.setLineDash([]);
     }
+    const marked = this.textMark && this.page(this.textMark.pageId);
+    if (marked) {
+      pageTransform(marked);
+      ctx.fillStyle = "rgba(52,120,246,0.26)";
+      for (const b of this.textMark!.boxes) ctx.fillRect(b.x, b.y, b.w, b.h);
+    }
     if (this.selection) {
       const page = this.page(this.selection.pageId);
       if (page) {
@@ -1206,6 +1230,8 @@ export class NoteEngine {
           ctx.rotate(t.r);
           ctx.translate(-t.cx!, -t.cy!);
         }
+        // (making room shows a line instead)
+        if (d?.mode === "space") ctx.beginPath(), ctx.rect(0, 0, 0, 0), ctx.clip();
         ctx.lineWidth = 1.5 / this.zoom;
         ctx.setLineDash([6 / this.zoom, 4 / this.zoom]);
         ctx.strokeStyle = "#3478f6";
@@ -1240,6 +1266,11 @@ export class NoteEngine {
           this.pill(ctx, `${Math.round((t.r * 180) / Math.PI)}°`, s.x, s.y);
         }
       }
+    }
+    const spaced = this.spacing && this.page(this.spacing.pageId);
+    if (spaced) {
+      pageTransform(spaced);
+      this.drawSpacing(ctx, spaced);
     }
     if (this.taping) {
       const t = this.tapeRect();
@@ -1454,7 +1485,11 @@ export class NoteEngine {
     const op = this.undoStack.pop();
     if (!op) return;
     this.clearSelection();
-    this.applySnap(op.pageId, op.before);
+    // (without the other page, what was moved would be lost or there twice)
+    if (!op.also || (this.page(op.pageId) && this.page(op.also.pageId))) {
+      this.applySnap(op.pageId, op.before);
+      if (op.also) this.applySnap(op.also.pageId, op.also.before);
+    }
     this.showChange(op);
     this.redoStack.push(op);
     this.cb.onHistory(this.undoStack.length > 0, true);
@@ -1464,7 +1499,10 @@ export class NoteEngine {
     const op = this.redoStack.pop();
     if (!op) return;
     this.clearSelection();
-    this.applySnap(op.pageId, op.after);
+    if (!op.also || (this.page(op.pageId) && this.page(op.also.pageId))) {
+      this.applySnap(op.pageId, op.after);
+      if (op.also) this.applySnap(op.also.pageId, op.also.after);
+    }
     this.showChange(op);
     this.undoStack.push(op);
     this.cb.onHistory(true, this.redoStack.length > 0);
@@ -1998,6 +2036,13 @@ export class NoteEngine {
       if (e.pointerType !== "touch" || this.tools.fingerDraw) this.hideHandles();
     }
 
+    // … and the line with which room is made
+    const line = e.pointerType === "touch" && this.touches.size === 0 && this.spacing && this.toScreen(this.spacing.pageId, { x: 0, y: this.spacing.y, w: 1, h: 0 });
+    if (line && Math.abs(line.y - p.y) < 24 && !this.tools.fingerDraw) {
+      this.capture(e.pointerId);
+      this.startSpace(e, p);
+      return;
+    }
     // with a pen, a finger can still grab the selection to move it
     if (e.pointerType === "touch" && this.selection && !this.tools.fingerDraw && this.touches.size === 0) {
       const mode = this.selectionHit(p.x, p.y);
@@ -2118,10 +2163,149 @@ export class NoteEngine {
     return null;
   }
 
-  private startDrag(pointerId: number, mode: "move" | "scale" | "rotate", p: { x: number; y: number }) {
+  /** The selection was dropped on another page. */
+  private moveTo(from: Page, to: Page, ids: Set<string>, t: Transform) {
+    const [a, b] = [from, to].map((p) => this.layout[this.sheets.findIndex((s) => s.id === p.id)]);
+    const by = { ...t, dx: t.dx + a.x - b.x, dy: t.dy + a.y - b.y };
+    const strokes = from.strokes.filter((s) => ids.has(s.id)).map((s) => transformStroke(s, by));
+    const items = (from.items ?? []).filter((i) => ids.has(i.id)).map((i) => transformItem(i, by));
+    const before = [snap(from), snap(to)];
+    // first there, then away here: if only one of the two gets saved, nothing is lost
+    this.change(to.id, { strokes: [...to.strokes, ...strokes], items: [...(to.items ?? []), ...items] }, { record: false });
+    this.change(from.id, { strokes: from.strokes.filter((s) => !ids.has(s.id)), items: (from.items ?? []).filter((i) => !ids.has(i.id)) }, { record: false });
+    this.pushOp({ pageId: from.id, before: before[0], after: snap(this.page(from.id)!), also: { pageId: to.id, before: before[1], after: snap(this.page(to.id)!) } });
+    this.bump(from.id);
+    this.setSelection(this.page(to.id)!, ids);
+  }
+
+  /** While something is dragged to the upper or lower edge, the pages move on. */
+  private edgeScroll() {
+    cancelAnimationFrame(this.edgeRaf);
+    let last = performance.now();
+    const step = () => {
+      const d = this.dragSel;
+      this.edgeRaf = 0;
+      if (!d || d.mode !== "move" || this.sideways) return;
+      const now = performance.now();
+      const push = d.py < EDGE ? EDGE - d.py : d.py > this.vh - EDGE ? this.vh - EDGE - d.py : 0;
+      const y0 = this.offY;
+      this.offY += Math.sign(push) * Math.min(1, Math.abs(push) / EDGE) * 0.9 * Math.min(32, now - last);
+      last = now;
+      this.clampView();
+      const went = this.offY - y0;
+      if (went) {
+        d.sy += went; // it stays under the pencil
+        d.t.dy = (d.py - d.sy) / this.zoom;
+        this.interacting = true;
+        this.requestRender();
+        this.requestOverlay();
+        this.scheduleIdle();
+      }
+      if (push) this.edgeRaf = requestAnimationFrame(step);
+    };
+    this.edgeRaf = requestAnimationFrame(step);
+  }
+
+  // ---------------------------------------------------------------- making room between lines
+
+  /** From a line on the page downwards everything is pushed down, or pulled up. */
+  setSpacing(on: boolean) {
+    const page = on ? this.currentPage() : null;
+    const v = page && this.visibleRegion(page);
+    this.spacing = page && v ? { pageId: page.id, y: v.y + v.h * 0.45 } : null;
+    if (on) {
+      this.clearSelection();
+      this.hideHandles();
+    }
+    this.cb.onSpacing?.(!!this.spacing);
+    this.requestOverlay();
+  }
+
+  private startSpace(e: PointerEvent, p: { x: number; y: number }) {
+    const hit = this.hitPage(p.x, p.y);
+    if (!hit) return;
+    const page = hit.page;
+    const all = [...page.strokes.map((s) => ({ id: s.id, b: strokeBBox(s) })), ...(page.items ?? []).map((i) => ({ id: i.id, b: itemBBox(i) }))];
+    // between two lines rather than through one
+    let y = hit.y,
+      cost = Infinity;
+    for (let d = -14; d <= 14; d++) {
+      const c = Math.abs(d) + all.filter(({ b }) => b.y < hit.y + d && b.y + b.h > hit.y + d).length * 12;
+      if (c < cost) [cost, y] = [c, hit.y + d];
+    }
+    const below = all.filter(({ b }) => b.y + b.h / 2 > y);
+    const above = all.filter(({ b }) => b.y + b.h / 2 <= y);
+    this.spacing = { pageId: page.id, y };
+    this.requestOverlay();
+    const bbox = unionBBox(below.map((x) => x.b));
+    if (!bbox) return;
+    const top = Math.max(0, ...above.map(({ b }) => b.y + b.h));
+    this.selection = { pageId: page.id, ids: new Set(below.map((x) => x.id)), bbox };
+    this.startDrag(e.pointerId, "space", p);
+    this.dragSel!.room = [Math.min(0, top + 4 - bbox.y), Math.max(0, page.height - 6 - bbox.y - bbox.h)];
+  }
+
+  private endSpace(page: Page, t: Transform | null) {
+    const ids = this.selection?.ids ?? new Set<string>();
+    this.selection = null;
+    if (!t) {
+      this.bump(page.id);
+      this.requestRender();
+      return;
+    }
+    this.change(page.id, {
+      strokes: page.strokes.map((s) => (ids.has(s.id) ? transformStroke(s, t) : s)),
+      items: (page.items ?? []).map((i) => (ids.has(i.id) ? transformItem(i, t) : i)),
+    });
+    this.setSpacing(false);
+  }
+
+  private drawSpacing(ctx: CanvasRenderingContext2D, page: Page) {
+    const { y } = this.spacing!;
+    const dy = this.dragSel?.mode === "space" ? this.dragSel.t.dy : 0;
+    const u = 1 / this.zoom;
+    ctx.fillStyle = "rgba(52,120,246,0.1)";
+    ctx.fillRect(0, Math.min(y, y + dy), page.width, Math.abs(dy));
+    ctx.strokeStyle = "#3478f6";
+    ctx.lineWidth = 1.5 * u;
+    ctx.beginPath();
+    for (const at of dy ? [y, y + dy] : [y]) {
+      ctx.moveTo(0, at);
+      ctx.lineTo(page.width, at);
+    }
+    ctx.stroke();
+    // a knob with an arrow up and one down
+    ctx.save();
+    ctx.translate(page.width / 2, y + dy);
+    ctx.scale(u, u);
+    ctx.fillStyle = "#fff";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(0, 0, 16, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.lineCap = ctx.lineJoin = "round";
+    ctx.beginPath();
+    for (const s of [-1, 1]) {
+      ctx.moveTo(-4.5, s * 4.5);
+      ctx.lineTo(0, s * 9);
+      ctx.lineTo(4.5, s * 4.5);
+    }
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  /** Shows which printed words are chosen; null takes the mark away. */
+  markText(m: { pageId: string; boxes: BBox[] } | null) {
+    if (!m && !this.textMark) return;
+    this.textMark = m;
+    this.requestOverlay();
+  }
+
+  private startDrag(pointerId: number, mode: "move" | "scale" | "rotate" | "space", p: { x: number; y: number }) {
     const page = this.selectionPage()!;
     const b = this.selection!.bbox;
-    this.dragSel = { pointerId, page, mode, sx: p.x, sy: p.y, t: { dx: 0, dy: 0, s: 1, ax: b.x, ay: b.y } };
+    this.dragSel = { pointerId, page, mode, sx: p.x, sy: p.y, py: p.y, t: { dx: 0, dy: 0, s: 1, ax: b.x, ay: b.y } };
     this.cb.onDragging?.(true);
     this.bump(page.id); // re-render cache without the selection
     this.requestRender();
@@ -2129,6 +2313,11 @@ export class NoteEngine {
   }
 
   private startTool(e: PointerEvent, p: { x: number; y: number }): void {
+    if (this.textMark) this.cb.onTextLeft?.();
+    if (this.spacing) {
+      this.tap = null;
+      return this.startSpace(e, p);
+    }
     const t = this.tools.tool;
     const hit = this.hitPage(p.x, p.y, t === "lasso" ? 40 : 0);
     if (t === "lasso" || (this.selection && t !== "text")) {
@@ -2393,9 +2582,14 @@ export class NoteEngine {
     }
     if (this.dragSel && this.dragSel.pointerId === e.pointerId) {
       const d = this.dragSel;
+      d.py = p.y;
       if (d.mode === "move") {
         d.t.dx = (p.x - d.sx) / this.zoom;
         d.t.dy = (p.y - d.sy) / this.zoom;
+        if (!this.edgeRaf && (p.y < EDGE || p.y > this.vh - EDGE)) this.edgeScroll();
+      } else if (d.mode === "space") {
+        const [min, max] = d.room!;
+        d.t.dy = Math.min(max, Math.max(min, (p.y - d.sy) / this.zoom));
       } else if (d.mode === "rotate") {
         const b = this.selection!.bbox;
         d.t.cx = b.x + b.w / 2;
@@ -2536,6 +2730,7 @@ export class NoteEngine {
           if (it?.type === "image" && ink) this.setSelection(cur, new Set([ink.id]));
           else if (it) this.setSelection(cur, new Set([it.id]));
           // tap on handwriting: the whole word
+          else if (!ink && cur.pdf) this.cb.onLassoMissed?.(cur, [[lp.x, lp.y]], false);
           else if (ink) this.setSelection(cur, ink.shape || ink.kind !== "pen" ? new Set([ink.id]) : connected(cur.strokes, new Set([ink.id]), 0.35));
         }
       } else if (poly.length > 3) {
@@ -2549,6 +2744,7 @@ export class NoteEngine {
           const b = itemBBox(it);
           if (pointInPolygon(b.x + b.w / 2, b.y + b.h / 2, poly)) ids.add(it.id);
         }
+        if (!ids.size && cur.pdf && !cancelled) this.cb.onLassoMissed?.(cur, poly, this.tools.lassoMode === "rect");
         this.setSelection(cur, ids);
       }
       this.touches.delete(e.pointerId);
@@ -2562,7 +2758,10 @@ export class NoteEngine {
       const cur = this.page(d.page.id)!;
       const ids = this.selection?.ids ?? new Set<string>();
       const moved = Math.abs(d.t.dx) + Math.abs(d.t.dy) > 0.5 || Math.abs(d.t.s - 1) > 0.01 || Math.abs(d.t.r ?? 0) > 0.005;
-      if (moved && !cancelled) {
+      const there = moved && !cancelled && d.mode === "move" ? this.hitPage(p.x, p.y)?.page : null;
+      if (d.mode === "space") this.endSpace(cur, moved && !cancelled ? d.t : null);
+      else if (there && there.id !== cur.id) this.moveTo(cur, there, ids, d.t);
+      else if (moved && !cancelled) {
         this.change(cur.id, {
           strokes: cur.strokes.map((s) => (ids.has(s.id) ? transformStroke(s, d.t) : s)),
           items: (cur.items ?? []).map((i) => (ids.has(i.id) ? transformItem(i, d.t) : i)),

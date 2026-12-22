@@ -5079,6 +5079,14 @@ body:has(.teacher-bar, .player, .grid-bar) .rec-pill {
   color: var(--accent);
 }
 
+.room-bar span {
+  width: 36px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--accent);
+}
+
 /* choosing where a link leads */
 .link-book {
   display: flex;

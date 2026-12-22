@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { Notebook, Page, Recording, TextItem, TutorMark } from "../model/types";
+import type { Notebook, Page, Recording, TextItem, TutorMark, Stroke } from "../model/types";
 import { addPages, type Binned, changeNotebook, deletePage, emptyBin, getNotebook, getPage, getPages, newPage, onRemoteChanges, saveNotebook, savePage } from "../model/db";
 import { merge, same, type Rec } from "../sync/merge";
 import { discardPage, flushAll, guard, pencil, pendingPage, queuePage, useSaveError } from "../model/saver";
@@ -40,7 +40,8 @@ import { CardEditor, CardsDialog } from "../ui/Cards";
 import { AudioPlayer, RecordingsDialog } from "./Audio";
 import { canvasToBase64 } from "../tutor/claude";
 import { renderPageImage } from "../ink/pageRender";
-import { importPdf, pdfLinkAt, pdfPageText, pdfTexts } from "../pdf/pdf";
+import { importPdf, pdfLinkAt, pdfPageText, pdfTexts, pdfWords } from "../pdf/pdf";
+import { lineBoxes, pickWords, wordsText } from "../pdf/words";
 import { exportPdf, exportImages, downloadBytes, shareFiles } from "../pdf/export";
 import { Icon } from "../ui/icons";
 import { ClockButton } from "../ui/Clock";
@@ -117,6 +118,9 @@ const onPaper = (notebookId: string, p: Paper, size = { width: p.width, height: 
   ...(p.pdf ? { pdf: p.pdf } : {}),
 });
 
+/** the first line of the chosen words, on the screen */
+const boxOf = (e: NoteEngine, p: { pageId: string; boxes: BBox[] }) => (p.boxes[0] ? e.toScreen(p.pageId, unionBBox(p.boxes)!) : null);
+
 export function Editor({
   notebookId,
   onClose,
@@ -143,6 +147,9 @@ export function Editor({
   const [showPages, setShowPages] = useState(() => window.innerWidth > 1000 && !savedBeside(notebookId)?.id);
   const [showTutor, setShowTutor] = useState(false);
   const [selection, setSelection] = useState<Selection | null>(null);
+  const [spacing, setSpacing] = useState(false);
+  /** printed words of a PDF that were chosen with the lasso */
+  const [printed, setPrinted] = useState<{ pageId: string; boxes: BBox[]; text: string } | null>(null);
   const [selRect, setSelRect] = useState<{ x: number; y: number; w: number; h: number } | null>(null);
   const [moreMenu, setMoreMenu] = useState<DOMRect | null>(null);
   const [shareMenu, setShareMenu] = useState<DOMRect | null>(null);
@@ -180,6 +187,7 @@ export function Editor({
   const [beside, setBeside] = useState(() => !!savedBeside(notebookId)?.id);
   const [selMore, setSelMore] = useState<DOMRect | null>(null);
   const [reading, setReading] = useState(false);
+  const [teaching, setTeaching] = useState(false);
   const clip = useClip();
   /** the pen to return to after erasing */
   const lastPen = useRef<ToolState["tool"]>("pen");
@@ -195,6 +203,7 @@ export function Editor({
   const [dragging, setDragging] = useState(false);
   const [dialog, setDialog] = useState<null | "cards" | "audio" | "history">(null);
   const [newCard, setNewCard] = useState<Blob | null>(null);
+  const [cardText, setCardText] = useState<string | null>(null);
   const [playing, setPlaying] = useState<Recording | null>(null);
   /** handwriting turned into text, before it is used */
   const [readText, setReadText] = useState<{ text: string; pageId: string; ids: Set<string>; box: BBox } | null>(null);
@@ -248,6 +257,27 @@ export function Editor({
     thumbTimer.current = window.setTimeout(refresh, 2500);
   }, []);
 
+  const printedRef = useRef(printed);
+  printedRef.current = printed;
+  useEffect(() => {
+    const e = engineRef.current;
+    e?.markText(printed);
+    if (e && printed) setSelRect(boxOf(e, printed));
+  }, [printed]);
+  /** a marker over the chosen words, line by line */
+  const highlightPrinted = () => {
+    const e = engineRef.current;
+    const page = printed && e?.pages.find((p) => p.id === printed.pageId);
+    if (!page) return;
+    const lines = printed.boxes.map((b): Stroke => {
+      const y = b.y + b.h / 2;
+      const r = Math.min(b.h, b.w) / 2; // the ends are round
+      return { id: uid(), kind: "highlighter", color: tools.hlColor, size: b.h, shape: true, points: [[b.x + r * 0.5, y, 0.5], [b.x + b.w - r * 0.5, y, 0.5]] };
+    });
+    e!.change(page.id, { strokes: [...page.strokes, ...lines] });
+    setPrinted(null);
+  };
+
   // ---------------------------------------------------------------- engine
 
   useEffect(() => {
@@ -261,6 +291,7 @@ export function Editor({
       onView: (i) => {
         setCurrent(i);
         if (engine.selection) setSelRect(engine.selectionScreenRect());
+        else if (printedRef.current) setSelRect(boxOf(engine, printedRef.current));
       },
       onSelection: (sel) => {
         setSelection(sel);
@@ -291,6 +322,15 @@ export function Editor({
         if ("url" in link) return void followRef.current(link, page, x, y);
         const to = engine.pages.find((p) => p.pdf?.fileId === page.pdf!.fileId && p.pdf.pageIndex === link.pageIndex);
         if (to) void followRef.current({ page: to.id }, page, x, y);
+      },
+      onSpacing: setSpacing,
+      onTextLeft: () => setPrinted(null),
+      onLassoMissed: async (page, path, frame) => {
+        const words = await pdfWords(page.pdf!.fileId, page.pdf!.pageIndex, page.pdf!.turn).catch(() => []);
+        if (!alive || engine.selection) return;
+        const hit = pickWords(words, path, frame);
+        const boxes = lineBoxes(hit);
+        setPrinted(hit.length ? { pageId: page.id, boxes, text: wordsText(hit) } : null);
       },
       onScribbled: (n) => flash(n === 1 ? "Weggekritzelt." : `${n} Striche weggekritzelt.`),
       onStrokeDone: (page, stroke) => {
@@ -449,6 +489,10 @@ export function Editor({
 
   const clipKeys = useRef({ copy: (_cut?: boolean) => {}, paste: (_o?: Outside) => {}, ask: () => {} });
   const pasted = useRef(false);
+  useEffect(() => {
+    setPrinted(null);
+    engineRef.current?.setSpacing(false);
+  }, [tools.tool, reading, teaching]);
   // keyboard shortcuts (iPad keyboard / desktop)
   useEffect(() => {
     const k = (e: KeyboardEvent) => {
@@ -1219,7 +1263,6 @@ export function Editor({
     }
   };
 
-  const [teaching, setTeaching] = useState(false);
   const [zoomWin, setZoomWin] = useState(false);
   const toolBeforeTeaching = useRef<ToolState["tool"]>("pen");
   const enterTeaching = () => {
@@ -1572,6 +1615,30 @@ export function Editor({
               }}
             />
           )}
+          {spacing && (
+            <div className="guide-bar room-bar" role="toolbar" aria-label="Platz schaffen">
+              <span>
+                <Icon.room />
+              </span>
+              <button aria-label="Fertig mit Platz schaffen" title="Fertig" onClick={() => engineRef.current?.setSpacing(false)}>
+                <Icon.close />
+              </button>
+            </div>
+          )}
+          {printed && !selection && selRect && (
+            <div className="sel-menu" style={{ left: Math.max(170, Math.min((hostRef.current?.clientWidth ?? 1000) - 170, selRect.x + selRect.w / 2)), top: Math.max(8, selRect.y - 52) }}>
+              <button onClick={() => void navigator.clipboard?.writeText(printed.text).then(() => (setPrinted(null), flash("Text kopiert.")), () => flash("Kopieren ging nicht."))}>Kopieren</button>
+              <button onClick={highlightPrinted}>Markieren</button>
+              <button
+                onClick={() => {
+                  setCardText(printed.text);
+                  setPrinted(null);
+                }}
+              >
+                Karteikarte
+              </button>
+            </div>
+          )}
           {selection && selRect && !dragging && (
             <div
               className={"sel-menu" + (narrow ? " narrow" : "")}
@@ -1704,6 +1771,7 @@ export function Editor({
             { label: "PDF-Seiten", icon: <Icon.file />, onClick: () => pdfRef.current?.click() },
             { label: "Funktionsgraph", icon: <Icon.graph />, onClick: () => setGraph(insertMenu) },
             { label: "Geodreieck und Zirkel", icon: <Icon.setSquare />, onClick: () => layGuide("set") },
+            { label: "Platz schaffen", icon: <Icon.room />, onClick: () => engineRef.current?.setSpacing(true) },
             { label: "Verknüpfung", icon: <Icon.link />, onClick: () => setLinking({ selected: false }) },
             { label: "Tabelle", icon: <Icon.table />, onClick: () => setTable(insertMenu) },
             { label: "Rechner", icon: <Icon.calc />, onClick: () => setCalc(true) },
@@ -1769,6 +1837,17 @@ export function Editor({
       )}
       {dialog === "cards" && nb && <CardsDialog notebookId={nb.id} title="Karteikarten" onClose={() => setDialog(null)} />}
       {dialog === "audio" && nb && <RecordingsDialog notebookId={nb.id} title={nb.title} onPlay={setPlaying} onClose={() => setDialog(null)} />}
+      {cardText !== null && nb && (
+        <CardEditor
+          initial={{ front: "", back: cardText }}
+          onClose={() => setCardText(null)}
+          onSave={async (c) => {
+            await addCards(nb.id, [c]);
+            setCardText(null);
+            flash("Karte gesichert.");
+          }}
+        />
+      )}
       {newCard && nb && (
         <CardEditor
           initial={{ front: "", back: "", image: newCard }}

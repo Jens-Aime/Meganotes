@@ -4,6 +4,7 @@ import type { PDFDocumentProxy, PDFPageProxy } from "pdfjs-dist";
 import { db, getFile } from "../model/db";
 import { uid } from "../model/ids";
 import type { Page, StoredFile } from "../model/types";
+import type { Word } from "./words";
 
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
 export { workerUrl };
@@ -166,6 +167,46 @@ export async function pdfTexts(fileId: string): Promise<string[]> {
   if (!pages) return [];
   await d.put("texts", { id: fileId, pages }).catch(() => {});
   return pages;
+}
+
+/** The words of a page and where they stand (page coordinates), in reading order. */
+export function pdfWords(fileId: string, pageIndex: number, turn?: number): Promise<Word[]> {
+  return withDoc(fileId, async (doc) => {
+    const pg = await doc.getPage(pageIndex + 1);
+    const vp = view(pg, turn);
+    const tc = await pg.getTextContent();
+    const ctx = document.createElement("canvas").getContext("2d")!;
+    const out: Word[] = [];
+    let end: { x: number; y: number; h: number } | null = null;
+    for (const it of tc.items) {
+      if (!("str" in it) || !it.str) continue;
+      const m = pdfjs.Util.transform(vp.transform, it.transform);
+      const h = Math.hypot(m[2], m[3]);
+      const unit = Math.hypot(vp.transform[0], vp.transform[1]);
+      const [ux, uy] = [m[0], m[1]].map((v) => v / (Math.hypot(m[0], m[1]) || 1));
+      const long = it.width * unit;
+      if (!h || !long) continue;
+      ctx.font = `20px ${tc.styles[it.fontName]?.fontFamily ?? "sans-serif"}`;
+      const full = ctx.measureText(it.str).width || 1;
+      const joins = !!end && Math.hypot(m[4] - end.x, m[5] - end.y) < h * 0.18 && Math.abs(h - end.h) < h * 0.5;
+      for (const part of it.str.matchAll(/\S+/g)) {
+        const at = (n: number) => (ctx.measureText(it.str.slice(0, n)).width / full) * long;
+        const [from, to] = [at(part.index), at(part.index + part[0].length)];
+        // the four corners, whichever way the text runs
+        const xs: number[] = [],
+          ys: number[] = [];
+        for (const d of [from, to])
+          for (const up of [-0.24 * h, 0.82 * h]) {
+            xs.push(m[4] + ux * d + uy * up);
+            ys.push(m[5] + uy * d - ux * up);
+          }
+        const [x, y] = [Math.min(...xs), Math.min(...ys)];
+        out.push({ text: part[0], x, y, w: Math.max(...xs) - x, h: Math.max(...ys) - y, ...(joins && part.index === 0 && out.length ? { glued: true } : {}) });
+      }
+      end = /\s$/.test(it.str) || it.hasEOL ? null : { x: m[4] + ux * long, y: m[5] + uy * long, h };
+    }
+    return out;
+  });
 }
 
 /** PDF user space → page coordinates (top-left origin), incl. rotation, crop box and user unit. */
