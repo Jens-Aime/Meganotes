@@ -14,6 +14,7 @@ import { applyRemote, changeNotebook, db, getNotebook, onLocalChanges, onRemoteC
 import { cleanName, getMe, ROOM_CODE } from "./friends";
 import { adopt, bare, content, filesOf } from "./heft";
 import { uid } from "./ids";
+import { askPush, deviceName, leaveNote, mutePush, oldSubscription, subscription, wants, type PushNote } from "./push";
 import { onSaved } from "./log";
 import { progress } from "./plan";
 import { sha, SignInNeeded } from "./links";
@@ -181,6 +182,9 @@ class Shared {
   page: string | null = null;
   drewAt = 0;
   due = 0;
+  /** somebody who is not there was told about the writing */
+  rang = 0;
+  subscribed = false;
   greeted = new Map<string, number>();
   said = 0;
   told = 0;
@@ -279,6 +283,9 @@ class Shared {
       if (navigator.locks) await navigator.locks.request(`meganotes-room-${this.room.id}`, work);
       else await work();
       this.problem = null;
+      // after a restart it is asked for again: the address may have changed
+      if (wants(this.room.id) && !this.subscribed) void this.notify().then(() => connect(), () => {});
+      note();
     } catch (e) {
       this.problem = e instanceof RoomError ? e.problem : "server";
       if (!(e instanceof RoomError)) console.error("Gemeinsames Heft:", e);
@@ -585,7 +592,10 @@ class Shared {
     let clean = true;
     const me = { id: this.room.member, name: getMe()?.name ?? "Jemand" };
     const mine = by.get(`member/${me.id}`);
-    if (!mine?.base || mine.base.name !== me.name) clean = (await this.put("member", me.id, me)) && clean;
+    if (!mine?.base || mine.base.name !== me.name) {
+      clean = (await this.put("member", me.id, me)) && clean;
+      if (clean && !mine && !this.room.kill) this.ring("joined");
+    }
 
     if (this.dirtyExam) {
       this.dirtyExam = false;
@@ -611,7 +621,7 @@ class Shared {
       if (!(await this.put("page", id, rec(p), s))) {
         clean = false;
         this.touch(id);
-      }
+      } else if (s) this.ring("wrote"); // (not when everything is sent for the first time)
     }
     if (this.dirtyCards) {
       this.dirtyCards = false;
@@ -633,6 +643,30 @@ class Shared {
       for (const s of by.values())
         if (s.kind === "page" && !s.gone && s.base && !nb.pageIds.includes(s.id) && !(await d.getKey("pages", s.id)) && !(await this.put("page", s.id, null, s))) clean = false;
     return clean;
+  }
+
+  /** Those who have closed the app get a message; the server sees to it that it's not too many. */
+  ring(kind: "wrote" | "joined") {
+    if (kind === "wrote" && Date.now() - this.rang < 10 * 60_000) return;
+    this.rang = Date.now();
+    void call(`${this.keys.vault}/ring`, { method: "POST", body: JSON.stringify({ member: this.room.member, kind }) }).catch(() => (this.rang = 0));
+  }
+
+  /** Messages for this notebook on this device, or none. */
+  async notify() {
+    const want = wants(this.room.id);
+    if (want === this.subscribed || this.gone) return;
+    await this.ready;
+    const path = `${this.keys.vault}/push`;
+    if (want) {
+      const { key } = (await (await call(path)).json()) as { key: string };
+      await call(path, { method: "PUT", body: JSON.stringify({ ...(await subscription(key)), member: this.room.member }) });
+    } else await this.unsubscribe();
+    this.subscribed = want;
+  }
+  async unsubscribe() {
+    const endpoint = await oldSubscription();
+    if (endpoint) await call(`${this.keys.vault}/push`, { method: "DELETE", body: JSON.stringify({ endpoint }) }, [404]);
   }
 
   async putFile(id: string) {
@@ -860,6 +894,39 @@ function pagesLost(nb: Notebook, changes: RemoteChange[]) {
 
 const rooms = new Map<string, Shared>();
 
+/** Titles and names for the messages. */
+let noting = 0;
+function note() {
+  if (!deviceName() || noting) return;
+  noting = window.setTimeout(async () => {
+    noting = 0;
+    const all: Record<string, PushNote> = {};
+    for (const s of rooms.values()) {
+      const nb = s.keys && (await getNotebook(s.room.id));
+      if (nb) all[s.keys.vault] = { id: nb.id, title: nb.title, names: Object.fromEntries((views.get(nb.id)?.members ?? []).map((m) => [m.id, m.name])) };
+    }
+    await leaveNote(all).catch(() => {});
+  }, 500);
+}
+
+/** Turns the messages for a notebook on or off. Has to be called from a tap. */
+export async function setPush(notebookId: string, on: boolean) {
+  const s = rooms.get(notebookId);
+  if (!s) return;
+  if (on) await askPush(notebookId);
+  else mutePush(notebookId);
+  try {
+    await s.notify();
+  } catch (e) {
+    if (on) mutePush(notebookId);
+    throw e instanceof RoomError ? human(e) : new Error("Mitteilungen gehen auf diesem Gerät gerade nicht.");
+  }
+  note();
+  void connect();
+  // the others, too, if this is the first time
+  if (on) for (const o of rooms.values()) if (o !== s) void o.notify().catch(() => {});
+}
+
 /** One line for all shared notebooks, so the library knows who is working on them. */
 const line = { es: null as EventSource | null, key: "", open: false, retry: 0 };
 
@@ -880,7 +947,8 @@ async function connect() {
   if (document.visibilityState !== "visible" || !all.length) return hangUp();
   // Safari counts the open line as part of the page, which would then never finish loading
   if (document.readyState !== "complete") return window.addEventListener("load", () => setTimeout(() => void connect()), { once: true });
-  const key = all.map((s) => s.keys.vault).sort().join();
+  const device = deviceName();
+  const key = all.map((s) => s.keys.vault).sort().join() + (device && `&push=${device}`);
   if (line.es && line.key === key) return;
   hangUp();
   const es = new EventSource(`./api/room/live?client=${client}&rooms=${key}`);
@@ -1077,6 +1145,7 @@ export async function leaveRoom(id: string, end: boolean) {
   if (!s) return;
   try {
     await s.ready;
+    if (s.subscribed) await s.unsubscribe().catch(() => {});
     if (end) await call(s.keys.vault, { method: "DELETE", headers: { "x-kill": s.room.kill! } }, [404]);
     else {
       const me = [...s.states.values()].find((x) => x.kind === "member" && x.id === s.room.member);

@@ -708,6 +708,77 @@ const tests = {
     eq([await sum(a), await sum(c)], [5, 6], "nach dem Aussteigen");
   },
 
+  async "Gemeinsam: Mitteilung, wenn die App zu ist"(b, s) {
+    if (process.env.BROWSER) return; // only Chromium lets a test deliver messages
+    const [a, c] = await Promise.all([device(b, s), device(b, s, null, true)]);
+    await create(a, "Vortrag");
+    await saved(a);
+    const link = await together(a, "Jens");
+    await c.addInitScript(() => {
+      // a browser without a window never shows any
+      Object.defineProperty(Notification, "permission", { get: () => "granted" });
+      Notification.requestPermission = async () => "granted";
+      const sub = { endpoint: "https://web.push.apple.com/geraet", options: {}, toJSON: () => ({ endpoint: "https://web.push.apple.com/geraet", keys: { p256dh: "x", auth: "y" } }), unsubscribe: async () => true };
+      let have = null;
+      PushManager.prototype.getSubscription = async () => have;
+      PushManager.prototype.subscribe = async (o) => ((window.__key = o.applicationServerKey.length), (have = sub));
+    });
+    const calls = [];
+    const lines = [];
+    c.on("request", (r) => r.url().includes("/live?") && lines.push(r.url()));
+    // the push service of the browser is not asked for real
+    await c.route(/\/api\/room\/[0-9a-f]{32}\/push$/, (r) => (calls.push([r.request().method(), r.request().postDataJSON()]), r.request().method() === "GET" ? r.fallback() : r.fulfill({ json: { ok: true } })));
+    await c.goto("about:blank");
+    await c.goto(link);
+    await c.fill("[aria-label='Dein Name']", "Peter");
+    await c.click(".dialog button:has-text('Weiter')");
+    await c.click("text=Mitmachen");
+    await c.waitForFunction(() => window.__engine?.pages.length > 0);
+    await c.click(".room-btn");
+    const bell = c.locator(".bell");
+    eq(await bell.getAttribute("aria-pressed"), "false", "Glocke am Anfang");
+    await bell.click();
+    await c.waitForSelector(".bell.active:not([disabled])");
+    eq(await c.evaluate(() => window.__key), 65, "Schlüssel des Servers");
+    eq(calls.map(([m]) => m), ["GET", "PUT"], "Anfragen");
+    ok(calls[1][1].endpoint && calls[1][1].member, "Anmeldung unvollständig");
+    await c.waitForFunction(async () => JSON.stringify((await (await caches.match("./push-note"))?.json()) ?? {}).includes("Jens"));
+    // the device says it is there, so it is not disturbed
+    await c.waitForTimeout(300);
+    ok(/&push=[0-9a-f]{32}$/.test(lines.at(-1)), "Leitung ohne Gerät: " + lines.at(-1));
+    // writing there rings here
+    const rung = a.waitForRequest((r) => r.url().endsWith("/ring"));
+    await write(a, 200, 300);
+    const { member, kind } = (await rung).postDataJSON();
+    eq(kind, "wrote", "Anlass");
+    const room = (await rung).url().split("/").at(-2);
+    // all in one go, because the browser may stop the worker at any time; without a window it can show nothing itself
+    const event = (type, more) =>
+      c.context().serviceWorkers()[0].evaluate(async ([type, more]) => {
+        const shown = [];
+        self.registration.showNotification = async (title, o) => void shown.push({ title, body: o.body, data: o.data });
+        self.navigator.setAppBadge = async () => {};
+        await new Promise((done, no) => self.dispatchEvent(Object.assign(new Event(type), { waitUntil: (p) => p.then(done, no) }, type === "push" ? { data: { json: () => more } } : { notification: { ...more, close() {} } })));
+        return shown;
+      }, [type, more]);
+    const [wrote] = await event("push", { r: room, m: member, k: "wrote" });
+    eq([wrote.title, wrote.body], ["Vortrag", "Jens arbeitet gerade daran"], "Mitteilung");
+    eq((await event("push", { r: room, m: "unbekannt", k: "joined" }))[0].body, "Jemand macht jetzt mit", "Mitteilung");
+    eq((await event("push", { r: "?" }))[0].title, "Meganotes", "Mitteilung ohne Heft");
+    // tapping it opens the notebook
+    if (process.env.SHOT) await c.screenshot({ path: process.env.SHOT });
+    await c.keyboard.press("Escape");
+    await c.click("[aria-label='Zurück zur Bibliothek']");
+    await c.waitForSelector(".library");
+    await event("notificationclick", wrote);
+    await c.waitForFunction(() => window.__engine?.pages.length > 0);
+    // off again
+    await c.click(".room-btn");
+    await c.click(".bell");
+    await c.waitForSelector(".bell:not(.active):not([disabled])");
+    eq(calls.at(-1), ["DELETE", { endpoint: "https://web.push.apple.com/geraet" }], "Abbestellen");
+  },
+
   async "Gemeinsam: offline weiterschreiben, eigene Geräte, beenden"(b, s) {
     const [[a, a2], c, d] = await Promise.all([pair(b, s), device(b, s, null, true), device(b, s, null, true)]);
     await create(a, "Projekt");

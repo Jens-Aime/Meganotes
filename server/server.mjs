@@ -64,6 +64,7 @@ if (env.DATA_DIR) {
     boxes = await openBoxes(env.DATA_DIR);
     rooms = await openRooms(env.DATA_DIR, {
       ...options,
+      ...(env.FLY_APP_NAME ? { contact: `https://${env.FLY_APP_NAME}.fly.dev` } : {}),
       ...(env.ROOM_MB ? { maxBytes: Number(env.ROOM_MB) * 1024 * 1024 } : {}),
       ...(env.ROOMS_ALL_MB ? { allMax: Number(env.ROOMS_ALL_MB) * 1024 * 1024 } : {}),
     });

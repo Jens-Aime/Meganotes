@@ -9,13 +9,18 @@
 //   GET    /api/room/live?client=…&rooms={id},{id}   events, all beginning with the id:
 //          "rev" (something was stored), "say" (from a member), "end"
 //   POST   /api/room/{id}/live    passes an encrypted message on to everybody else
+//   GET    /api/room/{id}/push    the public key for subscribing (see push.mjs)
+//   PUT    /api/room/{id}/push    { member, endpoint, keys }: wants messages when the app is closed
+//   DELETE /api/room/{id}/push    { endpoint }: no longer
+//   POST   /api/room/{id}/ring    { member, kind }: tells those who are not there
 import { createHash, timingSafeEqual } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
+import { cleanSubscription, deviceOf, newKeys, openPush } from "./push.mjs";
 import { openStore } from "./sync.mjs";
 
 const DAY = 86_400_000;
-const PATH = /^\/api\/room\/([0-9a-f]{32})(\/live)?$/;
+const PATH = /^\/api\/room\/([0-9a-f]{32})(\/live|\/push|\/ring)?$/;
 const ROOM = /^[0-9a-f]{32}$/;
 const HEX = /^[0-9a-f]{64}$/;
 const CLIENT = /^[\w-]{8,40}$/;
@@ -27,10 +32,13 @@ const MAX_LISTEN = 30;
 const PER_ROOM = 60;
 /** what a member said last is repeated to people who come later */
 const FRESH = 40_000;
+const DEVICES_PER_ROOM = 120;
+/** at most one message per device and room in this time */
+const QUIET = { wrote: 45 * 60_000, joined: 60_000 };
 const error = (status, message) => Object.assign(new Error(message), { status, shown: message });
 
 /** Guests can open rooms, too: `keepFree` leaves room on the disk for the owner's own sync. */
-export async function openRooms(dir, { keepFree = 220 * 1024 * 1024, allMax = 2000 * 1024 * 1024, idle = 400, maxBytes = 300 * 1024 * 1024, maxRooms = 3000 } = {}) {
+export async function openRooms(dir, { keepFree = 220 * 1024 * 1024, allMax = 2000 * 1024 * 1024, idle = 400, maxBytes = 300 * 1024 * 1024, maxRooms = 3000, contact = "https://meganotes.fly.dev", post } = {}) {
   const { DatabaseSync } = await import("node:sqlite");
   const home = join(dir, "rooms");
   mkdirSync(home, { recursive: true });
@@ -38,13 +46,23 @@ export async function openRooms(dir, { keepFree = 220 * 1024 * 1024, allMax = 20
   db.exec(`
     PRAGMA journal_mode = WAL;
     CREATE TABLE IF NOT EXISTS rooms (id TEXT PRIMARY KEY, kill TEXT NOT NULL, day INTEGER NOT NULL) STRICT;
+    CREATE TABLE IF NOT EXISTS devices (room TEXT NOT NULL, device TEXT NOT NULL, member TEXT NOT NULL, endpoint TEXT NOT NULL, p256dh TEXT NOT NULL, auth TEXT NOT NULL, rung INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (room, device)) STRICT;
+    CREATE TABLE IF NOT EXISTS own (name TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;
   `);
+  db.prepare("INSERT OR IGNORE INTO own (name, value) VALUES ('push', ?)").run(JSON.stringify(newKeys()));
+  const push = openPush(JSON.parse(db.prepare("SELECT value FROM own WHERE name = 'push'").get().value), contact, post);
   const q = {
     get: db.prepare("SELECT kill, day FROM rooms WHERE id = ?"),
     count: db.prepare("SELECT count(*) AS n FROM rooms"),
     add: db.prepare("INSERT INTO rooms (id, kill, day) VALUES (?, ?, ?)"),
     used: db.prepare("UPDATE rooms SET day = ? WHERE id = ?"),
     drop: db.prepare("DELETE FROM rooms WHERE id = ?"),
+    devices: db.prepare("SELECT * FROM devices WHERE room = ?"),
+    subscribe: db.prepare("INSERT INTO devices (room, device, member, endpoint, p256dh, auth) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO UPDATE SET member = excluded.member, p256dh = excluded.p256dh, auth = excluded.auth"),
+    unsubscribe: db.prepare("DELETE FROM devices WHERE room = ? AND device = ?"),
+    lost: db.prepare("DELETE FROM devices WHERE device = ?"),
+    silent: db.prepare("DELETE FROM devices WHERE room = ?"),
+    rung: db.prepare("UPDATE devices SET rung = ? WHERE room = ? AND device = ?"),
     idle: db.prepare("SELECT id FROM rooms WHERE day < ?"),
   };
   /** room → client → { res, last, at } */
@@ -67,6 +85,7 @@ export async function openRooms(dir, { keepFree = 220 * 1024 * 1024, allMax = 20
     write(id, "end", "");
     lines.delete(id);
     q.drop.run(id);
+    q.silent.run(id);
     store.drop(id);
   };
   const tidy = () => {
@@ -81,8 +100,18 @@ export async function openRooms(dir, { keepFree = 220 * 1024 * 1024, allMax = 20
     setInterval(() => open.forEach((res) => res.write(":\n\n")), 20_000).unref(),
   ];
 
+  /** Tells everyone who is not there. The devices know the names; from here they only get ids. */
+  async function ring(id, member, kind) {
+    const there = new Set([...(lines.get(id)?.values() ?? [])].map((l) => l.device));
+    const now = Date.now();
+    const to = q.devices.all(id).filter((d) => d.member !== member && !there.has(d.device) && now - d.rung > QUIET[kind]);
+    for (const d of to) q.rung.run(now, id, d.device); // before sending, so nobody is rung twice
+    await Promise.all(to.map(async (d) => (await push.send(d, { r: id, m: member, k: kind }, id)) === "gone" && q.lost.run(d.device)));
+  }
+
   function listen(res, url, network) {
     const client = url.searchParams.get("client") ?? "";
+    const device = url.searchParams.get("push") ?? "";
     const ids = [...new Set((url.searchParams.get("rooms") ?? "").split(","))];
     if (!CLIENT.test(client) || ids.length > MAX_LISTEN || !ids.every((id) => ROOM.test(id))) throw error(400, "Ungültige Anfrage.");
     if (open.size >= MAX_LINES || (networks.get(network) ?? 0) >= LINES_PER_NETWORK) throw error(429, "Gerade sind zu viele Leute da.");
@@ -103,7 +132,7 @@ export async function openRooms(dir, { keepFree = 220 * 1024 * 1024, allMax = 20
       const room = lines.get(id) ?? new Map();
       if (room.size >= PER_ROOM && !room.has(client)) continue;
       for (const [c, l] of room) if (c !== client && l.last && Date.now() - l.at < FRESH) res.write(`event: say\ndata: ${id} ${l.last}\n\n`);
-      const l = { res, last: null, at: 0 };
+      const l = { res, last: null, at: 0, device };
       lines.set(id, room);
       room.set(client, l);
       mine.set(id, l);
@@ -134,6 +163,7 @@ export async function openRooms(dir, { keepFree = 220 * 1024 * 1024, allMax = 20
       db.close();
     },
     count: () => q.count.get().n,
+    pushKey: push.key,
     /** `known`: may open rooms and write. `mayAdd()`: not too many new ones. `visited` is called when someone knows a room. */
     async handle(req, res, url, send, { known, visited, readBytes, network, mayAdd }) {
       const m = PATH.exec(url.pathname);
@@ -157,6 +187,34 @@ export async function openRooms(dir, { keepFree = 220 * 1024 * 1024, allMax = 20
         if (m && !m[2] && req.method === "DELETE") {
           if (!timingSafeEqual(createHash("sha256").update(kill).digest(), Buffer.from(room.kill, "hex"))) throw error(403, "Nicht erlaubt");
           end(id);
+          return send(res, 200, { ok: true });
+        }
+        if (m?.[2] === "/push" || m?.[2] === "/ring") {
+          if (m[2] === "/push" && req.method === "GET") return send(res, 200, { key: push.key });
+          if (!known) throw error(401, "Bitte melde dich mit deinem Zugangscode an.");
+          let body;
+          try {
+            body = JSON.parse((await readBytes(req, 4096)).toString()) ?? {};
+          } catch (e) {
+            if (e.status) throw e;
+            throw error(400, "Ungültige Anfrage.");
+          }
+          if (req.method === "DELETE") {
+            if (typeof body.endpoint === "string") q.unsubscribe.run(id, deviceOf(body.endpoint));
+            return send(res, 200, { ok: true });
+          }
+          if (!CLIENT.test(body.member ?? "")) throw error(400, "Ungültige Anfrage.");
+          if (m[2] === "/ring") {
+            if (req.method !== "POST" || !Object.hasOwn(QUIET, body.kind)) throw error(400, "Ungültige Anfrage.");
+            send(res, 200, { ok: true }); // nobody has to wait for the push services
+            return void ring(id, body.member, body.kind).catch((e) => console.error("Push:", e?.message));
+          }
+          const s = cleanSubscription(body);
+          if (req.method !== "PUT" || !s) throw error(400, "Ungültige Anfrage.");
+          const have = q.devices.all(id);
+          const device = deviceOf(s.endpoint);
+          if (have.length >= DEVICES_PER_ROOM && !have.some((d) => d.device === device)) throw error(429, "Gerade sind zu viele Leute da.");
+          q.subscribe.run(id, device, body.member, s.endpoint, s.p256dh, s.auth);
           return send(res, 200, { ok: true });
         }
         if (m?.[2]) {

@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import { getNotebook } from "../model/db";
 import { inviteFriend, useFriends, type Friend } from "../model/friends";
 import { SignInNeeded } from "../model/links";
-import { joinRoom, leaveRoom, NEWS_EVENT, peekRoom, PROBLEMS, roomLink, startRoom, useRooms, WRITING, type Here, type Invitation, type News, type Person, type RoomView } from "../model/rooms";
+import { canPush, usePush, wants } from "../model/push";
+import { joinRoom, leaveRoom, NEWS_EVENT, peekRoom, PROBLEMS, roomLink, setPush, startRoom, useRooms, WRITING, type Here, type Invitation, type News, type Person, type RoomView } from "../model/rooms";
 import type { Notebook } from "../model/types";
 import { SignIn } from "../tutor/SignIn";
 import { refreshAccount, useAccount } from "../tutor/account";
@@ -109,11 +110,40 @@ export function RoomButton({ notebookId, pageIds, onPage, onInvite }: { notebook
                 ))}
               </ul>
             )}
-            <button className="btn" onClick={() => (setAt(null), onInvite())}>
-              <Icon.plus /> Einladen
-            </button>
+            <div className="row">
+              <button className="btn" onClick={() => (setAt(null), onInvite())}>
+                <Icon.plus /> Einladen
+              </button>
+              <Bell notebookId={notebookId} />
+            </div>
           </div>
         </Popover>
+      )}
+    </>
+  );
+}
+
+/** Messages about this notebook while the app is closed. */
+function Bell({ notebookId }: { notebookId: string }) {
+  const on = wants(notebookId, usePush());
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  if (!canPush()) return null;
+  const flip = async () => {
+    setBusy(true);
+    setError(null);
+    await setPush(notebookId, !on).catch((e) => setError(message(e)));
+    setBusy(false);
+  };
+  return (
+    <>
+      <button className={"btn bell" + (on ? " active" : "")} disabled={busy} aria-label="Mitteilungen" title="Mitteilungen" aria-pressed={on} onClick={() => void flip()}>
+        {on ? <Icon.bell /> : <Icon.bellOff />}
+      </button>
+      {error && (
+        <p className="hint error" role="alert">
+          {error}
+        </p>
       )}
     </>
   );
@@ -229,6 +259,11 @@ export function TogetherDialog({ notebookId, onClose, onFriends }: { notebookId:
                 </li>
               ))}
             </ul>
+          )}
+          {canPush() && (
+            <div className="row">
+              <Bell notebookId={notebookId} />
+            </div>
           )}
           {room.problem && room.problem !== "offline" && <p className="hint error">{PROBLEMS[room.problem]}</p>}
           <button className="link danger room-leave" disabled={busy} onClick={leave}>

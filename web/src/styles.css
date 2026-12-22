@@ -3218,6 +3218,16 @@ body:has(.teacher-bar, .player, .grid-bar) .rec-pill {
   font-variant-numeric: tabular-nums;
   color: var(--text);
 }
+.btn.bell.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.room-pop .row {
+  flex-wrap: wrap;
+}
+.room-pop .row > .btn:first-child {
+  flex: 1;
+}
 .sounds {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
