@@ -603,6 +603,42 @@ const tests = {
     ok(fs.readdirSync(path.join(copy, "packets")).length > 0, "nicht wieder hochgeladen");
   },
 
+  async "Seite gelöscht, während ein anderes Gerät darauf schreibt: die Schrift bleibt im Heft"(b, s) {
+    const [a, c] = await pair(b, s);
+    await a.evaluate(async () => {
+      const d = await window.__sync.db();
+      for (const id of ["p1", "p2"]) await d.put("pages", { id, notebookId: "n", width: 500, height: 700, template: "blank", paper: "#ffffff", strokes: [], updatedAt: 1 });
+      await d.put("notebooks", { id: "n", title: "Mathe", cover: "#2f4b7c", pageIds: ["p1", "p2"], createdAt: 1, updatedAt: 1 });
+    });
+    await settle(a, c);
+    await a.evaluate(async () => {
+      const d = await window.__sync.db();
+      await d.put("notebooks", { ...(await d.get("notebooks", "n")), pageIds: ["p1"], updatedAt: 2 });
+      await d.delete("pages", "p2");
+    });
+    await c.evaluate(async () => {
+      const d = await window.__sync.db();
+      await d.put("pages", { ...(await d.get("pages", "p2")), updatedAt: 2, strokes: [{ id: "s", kind: "pen", color: "#111111", size: 2, points: new Float32Array([1, 2, 0.5, 30, 40, 0.5]) }] });
+    });
+    // the first device gets through with one of its two changes, then the connection is slow
+    let sent = 0,
+      go;
+    const wait = new Promise((r) => (go = r));
+    await a.route("**/*", async (r) => {
+      if (r.request().method() === "PUT" && ++sent > 1) await wait;
+      await r.fallback();
+    });
+    const slow = sync(a);
+    while (sent < 2) await a.waitForTimeout(20);
+    eq(await sync(c), null, "Abgleich dazwischen");
+    go();
+    await slow;
+    await settle(a, c);
+    const d = await equal(a, c);
+    eq(d.notebooks[0].pageIds, ["p1", "p2"], "Seite steht nicht im Heft");
+    eq(d.pages[1].strokes.length, 1, "Schrift");
+  },
+
   async "Zufall: drei Geräte ändern alles durcheinander und enden gleich"(b, s) {
     const devices = await pair(b, s, 3);
     let seed = Number(process.env.SEED ?? 7);

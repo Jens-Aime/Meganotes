@@ -4,6 +4,11 @@ import { drawStrokes, drawTemplate, isDark } from "./render";
 import { drawItems, drawTapes, loadImage } from "./items";
 import type { BBox } from "./geometry";
 
+/** Safari holds on to the memory of a canvas long after nobody uses it, unless it is made empty. */
+export function freeCanvas(c: HTMLCanvasElement | null | undefined) {
+  if (c) c.width = c.height = 0;
+}
+
 /** Background (paper + template + PDF) for a page at `scale` px/pt. */
 export async function renderBase(page: Page, scale: number): Promise<HTMLCanvasElement> {
   const w = Math.max(1, Math.round(page.width * scale));
@@ -19,6 +24,7 @@ export async function renderBase(page: Page, scale: number): Promise<HTMLCanvasE
       const pdf = await renderPdfPage(page.pdf.fileId, page.pdf.pageIndex, scale, page.pdf.turn);
       ctx.setTransform(1, 0, 0, 1, 0, 0);
       ctx.drawImage(pdf, 0, 0, w, h);
+      freeCanvas(pdf);
     } catch (e) {
       console.warn("PDF render failed", e);
     }
@@ -72,6 +78,7 @@ export async function renderPageImage(page: Page, maxSide: number, region?: BBox
   full.width = fullBase.width;
   full.height = fullBase.height;
   renderInk(full, fullBase, page, scale);
+  freeCanvas(fullBase);
   if (!region) return full;
   const out = document.createElement("canvas");
   out.width = Math.max(1, Math.round(r.w * scale));
@@ -80,5 +87,6 @@ export async function renderPageImage(page: Page, maxSide: number, region?: BBox
   ctx.fillStyle = page.paper;
   ctx.fillRect(0, 0, out.width, out.height);
   ctx.drawImage(full, -r.x * scale, -r.y * scale);
+  freeCanvas(full);
   return out;
 }

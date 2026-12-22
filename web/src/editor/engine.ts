@@ -8,7 +8,7 @@ import { mergeList, same } from "../sync/merge";
 import { uid } from "../model/ids";
 import { HAND_SLOP, HAND_TAPS, logInput, nearHand, PALM, PEN_BUSY, PEN_RECENT, PINCH_SLOP, restZoom, type Sample, SLOP, speed } from "./gestures";
 import { drawLiveStroke, drawStrokes, drawTemplate, isDark } from "../ink/render";
-import { drawPageContent, renderBase, renderInk } from "../ink/pageRender";
+import { freeCanvas, drawPageContent, renderBase, renderInk } from "../ink/pageRender";
 import { connected, hitStroke, isClosed, strokeBBox, strokeCrossed, strokeInLasso, unionBBox, pointInPolygon, type BBox } from "../ink/geometry";
 import { drawItems, drawTape, drawTapes, hitItem, itemBBox, itemBox } from "../ink/items";
 import { renderPdfRegion } from "../pdf/pdf";
@@ -310,7 +310,7 @@ export class NoteEngine {
     this.zoomHint.remove();
     this.main.remove();
     this.over.remove();
-    this.cache.clear();
+    for (const id of [...this.cache.keys()]) this.drop(id);
     this.frameListeners.clear();
     this.pageListeners.clear();
   }
@@ -409,7 +409,7 @@ export class NoteEngine {
     this.pages = pages;
     this.refreshSheets();
     for (const p of this.sheets) if (!this.versions.has(p.id)) this.versions.set(p.id, 0);
-    for (const id of [...this.cache.keys()]) if (!this.page(id)) this.cache.delete(id);
+    for (const id of [...this.cache.keys()]) if (!this.page(id)) this.drop(id);
     if (this.selection && !this.page(this.selection.pageId)) this.clearSelection();
     if (!keepView || !this.fitted) this.fitWidth();
     this.clampView();
@@ -802,7 +802,10 @@ export class NoteEngine {
       renderInk(ink, base, cur, scale, this.excluded(key), repaint, this.later(cur));
       // the page might have changed while the PDF rendered; then just retry
       if ((this.versions.get(key) ?? 0) === version) {
+        const before = this.cache.get(key);
         this.cache.set(key, { scale, version, base, ink, lastUsed: performance.now() });
+        freeCanvas(before?.ink);
+        if (before?.base !== base) freeCanvas(before?.base);
         this.evict();
       }
     } finally {
@@ -813,11 +816,26 @@ export class NoteEngine {
 
   private evict() {
     if (this.cache.size <= MAX_CACHE) return;
-    const entries = [...this.cache.entries()].sort((a, b) => a[1].lastUsed - b[1].lastUsed);
-    while (entries.length > MAX_CACHE) {
-      const [k] = entries.shift()!;
-      this.cache.delete(k);
-    }
+    // never one that is on the screen: it would be drawn again at once, pushing out the next one, without end
+    const near = new Set(this.sheets.filter((_, i) => this.near(i)).map((p) => p.id));
+    const entries = [...this.cache.entries()].filter(([k]) => !near.has(k)).sort((a, b) => a[1].lastUsed - b[1].lastUsed);
+    while (entries.length && this.cache.size > MAX_CACHE) this.drop(entries.shift()![0]);
+  }
+
+  /** on the screen or just next to it */
+  private near(i: number) {
+    const l = this.layout[i],
+      p = this.sheets[i];
+    const x = this.offX + l.x * this.zoom,
+      y = this.offY + l.y * this.zoom;
+    return y <= this.vh + 200 && y + p.height * this.zoom >= -200 && x <= this.vw && x + p.width * this.zoom >= 0;
+  }
+
+  private drop(id: string) {
+    const c = this.cache.get(id);
+    this.cache.delete(id);
+    freeCanvas(c?.ink);
+    freeCanvas(c?.base);
   }
 
   private lastView = { i: -1, z: 0 };
@@ -841,7 +859,7 @@ export class NoteEngine {
       const sy = this.offY + l.y * this.zoom;
       const sw = page.width * this.zoom;
       const sh = page.height * this.zoom;
-      if (sy > this.vh + 200 || sy + sh < -200 || sx > this.vw || sx + sw < 0) continue;
+      if (!this.near(i)) continue;
       const visible = sy < this.vh && sy + sh > 0;
 
       // shadow + paper
@@ -855,11 +873,12 @@ export class NoteEngine {
       ctx.restore();
 
       const want = this.targetScale(page);
-      const entry = this.cache.get(page.id);
+      let entry = this.cache.get(page.id);
       const version = this.versions.get(page.id) ?? 0;
       const stale = !entry || entry.version !== version || (!this.interacting && Math.abs(entry.scale - want) > 0.01);
       if (stale && !this.building.has(page.id) && (!this.interacting || !entry)) {
         void this.build(page, want);
+        entry = this.cache.get(page.id); // the old drawing is gone if the new one is ready already
       }
       const highZoom = this.zoom * dpr > want * 1.15;
       const detail = page.pdf && highZoom && visible && !this.interacting ? this.pdfDetail(page) : null;
@@ -1189,11 +1208,29 @@ export class NoteEngine {
     this.commit(page, { ...page, strokes: s.strokes, items: s.items, updatedAt: Date.now() });
   }
 
+  /** Go to what was undone if none of it can be seen, otherwise it would look as if nothing happened. */
+  private showChange({ pageId, before: a, after: b }: { pageId: string; before: Snap; after: Snap }) {
+    const only = <T>(x: T[], y: T[]) => {
+      const s = new Set(y);
+      return x.filter((v) => !s.has(v));
+    };
+    const [sa, sb, ia, ib] = [a.strokes, b.strokes, a.items ?? [], b.items ?? []];
+    const box = unionBBox([...[...only(sa, sb), ...only(sb, sa)].map(strokeBBox), ...[...only(ia, ib), ...only(ib, ia)].map(itemBBox)]);
+    const r = box && this.toScreen(pageId, box);
+    if (!r || (r.x < this.vw && r.x + r.w > 0 && r.y < this.vh && r.y + r.h > 0)) return;
+    this.offX += this.vw / 2 - (r.x + r.w / 2);
+    this.offY += this.vh / 2 - (r.y + r.h / 2);
+    this.clampView();
+    this.requestRender();
+    this.scheduleIdle();
+  }
+
   undo() {
     const op = this.undoStack.pop();
     if (!op) return;
     this.clearSelection();
     this.applySnap(op.pageId, op.before);
+    this.showChange(op);
     this.redoStack.push(op);
     this.cb.onHistory(this.undoStack.length > 0, true);
   }
@@ -1203,6 +1240,7 @@ export class NoteEngine {
     if (!op) return;
     this.clearSelection();
     this.applySnap(op.pageId, op.after);
+    this.showChange(op);
     this.undoStack.push(op);
     this.cb.onHistory(true, this.redoStack.length > 0);
   }
@@ -1922,7 +1960,8 @@ export class NoteEngine {
   /** Scribbled over something and held: remove what is underneath. */
   private crossOut(live: NonNullable<NoteEngine["live"]>) {
     if (live.stroke.kind !== "pen" || !isScribble(live.stroke.points)) return false;
-    const page = this.page(live.page.id)!;
+    const page = this.page(live.page.id);
+    if (!page) return false; // deleted by a friend meanwhile
     const over: Stroke = { ...live.stroke, size: 9 };
     const hits = new Set(
       page.strokes

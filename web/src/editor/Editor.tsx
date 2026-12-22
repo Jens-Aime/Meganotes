@@ -200,6 +200,8 @@ export function Editor({
 
   // ---------------------------------------------------------------- persistence
 
+  /** pages that were the waiting one at the end when this notebook was opened */
+  const adopted = useRef(new Set<string>());
   const queueSave = useCallback((p: Page) => {
     queuePage(p);
     sharedRoom(p.notebookId)?.undone(p);
@@ -211,6 +213,7 @@ export function Editor({
     if (n.pageIds.includes(p.id) || !e?.page(p.id)) return guard(saveNotebook(upd));
     // first stroke on the spare page: from now on it belongs to the notebook
     upd.pageIds = [...n.pageIds, p.id];
+    adopted.current.add(p.id);
     setNb(upd);
     setPages((ps) => (ps.some((x) => x.id === p.id) ? ps : [...ps, p]));
     const keep = (): Promise<void> => {
@@ -489,6 +492,15 @@ export function Editor({
   // ---------------------------------------------------------------- page ops
 
   const setAllPages = (ps: Page[], n: Notebook) => {
+    // it took a moment to get here, and someone may have gone on writing
+    const e = engineRef.current;
+    ps = ps.map((p) => e?.page(p.id) ?? p);
+    for (const id of adopted.current) {
+      const p = !ps.some((x) => x.id === id) && e?.page(id);
+      if (!p) continue;
+      ps = [...ps, p];
+      n = { ...n, pageIds: [...n.pageIds, id] };
+    }
     nbRef.current = n;
     setNb(n);
     setPages(ps);
@@ -576,6 +588,7 @@ export function Editor({
     const gone = idx.map((index) => ({ page: e.pages[index], index }));
     const ids = new Set(gone.map((g) => g.page.id));
     const ps = e.pages.filter((x) => !ids.has(x.id));
+    ids.forEach((id) => adopted.current.delete(id));
     const nn = { ...n, pageIds: ps.map((x) => x.id), updatedAt: Date.now() };
     await saveNotebook(nn); // first the list, so it never points to missing pages
     for (const { page, index } of gone) {

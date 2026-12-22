@@ -15,7 +15,7 @@ import { uid } from "../model/ids";
 import { importPdf, pdfTexts } from "../pdf/pdf";
 import { copyPaper } from "../model/papers";
 import { readZip } from "../model/zip";
-import { getPages, newPage, onRemoteChanges, purgeTrash, reachable, TRASH_DAYS } from "../model/db";
+import { bringBackStrays, getPages, newPage, onRemoteChanges, purgeTrash, reachable, TRASH_DAYS } from "../model/db";
 import { problemText, useSync } from "../sync/sync";
 import { readPages, searchPages, unreadPages, type Hit, type Unread } from "../model/search";
 import { getSettings } from "../model/settings";
@@ -179,6 +179,7 @@ export function Library({
   useEffect(() => {
     void reload();
     void purgeTrash()
+      .then(bringBackStrays)
       .then(reload)
       .catch(() => {});
     // something arrived from another device

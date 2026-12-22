@@ -409,6 +409,31 @@ export async function purgeTrash() {
   await emptyBin((await (await db()).getAll("bin")).filter((b) => b.at < limit).map((b) => b.id));
 }
 
+const STRAY = "meganotes.stray";
+
+/** Pages with writing that no notebook lists, for a day or longer, go back to the end of theirs. */
+export async function bringBackStrays() {
+  const d = await db();
+  const notebooks = await d.getAll("notebooks");
+  const listed = new Set(notebooks.flatMap((n) => n.pageIds));
+  const stray = (await d.getAllKeys("pages")).filter((id) => !listed.has(id));
+  if (!stray.length && !localStorage.getItem(STRAY)) return;
+  // at first it may just be on its way from another device
+  const known = JSON.parse(localStorage.getItem(STRAY) ?? "{}") as Record<string, number>;
+  const now = Date.now();
+  const since = Object.fromEntries(stray.map((id) => [id, known[id] ?? now]));
+  for (const id of stray) {
+    if (now - since[id] < 86400000) continue;
+    const page = await d.get("pages", id);
+    if (!page || !(page.strokes.length || page.items?.length)) continue;
+    const tx = d.transaction("notebooks", "readwrite");
+    const nb = await tx.store.get(page.notebookId);
+    if (nb && !nb.pageIds.includes(id)) void tx.store.put({ ...nb, pageIds: [...nb.pageIds, id] });
+    await tx.done;
+  }
+  localStorage.setItem(STRAY, JSON.stringify(since));
+}
+
 /** Adds pages (and the PDF they come from) to a notebook in one step. */
 export async function addPages(nb: Notebook, pages: Page[], file?: StoredFile) {
   const d = await db();

@@ -1240,24 +1240,24 @@ const tests = {
     await p.evaluate(() => navigator.clipboard.writeText("Aus dem Buch"));
     await p.keyboard.press("ControlOrMeta+v");
     await wait(1);
-    // a picture from outside, through the menu
-    await p.evaluate(async () => {
+    // a picture from outside, through the menu (WebKit on Linux doesn't hand on pictures, and lets only taps read)
+    const safari = process.env.BROWSER === "webkit";
+    if (safari) await p.evaluate(() => navigator.clipboard.writeText("Zweiter"));
+    else await p.evaluate(async () => {
       const c = new OffscreenCanvas(50, 30);
       c.getContext("2d").fillRect(0, 0, 50, 30);
       await navigator.clipboard.write([new ClipboardItem({ "image/png": await c.convertToBlob() })]);
     });
     await p.click("[aria-label=Einfügen]");
     await p.click("text=Aus der Zwischenablage");
-    await p.waitForTimeout(1000);
-    if ((await items()).length < 2) console.log("  Zwischenablage:", await p.evaluate(async () => { try { const l = await navigator.clipboard.read(); return JSON.stringify(await Promise.all(l.map(async (x) => [x.types, (await x.getType(x.types[0])).size]))); } catch (e) { return String(e); } }), await p.locator(".toast, .question").allTextContents());
     await wait(2);
-    eq(await items(), [["text", "Aus dem Buch"], ["image", null]], "eingefügt");
+    eq(await items(), [["text", "Aus dem Buch"], safari ? ["text", "Zweiter"] : ["image", null]], "eingefügt");
     // what was copied here comes back as strokes, and other apps get a picture
     await p.evaluate(() => { const e = window.__engine; e.change(e.pages[0].id, { strokes: [{ id: "a", kind: "pen", color: "#000000", size: 2, points: [[100, 100, 0.5], [200, 180, 0.5]] }] }); e.selectIds(e.pages[0].id, new Set(["a"])); });
     await p.keyboard.press("Control+c");
     let types = [];
-    for (let i = 0; i < 30 && !types.includes("image/png"); i++) (types = await p.evaluate(async () => (await navigator.clipboard.read()).flatMap((x) => x.types))), await p.waitForTimeout(100);
-    ok(types.includes("image/png"), "kein Bild für andere: " + types);
+    for (let i = 0; i < 30 && !safari && !types.includes("image/png"); i++) (types = await p.evaluate(async () => (await navigator.clipboard.read()).flatMap((x) => x.types))), await p.waitForTimeout(100);
+    ok(safari || types.includes("image/png"), "kein Bild für andere: " + types);
     await p.keyboard.press("Control+v");
     await p.waitForFunction(() => window.__engine.pages[0].strokes.length === 2);
     await p.waitForTimeout(300);
@@ -2148,6 +2148,120 @@ z.close()`;
     await p.reload();
     await inEditor(p);
     eq((await page0(p)).s.length, 3, "gesichert");
+  },
+
+  async "Beschriebene Seite, die in keinem Heft steht, kommt zurück"(p) {
+    await newNotebook(p, "Lücke");
+    await drag(p, line(200, 200, 400, 200));
+    await p.waitForTimeout(1200);
+    await library(p);
+    const run = (what) =>
+      p.evaluate(async (what) => {
+        const d = await window.__sync.db();
+        const [nb] = await d.getAll("notebooks");
+        const [page] = await d.getAll("pages");
+        if (what === "lost") {
+          await d.put("pages", { ...page, id: "lost" });
+          await d.put("pages", { ...page, id: "empty", strokes: [], items: [] });
+          await d.put("pages", { ...page, id: "other", notebookId: "missing" });
+        }
+        return nb.pageIds.map((x) => (x === page.id ? "own" : x));
+      }, what);
+    await run("lost");
+    await p.reload();
+    await p.waitForTimeout(700);
+    eq(await run(), ["own"], "zu früh"); // it may just be on its way from another device
+    await p.evaluate(() => {
+      const o = JSON.parse(localStorage["meganotes.stray"]);
+      for (const k in o) o[k] -= 2 * 86400000;
+      localStorage["meganotes.stray"] = JSON.stringify(o);
+    });
+    await p.reload();
+    await p.waitForTimeout(700);
+    eq(await run(), ["own", "lost"], "zurück");
+  },
+
+  async "Rückgängig zeigt, was es ändert"(p) {
+    await newNotebook(p, "Woanders");
+    await drag(p, line(200, 200, 400, 200));
+    await p.waitForTimeout(700);
+    await p.evaluate(() => window.__engine.scrollToPage(1));
+    await p.waitForTimeout(300);
+    const seen = () => p.evaluate(() => { const e = window.__engine; const r = e.toScreen(e.pages[0].id, { x: 0, y: 0, w: 1, h: 1 }); return { y: r.y > -400 && r.y < e.vh, n: e.pages[0].strokes.length }; });
+    ok(!(await seen()).y, "Seite noch zu sehen");
+    await p.click("[aria-label=Rückgängig]");
+    await p.waitForTimeout(200);
+    eq(await seen(), { y: true, n: 0 }, "rückgängig");
+    // what is already on the screen doesn't move
+    const at = await p.evaluate(() => window.__engine.offY);
+    await p.click("[aria-label=Wiederholen]");
+    await p.waitForTimeout(200);
+    eq(await seen(), { y: true, n: 1 }, "wiederholt");
+    eq(await p.evaluate(() => window.__engine.offY), at, "Ansicht bewegt");
+  },
+
+  async "Weit herausgezoomt: alle Seiten da, und das Zeichnen kommt zur Ruhe"(p) {
+    await newNotebook(p, "Übersicht");
+    for (let i = 0; i < 9; i++) {
+      await p.click("[aria-label='Mehr']");
+      await p.click(".menu >> text=Seite duplizieren");
+      await p.waitForFunction((n) => window.__engine.pages.length === n, i + 2);
+    }
+    await p.setViewportSize({ width: 1100, height: 1900 });
+    await p.waitForTimeout(300);
+    const r = await p.evaluate(async () => {
+      const e = window.__engine;
+      for (let i = 0; i < 12; i++) e.zoomBy(0.7);
+      e.scrollToPage(4);
+      await new Promise((r) => setTimeout(r, 1500));
+      const near = e.sheets.filter((_, i) => e.near(i));
+      let n = 0;
+      const build = e.build.bind(e);
+      e.build = (...a) => (n++, build(...a));
+      await new Promise((r) => setTimeout(r, 500));
+      return { near: near.length, drawn: near.filter((s) => e.cache.has(s.id)).length, again: n };
+    });
+    ok(r.near > 6, "zu wenige Seiten zu sehen: " + r.near);
+    eq(r.drawn, r.near, "gezeichnet");
+    eq(r.again, 0, "immer wieder gezeichnet");
+  },
+
+  async "Schreiben, während Seiten eingefügt oder gelöscht werden"(p) {
+    await newNotebook(p, "Gleichzeitig");
+    await drag(p, line(200, 200, 400, 200));
+    await p.waitForTimeout(1200);
+    // the database is busy for a while, as with a big PDF
+    const busy = () =>
+      p.evaluate(async () => {
+        const d = await new Promise((r) => (indexedDB.open("meganotes").onsuccess = (e) => r(e.target.result)));
+        const s = d.transaction("notebooks", "readwrite").objectStore("notebooks");
+        const end = performance.now() + 2500;
+        const again = () => (s.get("x").onsuccess = () => performance.now() < end && again());
+        again();
+      });
+    const act = async (item) => {
+      await busy();
+      await p.click("[aria-label='Mehr']");
+      await p.click(`.menu >> text=${item}`);
+      await p.waitForTimeout(200);
+    };
+    const ink = () => p.evaluate(() => window.__engine.pages.map((q) => q.strokes.length));
+    await act("Seite duplizieren");
+    await drag(p, line(200, 260, 400, 260));
+    await p.waitForFunction(() => window.__engine.pages.length === 2);
+    eq(await ink(), [2, 1], "beim Duplizieren");
+    await p.waitForTimeout(2500);
+    // deleting the second page while the first is written on, and the waiting page at the end becomes a real one
+    await p.evaluate(() => window.__engine.scrollToPage(1));
+    await p.waitForTimeout(400);
+    await act("Seite löschen");
+    const at = await p.evaluate(() => { const e = window.__engine; e.scrollToPage(2); const r = e.pageScreenRect(e.sheets[2]); return Math.round(r.y); });
+    await drag(p, line(200, at + 150, 400, at + 150));
+    await p.waitForTimeout(3500);
+    eq(await ink(), [2, 1], "beim Löschen");
+    await p.reload();
+    await inEditor(p);
+    eq(await ink(), [2, 1], "gesichert");
   },
 
   async "Zwei Fenster: dasselbe Heft, nichts wird überschrieben"(p) {

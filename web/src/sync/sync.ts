@@ -388,9 +388,14 @@ async function push(keys: Keys): Promise<boolean> {
   set({ total: status.total + entries.length });
   let clean = true;
   // in this order, so other devices never see a page before its PDF or a notebook before its pages
-  for (const store of SYNCED) {
+  // … and a page is deleted only after its notebook has stopped listing it: another device that
+  // writes on it meanwhile puts it back into the notebook, which must not be undone afterwards
+  const there = new Set((await d.getAllKeys("pages")).map((id) => `pages/${id}`));
+  const late = entries.filter((e) => split(e.key)[0] === "pages" && !there.has(e.key));
+  const groups = [...SYNCED.map((store) => entries.filter((e) => split(e.key)[0] === store && !late.includes(e))), late];
+  for (const group of groups) {
     await inParallel(
-      entries.filter((e) => split(e.key)[0] === store),
+      group,
       async ({ key }) => {
         if (!(await pushOne(keys, key))) clean = false;
         set({ done: status.done + 1 });

@@ -5032,3 +5032,21 @@ body:has(.teacher-bar, .player, .grid-bar) .rec-pill {
     padding: 0 9px;
   }
 }
+
+/* bigger to hit than they look */
+.link,
+.seg-btn {
+  position: relative;
+}
+.link::after,
+.seg-btn::after {
+  content: "";
+  position: absolute;
+  inset: -12px -8px;
+}
+.seg-btn::after {
+  inset: -8px 0;
+}
+.seg.tpl-groups {
+  overflow-y: hidden;
+}
