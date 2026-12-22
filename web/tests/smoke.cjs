@@ -1164,6 +1164,88 @@ const tests = {
     ok(c.s.length === 3 && c.i[0].text === "Kettenregel <b>f(g(x))</b>", "Text nicht eingesetzt");
   },
 
+  async "Lernuhr: lernen, Pause, weiter, Zeit landet beim richtigen Fach"(p) {
+    await p.clock.install();
+    await p.goto(BASE);
+    await p.click("text=Ersten Ordner anlegen");
+    await p.fill(".dialog input", "Mathe");
+    await p.click('.dialog .link.strong');
+    await p.click("button:has-text('Notizbuch')");
+    await p.fill("input[placeholder=Titel]", "Heft");
+    await p.click("text=Erstellen");
+    await inEditor(p);
+    // the clock also runs on by itself while the test is clicking
+    const near = async (min, msg) => {
+      const [m, x] = (await p.locator(".clock-btn").textContent()).split(":").map(Number);
+      ok(min * 60 - (m * 60 + x) >= 0 && min * 60 - (m * 60 + x) < 30, `${msg}: ${m}:${x}`);
+    };
+    await p.click("[aria-label=Lernuhr]");
+    await p.click(".rhythm:has-text('Pomodoro')");
+    await p.click(".clock-pop >> text=Start");
+    await p.clock.fastForward(60_000);
+    await near(24, "Uhr");
+    // held: time stands still
+    await p.click(".clock-btn");
+    await p.click("text=Anhalten");
+    await p.clock.fastForward("10:00");
+    await near(24, "angehalten");
+    await p.click(".clock-pop >> text=Weiter");
+    await p.keyboard.press("Escape");
+    // survives a restart
+    await p.clock.fastForward(60_000);
+    await p.reload();
+    await inEditor(p);
+    await near(23, "nach Neustart");
+    await p.clock.fastForward(23 * 60_000 + 1500);
+    await p.click("text=Pause machen");
+    await p.waitForSelector(".big-clock.rest");
+    await p.clock.fastForward(5 * 60_000 + 1000);
+    await p.click(".big-clock >> text=Weiterlernen");
+    // a phase that is stopped early counts, but nothing grows
+    await p.clock.fastForward(10 * 60_000);
+    await p.click(".clock-btn");
+    await p.click("text=Beenden");
+    await library(p).catch(() => {});
+    await p.clock.runFor(1000);
+    const list = await p.evaluate(async () => (await window.__sync.db()).getAll("sessions"));
+    eq(list.sort((a, b) => a.at - b.at).map((s) => [Math.round(s.ms / 60_000), !!s.full, s.parts.length]), [[25, true, 1], [10, false, 1]], "Aufgeschrieben");
+    await p.click("[aria-label='Pfad'] >> text=Dokumente");
+    await p.click("text=Lernen");
+    ok((await p.textContent(".subjects")).includes("Mathe35 Min."), "Fach fehlt: " + (await p.textContent(".subjects")));
+    eq((await p.textContent(".grown")).trim(), "1", "gewachsen");
+  },
+
+  async "Lernuhr: vergessene Stoppuhr und lange Abwesenheit"(p) {
+    await p.clock.install();
+    await p.goto(BASE);
+    await p.click("text=Lernen");
+    await p.click("text=Stoppuhr");
+    await p.click(".panel >> text=Start");
+    await p.clock.fastForward(20 * 60_000);
+    // asleep over night
+    await p.clock.fastForward(9 * 3600_000);
+    await p.clock.runFor(1000);
+    await p.click(".running .clock-btn");
+    await p.click("text=Beenden");
+    await p.clock.runFor(500);
+    const [s] = await p.evaluate(async () => (await window.__sync.db()).getAll("sessions"));
+    ok(s.ms <= 21 * 60_000 && s.ms >= 19 * 60_000, "Nacht mitgezählt: " + s.ms / 60_000);
+  },
+
+  async "Aufgaben: anlegen, Datum, abhaken"(p) {
+    await p.click("text=Lernen");
+    await p.fill("[aria-label='Neue Aufgabe']", "Blatt 7");
+    await p.click("[aria-label='Datum wählen']");
+    await p.click(".menu >> text=Morgen");
+    await p.keyboard.press("Tab");
+    await p.click("[aria-label='Aufgabe hinzufügen']");
+    ok((await p.textContent(".todos li")).includes("Morgen"), "Datum fehlt");
+    await p.click("[role=checkbox]");
+    await p.waitForSelector(".todos li.done");
+    await p.reload();
+    await p.waitForSelector(".todos li.done:has-text('Blatt 7')");
+  },
+
   async "Manipulierte Sicherung macht die App nicht kaputt"(p, b) {
     p.on("dialog", (d) => d.accept());
     const make = (name, h, tail = "") => {

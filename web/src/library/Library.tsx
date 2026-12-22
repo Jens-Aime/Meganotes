@@ -28,6 +28,9 @@ import { CardsDialog } from "../ui/Cards";
 import { lastBackup } from "../model/backup";
 import { useSaveError } from "../model/saver";
 import { closeTab } from "../model/tabs";
+import { ClockButton } from "../ui/Clock";
+import { setPlace } from "../model/timer";
+import { Learn } from "./Learn";
 import { Icon } from "../ui/icons";
 import { Thumb } from "../ui/Thumb";
 import { NewNotebookDialog } from "./NewNotebookDialog";
@@ -35,6 +38,8 @@ import { NewFolderDialog } from "./NewFolderDialog";
 import { Menu, type MenuItem } from "../ui/Menu";
 
 const FOLDER_KEY = "meganotes.folder";
+
+const VIEW_KEY = "meganotes.view";
 
 const SORT_KEY = "meganotes.sort";
 const SORTS = { auto: "Automatisch", name: "Name", changed: "Zuletzt geändert", created: "Erstellt" } as const;
@@ -108,6 +113,22 @@ export function Library({
     }
   };
   const fileRef = useRef<HTMLInputElement>(null);
+  const [learnView, setLearnView] = useState(() => {
+    try {
+      return sessionStorage.getItem(VIEW_KEY) === "lernen";
+    } catch {
+      return false;
+    }
+  });
+  const show = (learn: boolean) => {
+    setLearnView(learn);
+    setQuery("");
+    try {
+      sessionStorage.setItem(VIEW_KEY, learn ? "lernen" : "");
+    } catch {
+      /* ignore */
+    }
+  };
 
   const setFolderId = (id: string | null) => {
     setFolderIdState(id);
@@ -145,6 +166,7 @@ export function Library({
   }, []);
 
   const folder = folders.find((f) => f.id === folderId) ?? null;
+  useEffect(() => setPlace({ folderId, notebookId: null }), [folderId]);
   useEffect(() => {
     if (folderId && notebooks && !folders.find((f) => f.id === folderId)) setFolderId(null);
   }, [folders, folderId, notebooks]);
@@ -520,6 +542,8 @@ export function Library({
 
   const grid = (children: ReactNode) => <div className="nb-grid">{children}</div>;
   const empty = notebooks !== null && all.length === 0 && folders.length === 0 && !trash;
+  const top = !trash && !q && !folder;
+  const studying = top && learnView;
   const title = trash ? "Papierkorb" : q ? "Suche" : (folder?.name ?? "Dokumente");
 
   return (
@@ -564,15 +588,29 @@ export function Library({
               ))}
             </nav>
           )}
-          <h1>
-            {title}
-          </h1>
+          {top ? (
+            <nav className="views">
+              <h1>
+                <button aria-pressed={!learnView} onClick={() => show(false)}>
+                  Dokumente
+                </button>
+              </h1>
+              <h1>
+                <button aria-pressed={learnView} onClick={() => show(true)}>
+                  Lernen
+                </button>
+              </h1>
+            </nav>
+          ) : (
+            <h1>{title}</h1>
+          )}
         </div>
         <div className="lib-actions">
           <label className="search">
             <Icon.search />
             <input placeholder="Suchen" value={query} onChange={(e) => setQuery(e.target.value)} />
           </label>
+          <ClockButton />
           {sync.code && (
             <button
               className={"icon-btn sync-state" + (sync.busy ? " busy" : sync.problem ? " problem" : "")}
@@ -589,7 +627,7 @@ export function Library({
         </div>
       </header>
 
-      {!empty && !q && !trash && (
+      {!empty && !q && !trash && !studying && (
         <div className="lib-quick">
           <button className="btn primary" onClick={() => setCreating(true)}>
             <Icon.plus /> Notizbuch
@@ -646,7 +684,7 @@ export function Library({
               </button>
             </div>
           ))}
-        {askBackup && (
+        {askBackup && !studying && (
           <div className="backup-hint">
             <span>
               <b>Zeit für eine Sicherung.</b> {sync.code ? "So ist auch versehentlich Gelöschtes nicht verloren." : "Deine Hefte liegen nur auf diesem Gerät."}
@@ -670,7 +708,9 @@ export function Library({
             </button>
           </div>
         )}
-        {notebooks === null ? null : trash ? (
+        {notebooks === null ? null : studying ? (
+          <Learn folders={folders} />
+        ) : trash ? (
           trashed.length ? (
             grid(trashed.map(card))
           ) : (

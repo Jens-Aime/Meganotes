@@ -5,7 +5,7 @@
 //   outbox  what has to be sent: { key: "pages/…", v }, v changes with every write
 //   bases   what it looked like before the first unsent change (null = new)
 
-export const SYNCED = ["folders", "files", "elements", "audio", "pages", "cards", "ink", "notebooks"] as const;
+export const SYNCED = ["folders", "files", "elements", "audio", "pages", "cards", "ink", "sessions", "exams", "todos", "notebooks"] as const;
 export type SyncedStore = (typeof SYNCED)[number];
 /** written once and never changed, too big to keep twice */
 const LARGE = new Set<string>(["files", "audio"]);

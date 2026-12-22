@@ -31,6 +31,8 @@ import { renderPageImage } from "../ink/pageRender";
 import { importPdf, pdfLinkAt, pdfPageText, pdfTexts } from "../pdf/pdf";
 import { exportPdf, exportImages, downloadBytes, shareFiles } from "../pdf/export";
 import { Icon } from "../ui/icons";
+import { ClockButton } from "../ui/Clock";
+import { setPlace } from "../model/timer";
 import { SendDialog } from "../ui/SendDialog";
 import { Dialog, Menu, Popover, type MenuItem } from "../ui/Menu";
 import { SizePicker, TemplatePicker, lastPaper, rememberPaper, type Paper } from "../ui/TemplatePicker";
@@ -1009,6 +1011,11 @@ export function Editor({
     const name = prompt("Name des Lesezeichens (darf leer bleiben)", "");
     if (name !== null) setBookmark(i, name.trim());
   };
+  const loaded = !!nb;
+  const folderId = nb?.folderId ?? null;
+  useEffect(() => {
+    if (loaded) setPlace({ folderId, notebookId });
+  }, [folderId, notebookId, loaded]);
   const toggleBeside = () => {
     if (beside) saveBeside(notebookId, null);
     else {
@@ -1108,6 +1115,7 @@ export function Editor({
           )}
         </div>
         <div className="nav-right">
+          <ClockButton />
           <button
             className={"icon-btn" + (reading ? " active" : "")}
             onClick={toggleReading}

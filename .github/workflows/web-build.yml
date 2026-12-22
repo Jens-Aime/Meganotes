@@ -31,7 +31,7 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: npm audit --omit=dev --audit-level=high
-      - run: node --test ../server/server.test.mjs tests/plot.test.mjs
+      - run: node --test ../server/server.test.mjs tests/*.test.mjs
       # real-browser checks; a failure stops the release
       - run: npm install --no-save playwright@1 && npx playwright install --with-deps --only-shell chromium
       - run: |

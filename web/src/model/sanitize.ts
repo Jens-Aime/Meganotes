@@ -1,6 +1,6 @@
 // A backup may come from anywhere. Only well-formed data with known fields gets into
 // the database, so a broken or manipulated file can never make the app unusable.
-import type { Card, Folder, Notebook, Page, PageItem, Point, Recording, SavedElement, Stroke, TutorMark } from "./types";
+import type { Card, Exam, Folder, Notebook, Page, PageItem, PlanStep, Point, Recording, SavedElement, Session, Stroke, Todo, TutorMark } from "./types";
 
 type Raw = Record<string, unknown>;
 
@@ -171,6 +171,47 @@ export function cleanRecording(v: unknown): Recording | null {
     notebookId = id(r.notebookId);
   if (!key || !notebookId) return null;
   return { id: key, notebookId, name: text(r.name, 300, "Aufnahme"), startedAt: time(r.startedAt), duration: num(r.duration, 0, 1e9, 0), type: cleanType(r.type) };
+}
+
+const day = (v: unknown) => (typeof v === "string" && /^\d{4}-\d\d-\d\d$/.test(v) ? v : null);
+
+export function cleanSession(v: unknown): Session | null {
+  const s = obj(v);
+  const key = id(s.id);
+  if (!key || !time(s.at)) return null;
+  return {
+    id: key,
+    kind: pick(s.kind, ["focus", "cards"], "focus"),
+    at: time(s.at),
+    ms: num(s.ms, 0, 86400000, 0),
+    ...(s.full ? { full: true } : {}),
+    ...(s.n !== undefined ? { n: Math.round(num(s.n, 0, 1e5, 0)) } : {}),
+    ...(Array.isArray(s.parts) ? { parts: s.parts.slice(0, 50).map((x) => ({ folderId: id(obj(x).folderId), notebookId: id(obj(x).notebookId), ms: num(obj(x).ms, 0, 86400000, 0) })) } : {}),
+  };
+}
+
+export function cleanExam(v: unknown): Exam | null {
+  const e = obj(v);
+  const key = id(e.id),
+    on = day(e.day);
+  if (!key || !on) return null;
+  const page = (x: unknown) => Math.round(num(x, 1, 1e5, 1));
+  const plan = list(e.plan).slice(0, 2000).flatMap((x): PlanStep[] => {
+    const s = obj(x);
+    const sid = id(s.id),
+      d = day(s.day),
+      notebookId = id(s.notebookId);
+    if (!sid || !d) return [];
+    return [{ id: sid, day: d, kind: pick(s.kind, ["pages", "cards", "repeat", "test"], "repeat"), ...(notebookId ? { notebookId } : {}), ...(s.from !== undefined ? { from: page(s.from), to: page(s.to) } : {}), ...(s.done ? { done: true } : {}) }];
+  });
+  return { id: key, title: text(e.title, 200, "Prüfung"), day: on, folderIds: cleanIds(e.folderIds), notebookIds: cleanIds(e.notebookIds), topics: text(e.topics, 5000), plan, createdAt: time(e.createdAt) };
+}
+
+export function cleanTodo(v: unknown): Todo | null {
+  const t = obj(v);
+  const key = id(t.id);
+  const title = text(t.title, 300).trim();
+  return key && title ? { id: key, title, day: day(t.day), folderId: id(t.folderId), doneAt: t.doneAt ? time(t.doneAt) : null, createdAt: time(t.createdAt) } : null;
 }
 
 /** Only the kinds of files the app itself creates. */

@@ -8,6 +8,8 @@ import { RecordingPill } from "./editor/Audio";
 import { startSync } from "./sync/sync";
 import { readInvitation, startPost } from "./model/friends";
 import { ReceiveDialog, type Arrival } from "./ui/ReceiveDialog";
+import { ClockOverlay } from "./ui/Clock";
+import { useTimerEngine } from "./model/timer";
 import { SettingsDialog } from "./ui/SettingsDialog";
 import { applyUpdate, dismissUpdate, startUpdates, useUpdate } from "./update";
 
@@ -59,6 +61,7 @@ export function App() {
     startUpdates();
     return startPost();
   }, []);
+  useTimerEngine();
   const update = useUpdate();
   const [ready, setReady] = useState<File[] | null>(null);
   useEffect(() => {
@@ -91,6 +94,7 @@ export function App() {
         />
       )}
       <RecordingPill />
+      <ClockOverlay />
       {ready && (
         <div className="toast action">
           {ready.length === 1 ? "Die Datei ist fertig" : `${ready.length} Dateien sind fertig`}

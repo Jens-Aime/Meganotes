@@ -168,6 +168,56 @@ export interface Recording {
   data?: Blob;
 }
 
+/** Time spent learning, or a round of flashcards. */
+export interface Session {
+  id: string;
+  kind: "focus" | "cards";
+  at: number;
+  ms: number;
+  /** the planned time was reached */
+  full?: boolean;
+  /** number of cards answered */
+  n?: number;
+  /** what it was spent on */
+  parts?: { folderId: string | null; notebookId: string | null; ms: number }[];
+}
+
+export interface PlanStep {
+  id: string;
+  /** YYYY-MM-DD */
+  day: string;
+  kind: "pages" | "cards" | "repeat" | "test";
+  notebookId?: string;
+  /** pages from … to, starting with 1 */
+  from?: number;
+  to?: number;
+  done?: boolean;
+}
+
+export interface Exam {
+  id: string;
+  title: string;
+  /** YYYY-MM-DD */
+  day: string;
+  folderIds: string[];
+  notebookIds: string[];
+  /** what will be asked */
+  topics: string;
+  plan: PlanStep[];
+  createdAt: number;
+}
+
+export interface Todo {
+  id: string;
+  title: string;
+  /** YYYY-MM-DD */
+  day: string | null;
+  folderId: string | null;
+  /** when it was ticked off */
+  doneAt: number | null;
+  createdAt: number;
+}
+
 export interface Card {
   id: string;
   notebookId: string;
