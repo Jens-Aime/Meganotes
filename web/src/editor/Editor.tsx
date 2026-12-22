@@ -6,6 +6,7 @@ import { discardPage, flushAll, guard, pencil, pendingPage, queuePage, useSaveEr
 import { uid } from "../model/ids";
 import { getSettings, updateSettings, useSettings } from "../model/settings";
 import { NoteEngine, type Selection, type ToolState } from "./engine";
+import type { GuideKind } from "./guide";
 import { Toolbar, PEN_COLORS, PEN_SIZES, HL_COLORS, HL_SIZES, ERASER_SIZES, TAPE_COLORS, TEXT_SIZES, loadPresets, savePresets, type Presets } from "./Toolbar";
 import { ownImages, setClip, useClip, type Clip, copyOutside, fromTransfer, isOurs, readOutside, type Outside } from "./clipboard";
 import { TextEditor } from "./TextEditor";
@@ -814,6 +815,14 @@ export function Editor({
     flash("Als Element gespeichert.");
   };
 
+  const [guide, setGuide] = useState<GuideKind | null>(null);
+  const layGuide = (kind: GuideKind | null) => {
+    engineRef.current?.layGuide(kind);
+    setGuide(kind);
+    // ready to draw
+    if (kind && tools.tool !== "pen" && tools.tool !== "highlighter") setTools((t) => ({ ...t, tool: "pen" }));
+  };
+
   const toggleReading = () => {
     engineRef.current?.setReading(!reading);
     setReading(!reading);
@@ -1479,6 +1488,24 @@ export function Editor({
         )}
         <div className="canvas-wrap">
           <div ref={hostRef} className="canvas-host" />
+          {guide && !reading && !teaching && (
+            <div className="guide-bar" role="toolbar" aria-label="Zeichengeräte">
+              {(
+                [
+                  ["set", "Geodreieck", Icon.setSquare],
+                  ["ruler", "Lineal", Icon.ruler],
+                  ["compass", "Zirkel", Icon.compass],
+                ] as const
+              ).map(([kind, name, I]) => (
+                <button key={kind} className={guide === kind ? "active" : ""} aria-label={name} title={name} aria-pressed={guide === kind} onClick={() => layGuide(kind)}>
+                  <I />
+                </button>
+              ))}
+              <button aria-label="Zeichengerät weglegen" title="Weglegen" onClick={() => layGuide(null)}>
+                <Icon.close />
+              </button>
+            </div>
+          )}
           {calc && (
             <Calculator
               onClose={() => setCalc(false)}
@@ -1619,6 +1646,7 @@ export function Editor({
             { label: "Blatt scannen", icon: <Icon.scan />, onClick: () => scanRef.current?.click() },
             { label: "PDF-Seiten", icon: <Icon.file />, onClick: () => pdfRef.current?.click() },
             { label: "Funktionsgraph", icon: <Icon.graph />, onClick: () => setGraph(insertMenu) },
+            { label: "Geodreieck und Zirkel", icon: <Icon.setSquare />, onClick: () => layGuide("set") },
             { label: "Tabelle", icon: <Icon.table />, onClick: () => setTable(insertMenu) },
             { label: "Rechner", icon: <Icon.calc />, onClick: () => setCalc(true) },
             { label: "Elemente", icon: <Icon.shapes />, onClick: () => setElements(insertMenu) },
@@ -1635,6 +1663,7 @@ export function Editor({
             ...(selectedImage() ? [{ label: "Zuschneiden", icon: <Icon.crop />, onClick: () => void startCrop() }] : []),
             ...((f) => (f && f !== "no" ? [{ label: f === "full" ? "Füllung entfernen" : "Ausfüllen", icon: <Icon.fill />, onClick: () => engineRef.current?.fillSelection(f === "empty") }] : []))(engineRef.current?.fillable),
             ...(narrow ? [{ label: "Duplizieren", icon: <Icon.copy />, onClick: () => engineRef.current?.duplicateSelection() }] : []),
+            { label: "Schrift aufräumen", icon: <Icon.tidy />, onClick: () => void (engineRef.current?.tidySelection() || flash("Hier ist keine Handschrift.")) },
             { label: "In Text umwandeln", icon: <Icon.text />, onClick: () => void selectionToText() },
             { label: "Karteikarte daraus machen", icon: <Icon.cards />, onClick: () => void cardFromSelection() },
             { label: "Als Element speichern", icon: <Icon.shapes />, onClick: () => void keepAsElement() },

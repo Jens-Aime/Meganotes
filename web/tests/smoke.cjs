@@ -2181,6 +2181,103 @@ z.close()`;
     eq(await run(), ["own", "lost"], "zurück");
   },
 
+  async "Geodreieck, Lineal, Zirkel: Stift folgt der Kante, Finger schieben und drehen"(p) {
+    await newNotebook(p, "Geometrie");
+    await p.click("[aria-label=Einfügen]");
+    await p.click("text=Geodreieck und Zirkel");
+    await p.waitForTimeout(250);
+    const CM = 72 / 2.54;
+    // from centimetres on the instrument to the screen
+    const at = (...uv) =>
+      p.evaluate(
+        ([uv, CM]) => {
+          const e = window.__engine,
+            g = e.guide;
+          const [c, s] = [Math.cos(g.a), Math.sin(g.a)];
+          return uv.map(([u, v]) => { const q = e.toScreen(g.pageId, { x: g.x + (u * c - v * s) * CM, y: g.y + (u * s + v * c) * CM, w: 0, h: 0 }); return [q.x, q.y]; });
+        },
+        [uv, CM],
+      );
+    const last = async () => (await page0(p)).s.at(-1);
+    const count = async () => (await page0(p)).s.length;
+    const cm = (s) => +(Math.hypot(s.points[0][0] - s.points.at(-1)[0], s.points[0][1] - s.points.at(-1)[1]) / CM).toFixed(4);
+    const guide = () => p.evaluate(() => ({ ...window.__engine.guide }));
+    const near = (a, b, what, by = 0.6) => ok(Math.abs(a - b) < by, `${what}: ${a} statt ${b}`);
+    // wobbly along the long edge: straight, from one millimetre to another
+    await drag(p, await at([-3, 0.1], [0, -0.1], [2, 0.2], [4.23, 0.1]));
+    eq([cm(await last()), (await last()).points.length], [7.2, 2], "Linie");
+    // beyond the edge it ends at the corner
+    await drag(p, await at([2, 0], [6, 0], [12, 0.1]));
+    eq(cm(await last()), 6, "Ende der Kante");
+    // away from it everything is as always
+    await drag(p, await at([-3, 2], [0, 2.6], [3, 2]));
+    ok(!(await last()).shape, "frei gezeichnet");
+    // the pencil in the middle, or a finger, moves it and draws nothing
+    await p.waitForTimeout(1700);
+    const n = await count();
+    let g = await guide();
+    const mid = (await at([1.5, -2.5]))[0];
+    await drag(p, [mid, [mid[0] + 30, mid[1] + 20], [mid[0] + 60, mid[1] + 40]]);
+    const z = await p.evaluate(() => window.__engine.zoom);
+    near((await guide()).x - g.x, 60 / z, "mit dem Stift verschoben");
+    await p.waitForTimeout(1700);
+    g = await guide();
+    const m = (await at([1.5, -2.5]))[0];
+    const off = await p.evaluate(() => window.__engine.offY);
+    await drag(p, [m, [m[0] - 30, m[1]], [m[0] - 60, m[1] - 50]], "touch", 5);
+    near((await guide()).y - g.y, -50 / z, "mit dem Finger verschoben");
+    eq(await p.evaluate(() => window.__engine.offY), off, "Seite mitgeschoben");
+    // two fingers turn it
+    const [a, b] = await at([-2, -1.2], [2, -1.2]);
+    const c = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2],
+      r = (b[0] - a[0]) / 2;
+    const w = (d) => [r * Math.cos((d * Math.PI) / 180), r * Math.sin((d * Math.PI) / 180)];
+    await input(p, "touch", [["down", 5, ...a], ["down", 6, ...b], ...[8, 16, 24, 31.2].flatMap((d) => [["move", 5, c[0] - w(d)[0], c[1] - w(d)[1]], ["move", 6, c[0] + w(d)[0], c[1] + w(d)[1]]]), ["up", 5, ...a], ["up", 6, ...b]]);
+    near(((await guide()).a * 180) / Math.PI, 31, "gedreht", 0.01);
+    eq(await count(), n, "beim Schieben gezeichnet");
+    await drag(p, await at([-1, 0], [1, 0], [2, 0]));
+    const s = await last();
+    near((Math.atan2(s.points[1][1] - s.points[0][1], s.points[1][0] - s.points[0][0]) * 180) / Math.PI, 31, "Linie im Winkel", 0.01);
+    // compass: open it to 4 cm, a full circle closes
+    await p.click("[aria-label=Zirkel]");
+    const [k] = await p.evaluate(() => { const e = window.__engine, g = e.guide; const q = e.toScreen(g.pageId, { x: g.x + g.r, y: g.y, w: 0, h: 0 }); return [[q.x + 30, q.y]]; });
+    await drag(p, [k, [k[0] + 10, k[1]], [k[0] + (CM + 0.8) * z, k[1]]]);
+    near((await guide()).r / CM, 4, "Öffnung", 0.001);
+    const round = Array.from({ length: 73 }, (_, i) => [4.05 * Math.cos((i * Math.PI) / 36), 4 * Math.sin((i * Math.PI) / 36)]);
+    await drag(p, await at(...round));
+    const o = await last();
+    near(cm(o), 0, "geschlossen", 0.001);
+    const gc = await guide();
+    ok(o.points.every(([x, y]) => Math.abs(Math.hypot(x - gc.x, y - gc.y) / CM - 4) < 0.001), "nicht rund");
+    // it comes along to another page, and goes away
+    await p.click("[aria-label='Seite hinzufügen']");
+    await p.waitForTimeout(700);
+    eq((await guide()).pageId, await p.evaluate(() => window.__engine.currentPage().id), "auf der alten Seite geblieben");
+    await p.click("[aria-label='Zeichengerät weglegen']");
+    ok(!(await p.evaluate(() => window.__engine.guide)), "noch da");
+    await p.waitForSelector(".guide-bar", { state: "detached" });
+  },
+
+  async "Schrift aufräumen: gerade auf der Linie, ein Schritt zurück"(p) {
+    await newNotebook(p, "Krakelig", "Liniert");
+    const wave = (x, y, m) => Array.from({ length: 41 }, (_, i) => [x + i * 1.5, y + i * 1.5 * m + 6 * Math.cos(i * 0.785)]);
+    for (const [k, m] of [[0, 0.09], [1, -0.07]]) for (let w = 0; w < 4; w++) await drag(p, wave(180 + k * 8 + w * 85, 300 + k * 66 + w * 85 * m, m));
+    await p.waitForTimeout(400);
+    const before = (await page0(p)).s;
+    await p.click("[aria-label=Lasso]");
+    await drag(p, [[140, 240], [600, 460]]);
+    await p.click("[aria-label='Mehr für die Auswahl']");
+    await p.click("text=Schrift aufräumen");
+    const low = (s) => Math.max(...s.points.map((q) => q[1]));
+    const now = (await page0(p)).s;
+    const rows = [now.slice(0, 4), now.slice(4)].map((r) => r.map(low));
+    for (const r of rows) ok(Math.max(...r) - Math.min(...r) < 1.6, "nicht gerade: " + r);
+    ok(Math.max(...before.slice(0, 4).map(low)) - Math.min(...before.slice(0, 4).map(low)) > 10, "war schon gerade");
+    eq(await p.evaluate(() => window.__engine.selection.ids.size), 8, "Auswahl weg");
+    await p.click("[aria-label=Rückgängig]");
+    eq((await page0(p)).s.map((s) => s.points[0]), before.map((s) => s.points[0]), "zurück");
+  },
+
   async "Rückgängig zeigt, was es ändert"(p) {
     await newNotebook(p, "Woanders");
     await drag(p, line(200, 200, 400, 200));

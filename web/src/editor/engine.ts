@@ -11,8 +11,10 @@ import { drawLiveStroke, drawStrokes, drawTemplate, isDark } from "../ink/render
 import { freeCanvas, drawPageContent, renderBase, renderInk } from "../ink/pageRender";
 import { connected, hitStroke, isClosed, strokeBBox, strokeCrossed, strokeInLasso, unionBBox, pointInPolygon, type BBox } from "../ink/geometry";
 import { drawItems, drawTape, drawTapes, hitItem, itemBBox, itemBox } from "../ink/items";
+import { calmAngle, CM, drawGuide, follow, knobAngle, measured, openTo, partAt, railAt, type Guide, type GuideKind, type Rail } from "./guide";
 import { renderPdfRegion } from "../pdf/pdf";
-import { calendarTap } from "../ink/templates";
+import { calendarTap, templateShapes } from "../ink/templates";
+import { tidy } from "../ink/tidy";
 import { adjustShape, isScribble, moveHandle, recognizeShape, shapeHandles, shapeOf, type ShapeKind } from "../ink/shapes";
 
 export type Tool = "pen" | "highlighter" | "eraser" | "lasso" | "text" | "tape" | "laser" | "fade";
@@ -105,6 +107,8 @@ const DESK = "#e8e6e1";
 const DESK_DARK = "#1c1d20";
 /** pointer id for a pencil taken over from the touch events */
 const RESCUED = -77;
+/** so close to an edge (screen pixels) the pencil follows it */
+const REACH = 14;
 const DRAWING = new Set(["pen", "highlighter", "eraser", "laser", "fade"]);
 const HANDLE = 16; // px, scale handle radius
 
@@ -219,7 +223,13 @@ export class NoteEngine {
     /** the recognised shape and where the pen was when it snapped */
     snapped?: { kind: ShapeKind; points: Point[]; grab: [number, number]; moving: boolean };
     time: number; // timestamp of the newest sample
+    /** the edge of the ruler (or the circle of the compass) it follows */
+    rail?: Rail | null;
+    at?: Point;
   } = null;
+  /** set square, ruler or compass lying on the page */
+  guide: Guide | null = null;
+  private guideGrab: null | { part: "knob" | "body"; from: Guide; start: Map<number, [number, number]>; now: Map<number, [number, number]> } = null;
   private erasing: null | { pointerId: number; page: Page; before: Snap; x: number; y: number; changed: boolean } = null;
   private lasso: null | { pointerId: number; page: Page; poly: [number, number][] } = null;
   private dragSel: null | {
@@ -489,7 +499,7 @@ export class NoteEngine {
 
   /** Is something being drawn, erased or moved right now? */
   get active() {
-    return !!(this.live || this.taping || this.erasing || this.lasso || this.dragSel || this.shaping?.drag || this.ephLive);
+    return !!(this.live || this.taping || this.erasing || this.lasso || this.dragSel || this.shaping?.drag || this.ephLive || this.guideGrab);
   }
 
   /** In the middle of something that other people's strokes would disturb (writing isn't). */
@@ -759,6 +769,7 @@ export class NoteEngine {
     clearTimeout(this.idleTimer);
     this.idleTimer = window.setTimeout(() => {
       this.interacting = false;
+      if (this.guide && !this.guideInView()) this.layGuide(this.guide.kind); // comes along
       this.requestRender();
     }, 180);
   }
@@ -1018,6 +1029,16 @@ export class NoteEngine {
       drawLiveStroke(ctx, this.live.stroke);
     }
     this.drawShapeHandles(ctx, pageTransform);
+    const on = this.guide && !this.reading ? this.page(this.guide.pageId) : null;
+    if (on) {
+      pageTransform(on);
+      drawGuide(ctx, this.guide!, 1 / this.zoom, isDark(on.paper));
+      if (this.live?.rail && this.live.at) {
+        pageTransform(this.live.page);
+        const s = this.toScreen(this.live.page.id, { x: this.live.at[0], y: this.live.at[1], w: 0, h: 0 })!;
+        this.pill(ctx, measured(this.live.rail), s.x, Math.max(20, s.y - 44));
+      }
+    }
     if (this.lasso && this.lasso.poly.length > 1) {
       pageTransform(this.lasso.page);
       ctx.lineWidth = 1.2 / this.zoom;
@@ -1105,17 +1126,7 @@ export class NoteEngine {
         ctx.restore();
         if (t.r !== undefined && d?.mode === "rotate") {
           const s = this.toScreen(page.id, { x: t.cx!, y: t.cy!, w: 0, h: 0 })!;
-          const deg = `${Math.round((t.r * 180) / Math.PI)}°`;
-          ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-          ctx.font = "600 14px -apple-system, system-ui, sans-serif";
-          ctx.textAlign = "center";
-          ctx.textBaseline = "middle";
-          ctx.fillStyle = "rgba(43,44,48,0.92)";
-          ctx.beginPath();
-          ctx.roundRect(s.x - 27, s.y - 14, 54, 28, 9);
-          ctx.fill();
-          ctx.fillStyle = "#fff";
-          ctx.fillText(deg, s.x, s.y + 0.5);
+          this.pill(ctx, `${Math.round((t.r * 180) / Math.PI)}°`, s.x, s.y);
         }
       }
     }
@@ -1140,6 +1151,109 @@ export class NoteEngine {
       ctx.fill();
       ctx.stroke();
     }
+  }
+
+  /** A small label on the screen, e.g. with an angle. */
+  private pill(ctx: CanvasRenderingContext2D, text: string, x: number, y: number) {
+    ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+    ctx.font = "600 14px -apple-system, system-ui, sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    const w = Math.max(54, ctx.measureText(text).width + 20);
+    ctx.fillStyle = "rgba(43,44,48,0.92)";
+    ctx.beginPath();
+    ctx.roundRect(x - w / 2, y - 14, w, 28, 9);
+    ctx.fill();
+    ctx.fillStyle = "#fff";
+    ctx.fillText(text, x, y + 0.5);
+  }
+
+  // ---------------------------------------------------------------- set square, ruler, compass
+
+  /** Lay one into the middle of what is visible, or take it away. */
+  layGuide(kind: GuideKind | null) {
+    const page = kind && this.currentPage();
+    if (!page) this.guide = null;
+    else {
+      const v = this.visibleRegion(page);
+      const old = this.guide?.kind === kind ? this.guide : null;
+      this.guide = {
+        kind,
+        pageId: page.id,
+        x: v.x + v.w / 2,
+        y: v.y + v.h / 2 + (kind === "set" ? 3 * CM : 0),
+        a: old?.a ?? 0,
+        r: old?.r ?? 3 * CM,
+      };
+    }
+    this.guideGrab = null;
+    this.requestOverlay();
+  }
+
+  private guideInView() {
+    const g = this.guide!;
+    const r = this.toScreen(g.pageId, { x: g.x - 6 * CM, y: g.y - 6 * CM, w: 12 * CM, h: 12 * CM });
+    return !!r && r.y < this.vh - 40 && r.y + r.h > 40 && r.x < this.vw && r.x + r.w > 0;
+  }
+
+  /** Takes hold of it, if the pointer is on it and doesn't want to draw along an edge. */
+  private grabGuide(e: PointerEvent, p: { x: number; y: number }): boolean {
+    const g = this.guide;
+    const page = g && this.page(g.pageId);
+    if (!page) return false;
+    const q = this.toPage(page, p.x, p.y);
+    const finger = e.pointerType === "touch" && !this.tools.fingerDraw;
+    const px = 1 / this.zoom;
+    const part = partAt(g, q.x, q.y, px, e.pointerType === "touch");
+    if (!part) return false;
+    const draws = this.tools.tool === "pen" || this.tools.tool === "highlighter";
+    if (part === "body" && !finger && draws && railAt(g, q.x, q.y, REACH * px)) return false;
+    this.capture(e.pointerId);
+    this.guideGrab = { part, from: { ...g }, start: new Map([[e.pointerId, [q.x, q.y]]]), now: new Map([[e.pointerId, [q.x, q.y]]]) };
+    return true;
+  }
+
+  /** A finger was added or lifted: go on from here. */
+  private regrabGuide(id: number, at: { x: number; y: number } | null) {
+    const h = this.guideGrab!;
+    if (at) {
+      const q = this.toPage(this.page(this.guide!.pageId)!, at.x, at.y);
+      h.now.set(id, [q.x, q.y]);
+    } else h.now.delete(id);
+    if (!h.now.size) this.guideGrab = null;
+    else this.guideGrab = { part: h.part, from: { ...this.guide! }, start: new Map(h.now), now: h.now };
+  }
+
+  private moveGuide(id: number, p: { x: number; y: number }) {
+    const h = this.guideGrab!,
+      g = this.guide;
+    const page = g && this.page(g.pageId);
+    if (!page) return;
+    const q = this.toPage(page, p.x, p.y);
+    h.now.set(id, [q.x, q.y]);
+    const [a0, b0] = [...h.start.values()],
+      [a, b] = [...h.now.values()];
+    const from = h.from;
+    if (h.part === "knob") {
+      const [dx, dy] = [a[0] - from.x, a[1] - from.y];
+      if (g.kind === "compass") g.r = openTo(Math.hypot(dx, dy) - 30 / this.zoom);
+      const w = Math.atan2(dy, dx) - knobAngle(g);
+      g.a = g.kind === "compass" ? w : calmAngle(w);
+    } else {
+      const turn = a0 && b0 && b && g.kind !== "compass";
+      const m0 = turn ? [(a0[0] + b0[0]) / 2, (a0[1] + b0[1]) / 2] : a0,
+        m = turn ? [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2] : a;
+      if (turn) {
+        const by = Math.atan2(b[1] - a[1], b[0] - a[0]) - Math.atan2(b0[1] - a0[1], b0[0] - a0[0]);
+        g.a = calmAngle(from.a + by);
+      }
+      const d = g.a - from.a,
+        [c, s] = [Math.cos(d), Math.sin(d)];
+      const [ox, oy] = [from.x - m0[0], from.y - m0[1]];
+      g.x = Math.max(0, Math.min(page.width, m[0] + ox * c - oy * s));
+      g.y = Math.max(0, Math.min(page.height, m[1] + ox * s + oy * c));
+    }
+    this.requestOverlay();
   }
 
   // ---------------------------------------------------------------- history & changes
@@ -1374,6 +1488,21 @@ export class NoteEngine {
         return fill ? { ...rest, fill } : rest;
       }),
     });
+  }
+
+  /** Makes the selected writing level and even; false if there was nothing to do. */
+  tidySelection() {
+    const page = this.selectionPage();
+    const ids = this.selection?.ids;
+    if (!page || !ids) return false;
+    const { lines, dots } = page.pdf ? { lines: [], dots: [] } : templateShapes(page.template, page.width, page.height, false);
+    const heights = [...lines.filter((l) => l.y1 === l.y2 && Math.abs(l.x2 - l.x1) > page.width * 0.5).map((l) => l.y1), ...dots.map((d) => d.y)];
+    const rules = heights.sort((a, b) => a - b).filter((y, i, l) => !i || y - l[i - 1] > 2);
+    const neat = tidy(page.strokes.filter((s) => ids.has(s.id)), rules);
+    if (!neat.size) return false;
+    this.change(page.id, { strokes: page.strokes.map((s) => neat.get(s.id) ?? s) });
+    this.selectIds(page.id, ids);
+    return true;
   }
 
   recolorSelection(color: string) {
@@ -1662,7 +1791,7 @@ export class NoteEngine {
 
   /** pointers that are drawing, erasing, dragging … */
   private get busy() {
-    return [this.live, this.erasing, this.lasso, this.dragSel, this.taping, this.ephLive, this.shaping?.drag].flatMap((x) => (x ? [x.pointerId] : []));
+    return [this.live, this.erasing, this.lasso, this.dragSel, this.taping, this.ephLive, this.shaping?.drag].flatMap((x) => (x ? [x.pointerId] : [])).concat(...(this.guideGrab?.start.keys() ?? []));
   }
   private busyWith(id: number) {
     return this.busy.includes(id);
@@ -1693,8 +1822,13 @@ export class NoteEngine {
     let hand = false;
     if (e.pointerType === "touch") {
       // the hand: pencil in use, or a contact much larger than a fingertip
-      if (this.writing || NoteEngine.penIn?.writing || (this.active && !this.tools.fingerDraw)) return;
+      if (this.writing || NoteEngine.penIn?.writing || (this.active && !this.guideGrab && !this.tools.fingerDraw)) return;
       if (now - this.penAt < PEN_BUSY || Math.max(e.width, e.height) > PALM) return;
+      // a second finger turns the set square
+      if (this.guideGrab) {
+        if (this.guideGrab.part === "body" && this.guideGrab.now.size < 2) this.capture(e.pointerId), this.regrabGuide(e.pointerId, p);
+        return;
+      }
       hand = now - this.penAt < PEN_RECENT && nearHand(this.penPos, p.x, p.y);
       if (!this.touches.size || !this.multi) this.multi = { fingers: 1, t: now };
       else this.multi.fingers = Math.max(this.multi.fingers, this.touches.size + 1);
@@ -1706,6 +1840,8 @@ export class NoteEngine {
       this.startGesture(e, p);
       return;
     }
+
+    if (this.guide && !(e.pointerType === "touch" && this.touches.size > 0) && this.grabGuide(e, p)) return;
 
     if (this.shaping && !(e.pointerType === "touch" && this.touches.size > 0)) {
       if (this.grabHandle(e, p)) return;
@@ -1889,6 +2025,8 @@ export class NoteEngine {
     }
     const isHl = t === "highlighter";
     const pressure = e.pointerType === "pen" ? Math.max(0.2, e.pressure || 0.4) : 0.5;
+    const rail = this.guide?.pageId === hit.page.id ? railAt(this.guide, hit.x, hit.y, REACH / this.zoom) : null;
+    const start: Point[] = rail ? follow(rail, hit.x, hit.y) : [[hit.x, hit.y, pressure]];
     this.live = {
       pointerId: e.pointerId,
       page: hit.page,
@@ -1897,6 +2035,8 @@ export class NoteEngine {
       holdY: p.y,
       holdTimer: 0,
       time: e.timeStamp,
+      rail,
+      at: start[0],
       stroke: {
         id: uid(),
         kind: isHl ? "highlighter" : "pen",
@@ -1907,7 +2047,8 @@ export class NoteEngine {
         res: 1 / this.zoom,
         t: Date.now(),
         ...(!isHl && this.tools.penLine !== "solid" ? { dash: this.tools.penLine } : {}),
-        points: [[hit.x, hit.y, pressure]],
+        ...(rail ? { shape: true } : {}),
+        points: start,
       },
     };
     this.armHold();
@@ -1924,6 +2065,11 @@ export class NoteEngine {
       live.time = ev.timeStamp;
       const q = this.local(ev);
       const lp = this.toPage(live.page, q.x, q.y);
+      if (live.rail) {
+        live.stroke.points = follow(live.rail, lp.x, lp.y);
+        live.at = [lp.x, lp.y, 0.5];
+        continue;
+      }
       if (live.stroke.kind === "highlighter" && this.tools.hlStraight) {
         // straight marker: only start and end count, nearly level lines snap to level
         const [x0, y0] = pts[0];
@@ -1999,6 +2145,7 @@ export class NoteEngine {
   private onMove(e: PointerEvent) {
     const p = this.local(e);
     if (this.shaping?.drag?.pointerId === e.pointerId) return this.dragHandle(p);
+    if (this.guideGrab?.now.has(e.pointerId)) return this.moveGuide(e.pointerId, p);
     if (e.pointerType === "pen") {
       // (also when it only hovers above the screen: the hand is about to land)
       this.penAt = performance.now();
@@ -2149,6 +2296,7 @@ export class NoteEngine {
     }
 
     if (this.shaping?.drag?.pointerId === e.pointerId) return this.dropHandle(cancelled);
+    if (this.guideGrab?.now.has(e.pointerId)) return this.regrabGuide(e.pointerId, null);
     if (this.taping?.pointerId === e.pointerId) {
       const { pageId } = this.taping;
       const r = this.tapeRect();

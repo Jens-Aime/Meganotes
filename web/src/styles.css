@@ -5050,3 +5050,31 @@ body:has(.teacher-bar, .player, .grid-bar) .rec-pill {
 .seg.tpl-groups {
   overflow-y: hidden;
 }
+
+/* set square, ruler, compass */
+.guide-bar {
+  position: absolute;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  gap: 2px;
+  padding: 4px;
+  background: var(--surface);
+  border-radius: 14px;
+  box-shadow: var(--shadow);
+  z-index: 3;
+}
+.guide-bar button {
+  width: 44px;
+  height: 40px;
+  border-radius: 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-2);
+}
+.guide-bar button.active {
+  background: var(--surface-2);
+  color: var(--accent);
+}

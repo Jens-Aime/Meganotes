@@ -457,6 +457,30 @@ export const Icon = {
       <path d="M4 10h16M4 14.5h16M12 5v14" />
     </I>
   ),
+  tidy: () => (
+    <I>
+      <path d="M3 19.5h18M4 15c1.5-6 3.5-6 4 0 1.2-6 3-6 3.8 0 1.5-5 3-5 4.2 0" />
+      <path d="M18.5 3.5v5M16 6h5" />
+    </I>
+  ),
+  setSquare: () => (
+    <I>
+      <path d="M3 18h18L12 6z" />
+      <path d="M9 18a3 3 0 0 1 6 0" />
+    </I>
+  ),
+  ruler: () => (
+    <I>
+      <rect x="2.5" y="8" width="19" height="8" rx="1.5" />
+      <path d="M6.5 8v3M10 8v4M14 8v3M17.5 8v4" />
+    </I>
+  ),
+  compass: () => (
+    <I>
+      <circle cx="12" cy="5" r="2" />
+      <path d="M11 7 6.5 20M13 7l4.5 13M8 15.5c2.6 1.4 5.4 1.4 8 0" />
+    </I>
+  ),
   graph: () => (
     <I>
       <path d="M5 4v15h15" />
