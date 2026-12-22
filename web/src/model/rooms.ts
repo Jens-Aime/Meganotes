@@ -653,7 +653,12 @@ class Shared {
   }
 
   /** Messages for this notebook on this device, or none. */
-  async notify() {
+  notify() {
+    // one after the other: starting up and tapping the bell may come at the same time
+    return (this.asking = this.asking.catch(() => {}).then(() => this.ask()));
+  }
+  asking: Promise<void> = Promise.resolve();
+  async ask() {
     const want = wants(this.room.id);
     if (want === this.subscribed || this.gone) return;
     await this.ready;

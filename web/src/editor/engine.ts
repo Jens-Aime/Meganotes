@@ -323,6 +323,21 @@ export class NoteEngine {
     if (!fits) this.spare = want;
     this.sheets = this.spare ? [...this.pages, this.spare] : this.pages;
     this.computeLayout();
+    this.dropLost();
+  }
+
+  /** The page under the pencil may go away in the middle of a stroke: someone deleted it, or reading mode hides it. */
+  private dropLost() {
+    const gone = (id?: string) => !!id && !this.sheets.some((p) => p.id === id);
+    if (gone(this.live?.page.id)) {
+      clearTimeout(this.live!.holdTimer);
+      this.live = null;
+    }
+    if (gone(this.erasing?.page.id)) this.erasing = null;
+    if (gone(this.lasso?.page.id)) this.lasso = null;
+    if (gone(this.dragSel?.page.id)) this.dragSel = null;
+    if (gone(this.taping?.pageId)) this.taping = null;
+    if (gone(this.shaping?.pageId)) this.shaping = null;
   }
 
   /** Put the new version of a page in its place; the spare page becomes a real one. */

@@ -1064,6 +1064,34 @@ const tests = {
     ok(back === 4, "Noten: " + back);
   },
 
+  async "Seite verschwindet mitten im Strich: kein Fehler, danach geht alles weiter"(p) {
+    await newNotebook(p, "Weg");
+    await drag(p, line(200, 200, 400, 220));
+    const errors = [];
+    p.on("pageerror", (e) => errors.push(e.message));
+    const at = await p.evaluate(() => { const e = window.__engine; e.scrollToPage?.(1); const r = e.pageScreenRect(e.sheets[1]); return [r.x + 120, Math.max(200, r.y + 120)]; });
+    for (const tool of ["Füller, Stift", "Radierer", "Lasso"]) {
+      const button = p.locator(tool.startsWith("Füller") ? "[aria-label^=Stift], [aria-label^=Füller]" : `[aria-label^=${tool}]`).first();
+      await button.click();
+      const pen = (type, x, y) => p.evaluate(([type, x, y]) => document.querySelectorAll(".canvas-host canvas")[1].dispatchEvent(new PointerEvent("pointer" + type, { pointerId: 4, pointerType: "pen", pressure: 0.5, buttons: 1, clientX: x, clientY: y, bubbles: true, cancelable: true })), [type, x, y]);
+      await pen("down", ...at);
+      for (let i = 1; i < 6; i++) await pen("move", at[0] + i * 12, at[1] + i * 3);
+      await p.click("[aria-label=Lesemodus]");
+      await p.setViewportSize({ width: 1000 + tool.length * 7, height: 760 });
+      await p.waitForTimeout(120);
+      await pen("move", at[0] + 90, at[1]);
+      await pen("up", at[0] + 90, at[1]);
+      await p.click("[aria-label=Lesemodus]");
+      await p.waitForTimeout(80);
+    }
+    eq(errors, [], "Fehler");
+    ok(!(await p.evaluate(() => window.__engine.active)), "hängt noch");
+    await p.locator("[aria-label^=Stift], [aria-label^=Füller]").first().click();
+    const before = (await page0(p)).s.length;
+    await drag(p, line(200, 260, 400, 280));
+    ok((await page0(p)).s.length === before + 1, "schreibt nicht mehr");
+  },
+
   async "Rechner: rechnen, Ergebnis weiterverwenden, aufs Blatt, daneben schreiben"(p) {
     await newNotebook(p);
     await p.click("[aria-label=Einfügen]");
