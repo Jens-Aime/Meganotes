@@ -21,7 +21,7 @@ const HEX = /^[0-9a-f]{64}$/;
 const error = (status, message) => Object.assign(new Error(message), { status, shown: message });
 const FULL = "Der Speicher auf dem Server ist voll.";
 
-export async function openShares(dir, { keepFree = 80 * MB, days = 30, guestMax = 500 * MB, allMax = 1500 * MB } = {}) {
+export async function openShares(dir, { keepFree = 80 * MB, days = 30, guestMax = 500 * MB, guestFree = 140 * MB, allMax = 1500 * MB } = {}) {
   const { DatabaseSync } = await import("node:sqlite");
   const blobs = join(dir, "shares");
   mkdirSync(blobs, { recursive: true });
@@ -66,7 +66,7 @@ export async function openShares(dir, { keepFree = 80 * MB, days = 30, guestMax 
     const reserve = Number.isFinite(announced) ? announced : MAX_SHARE;
     const used = q.used.get();
     const disk = statfsSync(dir);
-    if (used.total + coming.total + reserve > allMax || disk.bavail * disk.bsize - coming.total - reserve < keepFree) throw error(507, FULL);
+    if (used.total + coming.total + reserve > allMax || disk.bavail * disk.bsize - coming.total - reserve < keepFree + (guest ? guestFree : 0)) throw error(507, FULL);
     if (guest && used.guests + coming.guests + reserve > guestMax) throw error(507, FULL);
     coming.total += reserve;
     if (guest) coming.guests += reserve;

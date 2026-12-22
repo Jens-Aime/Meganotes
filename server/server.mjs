@@ -62,7 +62,11 @@ if (env.DATA_DIR) {
     const options = env.KEEP_FREE_MB ? { keepFree: Number(env.KEEP_FREE_MB) * 1024 * 1024 } : {};
     store = await openStore(env.DATA_DIR, options);
     boxes = await openBoxes(env.DATA_DIR);
-    rooms = await openRooms(env.DATA_DIR, env.ROOM_MB ? { ...options, maxBytes: Number(env.ROOM_MB) * 1024 * 1024 } : options);
+    rooms = await openRooms(env.DATA_DIR, {
+      ...options,
+      ...(env.ROOM_MB ? { maxBytes: Number(env.ROOM_MB) * 1024 * 1024 } : {}),
+      ...(env.ROOMS_ALL_MB ? { allMax: Number(env.ROOMS_ALL_MB) * 1024 * 1024 } : {}),
+    });
     shares = await openShares(env.DATA_DIR, env.SHARE_GUEST_MB ? { ...options, guestMax: Number(env.SHARE_GUEST_MB) * 1024 * 1024 } : options);
   } catch (e) {
     // the app itself has to work without it
@@ -205,6 +209,18 @@ function limiter(max, windowMs) {
   };
 }
 
+/** Whose request it is, for counting. An IPv6 user has a whole /64 of addresses. */
+function network(req) {
+  // Fly sets this header itself and overwrites whatever a client sends
+  const ip = String(req.headers["fly-client-ip"] ?? req.socket.remoteAddress ?? "");
+  if (!ip.includes(":") || /^::ffff:[\d.]+$/i.test(ip)) return ip;
+  const [head, tail] = ip.toLowerCase().split("::");
+  const a = head ? head.split(":") : [],
+    b = tail ? tail.split(":") : [];
+  const groups = tail === undefined ? a : [...a, ...Array(Math.max(0, 8 - a.length - b.length)).fill("0"), ...b];
+  return groups.slice(0, 4).map((g) => g.replace(/^0+(?=.)/, "")).join(":");
+}
+
 async function readBytes(req, max) {
   if (Number(req.headers["content-length"] ?? 0) > max) throw Object.assign(new Error("too large"), { status: 413 });
   const chunks = [];
@@ -270,8 +286,7 @@ const loginTotal = limiter(100, 15 * MINUTE);
 
 async function login(req, res) {
   if (!LOGIN) return send(res, 503, { error: "Auf dem Server ist noch kein Zugangscode eingerichtet." });
-  // Fly sets this header itself and overwrites whatever a client sends
-  const ip = req.headers["fly-client-ip"] ?? req.socket.remoteAddress;
+  const ip = network(req);
   if (!loginPerIp(ip) || !loginTotal("all")) return send(res, 429, { error: "Zu viele Versuche. Bitte warte eine Viertelstunde." });
   const { code } = await readBody(req, 2048);
   if (typeof code !== "string" || !timingSafeEqual(digest(code.trim()), digest(CODE))) {
@@ -448,7 +463,7 @@ const sendsPerIp = limiter(300, 60 * MINUTE);
 
 async function share(req, res, url) {
   if (!shares || !LOGIN) return send(res, 503, { error: "Links sind auf dem Server nicht eingerichtet." });
-  const ip = req.headers["fly-client-ip"] ?? req.socket.remoteAddress;
+  const ip = network(req);
   if (sharing >= 12) return res.setHeader("retry-after", "2"), send(res, 429, { error: "Der Server ist gerade beschäftigt." });
   if (!sharesPerIp(ip) || (req.method === "PUT" && !sendsPerIp(ip))) return send(res, 429, { error: "Das waren sehr viele Hefte. Bitte versuch es später noch einmal." });
   const signedIn = !!session(req);
@@ -465,28 +480,33 @@ async function share(req, res, url) {
 }
 
 const boxesPerIp = limiter(3000, 10 * MINUTE);
+const newBoxes = limiter(300, 60 * MINUTE);
+const notesPerIp = limiter(600, 60 * MINUTE);
 
 async function box(req, res, url) {
   if (!boxes || !LOGIN) return send(res, 503, { error: "Freunde sind auf dem Server nicht eingerichtet." });
-  const ip = req.headers["fly-client-ip"] ?? req.socket.remoteAddress;
+  const ip = network(req);
   if (!boxesPerIp(ip)) return send(res, 429, { error: "Der Server ist gerade beschäftigt." });
   const known = !!session(req) || !!pass(req);
   await boxes.handle(req, res, url, send, {
     known,
     readBytes,
+    mayAdd: () => newBoxes(ip),
+    mayDrop: () => notesPerIp(ip),
     // knowing somebody's box is like having been sent something by them
     visited: () => known || setCookie(res, newPass(), SESSION_DAYS * 86400, PASS),
   });
 }
 
 const roomsPerIp = limiter(20_000, 10 * MINUTE);
+const newRooms = limiter(120, 60 * MINUTE);
 
 async function room(req, res, url) {
   if (!rooms || !LOGIN) return send(res, 503, { error: "Gemeinsame Hefte sind auf dem Server nicht eingerichtet." });
-  const ip = req.headers["fly-client-ip"] ?? req.socket.remoteAddress;
+  const ip = network(req);
   if (!roomsPerIp(ip)) return res.setHeader("retry-after", "5"), send(res, 429, { error: "Der Server ist gerade beschäftigt." });
   const known = !!session(req) || !!pass(req);
-  await rooms.handle(req, res, url, send, { known, readBytes, visited: () => known || setCookie(res, newPass(), SESSION_DAYS * 86400, PASS) });
+  await rooms.handle(req, res, url, send, { known, readBytes, network: ip, mayAdd: () => newRooms(ip), visited: () => known || setCookie(res, newPass(), SESSION_DAYS * 86400, PASS) });
 }
 
 // ------------------------------------------------------------------ routes
@@ -550,4 +570,4 @@ server.requestTimeout = 5 * MINUTE;
 server.headersTimeout = 20_000;
 server.keepAliveTimeout = 65_000; // longer than the browser waits, so no request hits a closing connection
 server.listen(Number(env.PORT ?? 8080), () => console.log(`Meganotes on port ${server.address().port}, AI ${AI ? "on" : "off"}, syncing ${store ? "on" : "off"}`));
-for (const s of ["SIGTERM", "SIGINT"]) process.on(s, () => (rooms?.close(), server.close(() => (store?.close(), shares?.close(), boxes?.close(), process.exit(0))), setTimeout(() => process.exit(0), 8000).unref()));
+for (const s of ["SIGTERM", "SIGINT"]) process.on(s, () => (rooms?.hangUp(), server.close(() => (store?.close(), rooms?.close(), shares?.close(), boxes?.close(), process.exit(0))), setTimeout(() => process.exit(0), 8000).unref()));

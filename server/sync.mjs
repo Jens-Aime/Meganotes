@@ -22,8 +22,8 @@ const MAX_NAMES = 300_000;
 const PATH = /^([0-9a-f]{32})(?:\/([cr][0-9a-f]{32}))?$/;
 const error = (status, message) => Object.assign(new Error(message), { status, shown: message });
 
-/** `changed` is called after every write. */
-export async function openStore(dir, { keepFree = 80 * 1024 * 1024, base = "/api/sync/", maxVaults = MAX_VAULTS, maxBytes = Infinity, changed = () => {} } = {}) {
+/** `maxBytes`: per vault, `allMax`: all together. `changed` is called after every write. */
+export async function openStore(dir, { keepFree = 80 * 1024 * 1024, base = "/api/sync/", maxVaults = MAX_VAULTS, maxBytes = Infinity, allMax = Infinity, changed = () => {} } = {}) {
   const { DatabaseSync } = await import("node:sqlite");
   const blobs = join(dir, "packets");
   mkdirSync(blobs, { recursive: true });
@@ -50,6 +50,8 @@ export async function openStore(dir, { keepFree = 80 * 1024 * 1024, base = "/api
     get: db.prepare("SELECT rev, size, file FROM packets WHERE vault = ? AND name = ?"),
     put: db.prepare("INSERT INTO packets (vault, name, rev, size, file) VALUES (?, ?, ?, ?, ?) ON CONFLICT (vault, name) DO UPDATE SET rev = excluded.rev, size = excluded.size, file = excluded.file"),
     files: db.prepare("SELECT file FROM packets WHERE vault = ? AND file IS NOT NULL"),
+    all: db.prepare("SELECT coalesce(sum(size), 0) AS n FROM packets"),
+    empty: db.prepare("SELECT 1 FROM packets WHERE vault = ? LIMIT 1"),
     allFiles: db.prepare("SELECT file FROM packets WHERE file IS NOT NULL"),
     clear: db.prepare("DELETE FROM packets WHERE vault = ?"),
   };
@@ -64,6 +66,10 @@ export async function openStore(dir, { keepFree = 80 * 1024 * 1024, base = "/api
   const known = new Set(q.allFiles.all().map((x) => x.file));
   for (const f of readdirSync(blobs)) if (!known.has(f)) remove(f);
 
+  /** bytes in all packets, and in uploads that are still running */
+  let used = q.all.get().n,
+    coming = 0;
+
   const transaction = (fn) => {
     db.exec("BEGIN IMMEDIATE");
     try {
@@ -75,9 +81,9 @@ export async function openStore(dir, { keepFree = 80 * 1024 * 1024, base = "/api
       throw e;
     }
   };
-  const full = () => {
+  const full = (more) => {
     const s = statfsSync(dir);
-    return s.bavail * s.bsize < keepFree;
+    return used + coming + more > allMax || s.bavail * s.bsize - coming - more < keepFree;
   };
 
   async function put(req, res, send, vault, name) {
@@ -95,11 +101,13 @@ export async function openStore(dir, { keepFree = 80 * 1024 * 1024, base = "/api
       size = 0;
     if (!gone) {
       if (Number(req.headers["content-length"] ?? 0) > MAX_PACKET) throw error(413, "Das Paket ist zu groß.");
-      if (full()) throw error(507, "Der Speicher auf dem Server ist voll.");
-      if (maxBytes < Infinity && q.bytes.get(vault).n - (before?.size ?? 0) + Number(req.headers["content-length"] ?? MAX_PACKET) > maxBytes) throw error(507, "Dieses gemeinsame Heft ist zu groß.");
+      const announced = Number(req.headers["content-length"] ?? MAX_PACKET);
+      if (full(announced)) throw error(507, "Der Speicher auf dem Server ist voll.");
+      if (maxBytes < Infinity && q.bytes.get(vault).n - (before?.size ?? 0) + announced > maxBytes) throw error(507, "Dieses gemeinsame Heft ist zu groß.");
       if (!before && q.count.get(vault).n >= MAX_NAMES) throw error(507, "Zu viele Einträge auf dem Server.");
       file = randomBytes(16).toString("hex");
       const path = join(blobs, file);
+      coming += announced;
       try {
         const limit = new Transform({
           transform(chunk, _enc, done) {
@@ -115,12 +123,16 @@ export async function openStore(dir, { keepFree = 80 * 1024 * 1024, base = "/api
       } catch (e) {
         remove(file);
         throw e.code === "ENOSPC" ? error(507, "Der Speicher auf dem Server ist voll.") : e.status ? e : error(400, "Die Übertragung wurde unterbrochen.");
+      } finally {
+        coming -= announced;
       }
     }
-    let old, rev;
+    let old, rev, freed;
     try {
       rev = transaction(() => {
-        old = check()?.file; // another device may have been faster during the upload
+        const now = check(); // another device may have been faster during the upload
+        old = now?.file;
+        freed = now?.size ?? 0;
         const r = q.bump.get(vault).rev;
         q.put.run(vault, name, r, size, file);
         return r;
@@ -129,6 +141,7 @@ export async function openStore(dir, { keepFree = 80 * 1024 * 1024, base = "/api
       remove(file);
       throw e;
     }
+    used += size - freed;
     remove(old);
     changed(vault, rev, req);
     send(res, 200, { rev });
@@ -136,6 +149,7 @@ export async function openStore(dir, { keepFree = 80 * 1024 * 1024, base = "/api
 
   const drop = (vault) => {
     const files = q.files.all(vault);
+    used -= q.bytes.get(vault).n;
     transaction(() => (q.clear.run(vault), q.drop.run(vault)));
     files.forEach((f) => remove(f.file));
   };
@@ -144,6 +158,7 @@ export async function openStore(dir, { keepFree = 80 * 1024 * 1024, base = "/api
     drop,
     create: (vault) => void q.create.run(vault),
     count: () => q.vaults.get().n,
+    isEmpty: (vault) => !q.empty.get(vault),
     close: () => db.close(),
     /** Handles a request; the caller has already checked who is asking. */
     async handle(req, res, url, send) {

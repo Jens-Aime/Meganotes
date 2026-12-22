@@ -21,13 +21,16 @@ const HEX = /^[0-9a-f]{64}$/;
 const CLIENT = /^[\w-]{8,40}$/;
 const MAX_SAY = 64 * 1024;
 const MAX_LINES = 400;
+const LINES_PER_NETWORK = 120; // a whole school may have the same address
+const MAX_WAITING = 256 * 1024;
 const MAX_LISTEN = 30;
 const PER_ROOM = 60;
 /** what a member said last is repeated to people who come later */
 const FRESH = 40_000;
 const error = (status, message) => Object.assign(new Error(message), { status, shown: message });
 
-export async function openRooms(dir, { keepFree, idle = 400, maxBytes = 300 * 1024 * 1024, maxRooms = 3000 } = {}) {
+/** Guests can open rooms, too: `keepFree` leaves room on the disk for the owner's own sync. */
+export async function openRooms(dir, { keepFree = 220 * 1024 * 1024, allMax = 2000 * 1024 * 1024, idle = 400, maxBytes = 300 * 1024 * 1024, maxRooms = 3000 } = {}) {
   const { DatabaseSync } = await import("node:sqlite");
   const home = join(dir, "rooms");
   mkdirSync(home, { recursive: true });
@@ -47,11 +50,13 @@ export async function openRooms(dir, { keepFree, idle = 400, maxBytes = 300 * 10
   /** room → client → { res, last, at } */
   const lines = new Map();
   const open = new Set();
+  const networks = new Map();
   const write = (id, event, data, except) => {
     for (const [client, l] of lines.get(id) ?? []) if (client !== except) l.res.write(`event: ${event}\ndata: ${id} ${data}\n\n`);
   };
   const store = await openStore(home, {
-    ...(keepFree ? { keepFree } : {}),
+    keepFree,
+    allMax,
     base: "/api/room/",
     maxVaults: maxRooms,
     maxBytes,
@@ -64,7 +69,11 @@ export async function openRooms(dir, { keepFree, idle = 400, maxBytes = 300 * 10
     q.drop.run(id);
     store.drop(id);
   };
-  const tidy = () => q.idle.all(today() - idle).forEach((r) => end(r.id));
+  const tidy = () => {
+    q.idle.all(today() - idle).forEach((r) => end(r.id));
+    // opened, but nothing ever arrived
+    q.idle.all(today() - 2).forEach((r) => store.isEmpty(r.id) && end(r.id));
+  };
   tidy();
   const timers = [
     setInterval(tidy, DAY / 4).unref(),
@@ -72,14 +81,19 @@ export async function openRooms(dir, { keepFree, idle = 400, maxBytes = 300 * 10
     setInterval(() => open.forEach((res) => res.write(":\n\n")), 20_000).unref(),
   ];
 
-  function listen(req, res, url) {
+  function listen(res, url, network) {
     const client = url.searchParams.get("client") ?? "";
     const ids = [...new Set((url.searchParams.get("rooms") ?? "").split(","))];
     if (!CLIENT.test(client) || ids.length > MAX_LISTEN || !ids.every((id) => ROOM.test(id))) throw error(400, "Ungültige Anfrage.");
-    if (open.size >= MAX_LINES) throw error(429, "Gerade sind zu viele Leute da.");
+    if (open.size >= MAX_LINES || (networks.get(network) ?? 0) >= LINES_PER_NETWORK) throw error(429, "Gerade sind zu viele Leute da.");
     res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store", "x-accel-buffering": "no" });
     res.write("retry: 3000\n\n");
+    if (!ids.some((id) => q.get.get(id))) {
+      for (const id of ids) res.write(`event: end\ndata: ${id} \n\n`);
+      return res.end();
+    }
     open.add(res);
+    networks.set(network, (networks.get(network) ?? 0) + 1);
     const mine = new Map();
     for (const id of ids) {
       if (!q.get.get(id)) {
@@ -95,9 +109,11 @@ export async function openRooms(dir, { keepFree, idle = 400, maxBytes = 300 * 10
       mine.set(id, l);
     }
     // someone who reads too slowly must not fill the memory
-    const guard = setInterval(() => res.writableLength > 1024 * 1024 && res.destroy(), 2000).unref();
+    const guard = setInterval(() => res.writableLength > MAX_WAITING && res.destroy(), 2000).unref();
     res.once("close", () => {
       open.delete(res);
+      networks.set(network, networks.get(network) - 1);
+      if (!networks.get(network)) networks.delete(network);
       clearInterval(guard);
       for (const [id, l] of mine) {
         const room = lines.get(id);
@@ -108,18 +124,21 @@ export async function openRooms(dir, { keepFree, idle = 400, maxBytes = 300 * 10
   }
 
   return {
-    close() {
+    /** Ends the open lines, which would never end by themselves. */
+    hangUp() {
       timers.forEach(clearInterval);
       open.forEach((res) => res.end());
+    },
+    close() {
       store.close();
       db.close();
     },
     count: () => q.count.get().n,
-    /** `known`: may open rooms and write. `visited` is called when someone knows a room. */
-    async handle(req, res, url, send, { known, visited, readBytes }) {
+    /** `known`: may open rooms and write. `mayAdd()`: not too many new ones. `visited` is called when someone knows a room. */
+    async handle(req, res, url, send, { known, visited, readBytes, network, mayAdd }) {
       const m = PATH.exec(url.pathname);
       try {
-        if (url.pathname === "/api/room/live") return req.method === "GET" ? listen(req, res, url) : send(res, 405, { error: "Nicht erlaubt" });
+        if (url.pathname === "/api/room/live") return req.method === "GET" ? listen(res, url, network) : send(res, 405, { error: "Nicht erlaubt" });
         const id = m?.[1] ?? url.pathname.split("/")[3];
         const room = ROOM.test(id ?? "") ? q.get.get(id) : undefined;
         const kill = String(req.headers["x-kill"] ?? "");
@@ -128,6 +147,7 @@ export async function openRooms(dir, { keepFree, idle = 400, maxBytes = 300 * 10
           if (!HEX.test(kill)) throw error(400, "Ungültige Anfrage.");
           if (room && room.kill !== kill) throw error(409, "Vergeben.");
           if (!room && q.count.get().n >= maxRooms) throw error(507, "Der Speicher auf dem Server ist voll.");
+          if (!room && !mayAdd()) throw error(429, "Das waren sehr viele gemeinsame Hefte. Bitte versuch es später noch einmal.");
           if (!room) q.add.run(id, kill, today());
           store.create(id);
           return send(res, 200, { ok: true });

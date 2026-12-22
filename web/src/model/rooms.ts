@@ -769,6 +769,8 @@ async function connect() {
   const all = [...rooms.values()].filter((s) => s.problem !== "ended").sort((a, b) => Number(b.opened) - Number(a.opened) || b.room.createdAt - a.room.createdAt).slice(0, 30);
   await Promise.all(all.map((s) => s.ready.catch(() => {})));
   if (document.visibilityState !== "visible" || !all.length) return hangUp();
+  // Safari counts the open line as part of the page, which would then never finish loading
+  if (document.readyState !== "complete") return window.addEventListener("load", () => setTimeout(() => void connect()), { once: true });
   const key = all.map((s) => s.keys.vault).sort().join();
   if (line.es && line.key === key) return;
   hangUp();

@@ -16,6 +16,7 @@ const DAY = 86_400_000;
 const MAX_NOTE = 4096;
 const MAX_NOTES = 100;
 const MAX_BOXES = 100_000;
+const MAX_ALL = 20_000; // 80 MB
 const PATH = /^\/api\/box\/([0-9a-f]{32})(?:\/(\d{1,15}))?$/;
 const HEX = /^[0-9a-f]{64}$/;
 const error = (status, message) => Object.assign(new Error(message), { status, shown: message });
@@ -37,6 +38,7 @@ export async function openBoxes(dir, { days = 30, idle = 400 } = {}) {
     used: db.prepare("UPDATE boxes SET day = ? WHERE id = ?"),
     drop: db.prepare("DELETE FROM boxes WHERE id = ?"),
     notes: db.prepare("SELECT n, body FROM notes WHERE box = ? ORDER BY n"),
+    all: db.prepare("SELECT count(*) AS n FROM notes"),
     count: db.prepare("SELECT count(*) AS n FROM notes WHERE box = ?"),
     put: db.prepare("INSERT INTO notes (box, body, at) VALUES (?, ?, ?)"),
     take: db.prepare("DELETE FROM notes WHERE box = ? AND n = ?"),
@@ -55,7 +57,7 @@ export async function openBoxes(dir, { days = 30, idle = 400 } = {}) {
   return {
     close: () => (clearInterval(timer), db.close()),
     /** `known`: may set up a box and drop notes. `visited` is called when someone knows a box. */
-    async handle(req, res, url, send, { known, visited, readBytes }) {
+    async handle(req, res, url, send, { known, visited, readBytes, mayAdd, mayDrop }) {
       const m = PATH.exec(url.pathname);
       if (!m) return send(res, 404, { error: "Nicht gefunden" });
       const [, id, n] = m;
@@ -67,6 +69,7 @@ export async function openBoxes(dir, { days = 30, idle = 400 } = {}) {
           if (!HEX.test(key)) throw error(400, "Ungültige Anfrage.");
           if (box && box.read !== key) throw error(409, "Vergeben.");
           if (!box && q.boxes.get().n >= MAX_BOXES) throw error(507, "Der Speicher auf dem Server ist voll.");
+          if (!box && !mayAdd()) throw error(429, "Bitte versuch es später noch einmal.");
           if (!box) q.add.run(id, key, today());
           return send(res, 200, { ok: true });
         }
@@ -77,9 +80,11 @@ export async function openBoxes(dir, { days = 30, idle = 400 } = {}) {
         }
         if (!n && req.method === "POST") {
           if (!known) throw error(401, "Bitte melde dich mit deinem Zugangscode an.");
+          if (!mayDrop()) throw error(429, "Bitte versuch es später noch einmal.");
           const body = await readBytes(req, MAX_NOTE);
           if (!body.length) throw error(400, "Ungültige Anfrage.");
           if (q.count.get(id).n >= MAX_NOTES) throw error(507, "Dort liegen schon zu viele Hefte.");
+          if (q.all.get().n >= MAX_ALL) throw error(507, "Der Speicher auf dem Server ist voll.");
           q.put.run(id, body, Date.now());
           return send(res, 200, { ok: true });
         }

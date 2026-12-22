@@ -482,6 +482,48 @@ test("Senden: Gäste füllen den Speicher nicht, große Hefte bleiben sparsam", 
   assert.ok(peak < 170, `zu viel Speicher: ${Math.round(peak)} MB`);
 });
 
+test("Gemeinsame Hefte: niemand kann den Server für alle anderen verstopfen", async () => {
+  const { s, data, cookie } = await syncServer({ ROOMS_ALL_MB: "2" });
+  const go = (method, path, { body, ...headers } = {}) => fetch(`${s.url}/api/room/${path}`, { method, body, headers: { cookie, "sec-fetch-site": "same-origin", ...headers } });
+  const kill = { "x-kill": HASH("a") };
+  // one network, many addresses
+  const codes = [];
+  for (let i = 0; i < 125; i++) codes.push((await go("POST", ID(100 + i), { ...kill, "fly-client-ip": `2a02:810:1:2:${i.toString(16)}::1` })).status);
+  assert.deepEqual([codes.filter((c) => c === 200).length, codes.at(-1)], [120, 429]);
+  assert.equal((await go("POST", ID(1), { ...kill, "fly-client-ip": "2a02:810:1:3::1" })).status, 200, "andere sind mit betroffen");
+  assert.equal((await go("POST", ID(100), { ...kill, "fly-client-ip": "2a02:810:1:2::9" })).status, 200, "bestehende bleiben erreichbar");
+  // all rooms together
+  const MB = Buffer.alloc(900 * 1024);
+  const put = (room, name, base = 0, body = MB) => go("PUT", `${ID(room)}/c${ID(name)}`, { body, "x-base": String(base) }).then((r) => r.status);
+  assert.deepEqual([await put(100, 1), await put(101, 1), await put(102, 1)], [200, 200, 507]);
+  assert.equal(await put(100, 1, 1, Buffer.from("klein")), 200, "ersetzen macht Platz");
+  assert.equal(await put(102, 1), 200);
+  assert.equal(await put(103, 1), 507);
+  assert.equal((await go("DELETE", ID(102), { "x-kill": "a" })).status, 200);
+  assert.equal(await put(103, 1), 200, "Löschen gibt den Platz nicht frei");
+  // the live line: nobody holds one for nothing
+  const none = await go("GET", `live?client=niemand-da&rooms=${ID(999)}`);
+  assert.match(await none.text(), /event: end/);
+  const lines = [];
+  for (let i = 0; i < 121; i++) lines.push(await go("GET", `live?client=client-${1000 + i}&rooms=${ID(100 + (i % 3 === 2 ? 3 : i % 3))}`, { "fly-client-ip": "10.0.0.1" }));
+  assert.deepEqual([lines[119].status, lines[120].status], [200, 429]);
+  assert.equal((await go("GET", `live?client=client-9999&rooms=${ID(100)}`, { "fly-client-ip": "10.0.0.2" })).status, 200);
+  // goes down at once although lines are open, and tidies up when it comes back
+  const gone = new Promise((r) => s.c.once("exit", r));
+  const before = Date.now();
+  s.c.kill("SIGTERM");
+  await gone;
+  assert.ok(Date.now() - before < 3000, "hängt beim Beenden");
+  const { DatabaseSync } = await import("node:sqlite");
+  const db = new DatabaseSync(join(data, "rooms", "rooms.db"));
+  db.exec("UPDATE rooms SET day = day - 5");
+  db.close();
+  await start({ DATA_DIR: data, APP_CODE: "ein-guter-code-1" });
+  const left = new DatabaseSync(join(data, "rooms", "rooms.db"));
+  assert.deepEqual(left.prepare("SELECT id FROM rooms ORDER BY id").all().map((r) => r.id), [ID(100), ID(101), ID(103)].sort());
+  left.close();
+});
+
 test("gibt als root gestartet alle Rechte ab", { skip: process.getuid?.() !== 0 }, async () => {
   const data = temp("mega-root-");
   const s = await start({ DATA_DIR: data, RUN_AS: "1000" });
