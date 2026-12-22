@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { createSync, joinSync, leaveSync, problemText, restoreSync, syncNow, useSync } from "../sync/sync";
 import { readCode, showCode } from "../sync/codec";
 import { getAccount, refreshAccount, useAccount } from "../tutor/account";
+import { SetupSteps } from "./SetupSteps";
 import { SignIn } from "../tutor/SignIn";
 
 const ago = (t: number) => {
@@ -46,18 +47,7 @@ export function SyncSettings() {
               ? "Der Code auf dem Server ist zu kurz. Er braucht mindestens 12 Zeichen. Ändere ihn so:"
               : "Hier erscheint ein Feld für deinen Zugangscode, sobald du ihn einmal auf dem Server hinterlegt hast. Das geht nur bei fly.io, nicht in der App:"}
           </p>
-          <ol className="steps">
-            <li>
-              Auf <b>fly.io</b> anmelden und die App <b>{location.hostname.split(".")[0]}</b> öffnen.
-            </li>
-            <li>
-              Links auf <b>Secrets</b> und ein neues Secret anlegen.
-            </li>
-            <li>
-              Name: <b className="mono">APP_CODE</b>, Wert: ein Code, den du dir ausdenkst (mindestens 12 Zeichen).
-            </li>
-            <li>Speichern, eine Minute warten und hier auf „Nochmal prüfen“ tippen.</li>
-          </ol>
+          <SetupSteps name="APP_CODE" value="ein Code, den du dir ausdenkst (mindestens 12 Zeichen)." />
           <button className="btn" disabled={busy} onClick={() => void run(async () => (await refreshAccount(), setError(getAccount().sync ? null : "Auf dem Server ist noch kein gültiger Code angekommen.")))}>
             Nochmal prüfen
           </button>

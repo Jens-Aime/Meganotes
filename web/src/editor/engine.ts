@@ -145,6 +145,8 @@ export function transformItem(it: PageItem, t: Transform): PageItem {
 }
 
 export class NoteEngine {
+  /** where the pencil is right now, if two notebooks lie side by side */
+  private static penIn: NoteEngine | null = null;
   pages: Page[] = [];
   zoom = 1;
   offX = 0;
@@ -286,6 +288,7 @@ export class NoteEngine {
   }
 
   destroy() {
+    if (NoteEngine.penIn === this) NoteEngine.penIn = null;
     clearTimeout(this.shapingTimer);
     this.ro.disconnect();
     cancelAnimationFrame(this.raf);
@@ -1508,6 +1511,7 @@ export class NoteEngine {
       this.penAt = now;
       this.penPos = p;
       this.penDown = true;
+      NoteEngine.penIn = this;
       this.penLost = false;
       // a palm that was already resting must not move the page while writing
       this.touches.clear();
@@ -1517,7 +1521,7 @@ export class NoteEngine {
     let hand = false;
     if (e.pointerType === "touch") {
       // the hand: pencil in use, or a contact much larger than a fingertip
-      if (this.writing || (this.active && !this.tools.fingerDraw)) return;
+      if (this.writing || NoteEngine.penIn?.writing || (this.active && !this.tools.fingerDraw)) return;
       if (now - this.penAt < PEN_BUSY || Math.max(e.width, e.height) > PALM) return;
       hand = now - this.penAt < PEN_RECENT && nearHand(this.penPos, p.x, p.y);
       if (!this.touches.size || !this.multi) this.multi = { fingers: 1, t: now };

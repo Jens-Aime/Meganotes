@@ -224,7 +224,7 @@ export function TutorPanel({
             <>
               <p>
                 {s.provider === "builtin"
-                  ? "Die eingebaute KI ist auf dem Server noch nicht eingerichtet. Bis dahin kannst du in den Einstellungen einen eigenen Schlüssel eintragen."
+                  ? "Die eingebaute KI ist auf dem Server noch nicht eingerichtet. Wie das geht, steht in den Einstellungen."
                   : "Für den gewählten Anbieter fehlt noch dein Schlüssel."}
               </p>
               <button className="btn primary" onClick={onOpenSettings}>

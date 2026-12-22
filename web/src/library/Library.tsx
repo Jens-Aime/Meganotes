@@ -246,7 +246,7 @@ export function Library({ onOpen, onOpenSettings }: { onOpen: (id: string, page?
     ? folders.filter((f) => f.name.toLowerCase().includes(q))
     : folders.filter((f) => (f.parentId ?? null) === folderId);
   const recent =
-    !q && !folderId
+    !q && !folderId && all.length + folders.length > 5 // with only a few it would show everything twice
       ? all
           .filter((n) => n.openedAt)
           .sort((a, b) => (b.openedAt ?? 0) - (a.openedAt ?? 0))

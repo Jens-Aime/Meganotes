@@ -81,7 +81,7 @@ export function presetStrokes(p: Preset, color: string): Stroke[] {
   return [...(p.lines ?? []).map((l) => make(l, 1.6)), ...(p.thin ?? []).map((l) => make(l, 1)), ...(p.dashed ?? []).map((l) => make(l, 1, "dash"))];
 }
 
-function contentBox(strokes: Stroke[], items: PageItem[]) {
+export function contentBox(strokes: Stroke[], items: PageItem[]) {
   return unionBBox([...strokes.map(strokeBBox), ...items.map(itemBBox)]) ?? { x: 0, y: 0, w: 1, h: 1 };
 }
 

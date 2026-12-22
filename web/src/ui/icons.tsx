@@ -289,6 +289,23 @@ export const Icon = {
       <path d="M8 11V8a4 4 0 0 1 8 0v3" />
     </I>
   ),
+  swap: () => (
+    <I>
+      <path d="M4 8h15M15 4l4 4-4 4M20 16H5M9 12l-4 4 4 4" />
+    </I>
+  ),
+  split: () => (
+    <I>
+      <rect x="3.5" y="5" width="17" height="14" rx="2" />
+      <path d="M12 5v14" />
+    </I>
+  ),
+  graph: () => (
+    <I>
+      <path d="M5 4v15h15" />
+      <path d="M7 8c2.5 9 5 9 7 3 1-3 2.500-4.500 5-5" />
+    </I>
+  ),
   zoomFit: () => (
     <I>
       <path d="M4 9V5a1 1 0 011-1h4M15 4h4a1 1 0 011 1v4M20 15v4a1 1 0 01-1 1h-4M9 20H5a1 1 0 01-1-1v-4" />

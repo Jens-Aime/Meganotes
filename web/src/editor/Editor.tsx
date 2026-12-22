@@ -10,6 +10,8 @@ import { Toolbar, PEN_COLORS, PEN_SIZES, HL_COLORS, HL_SIZES, ERASER_SIZES, TAPE
 import { ownImages, setClip, useClip, type Clip } from "./clipboard";
 import { TextEditor } from "./TextEditor";
 import { ElementPicker } from "./ElementPicker";
+import { GraphForm } from "./GraphForm";
+import { Beside, saveBeside, savedBeside } from "./Beside";
 import { saveElement } from "./elements";
 import { TeacherBar } from "./TeacherBar";
 import { itemBBox, prepareImage, textHeight } from "../ink/items";
@@ -32,6 +34,7 @@ import { Icon } from "../ui/icons";
 import { Dialog, Menu, Popover, type MenuItem } from "../ui/Menu";
 import { SizePicker, TemplatePicker, lastPaper, rememberPaper, type Paper } from "../ui/TemplatePicker";
 import { templateLeft } from "../ink/templates";
+import { isDark } from "../ink/render";
 import { PAPER_COLORS } from "../model/types";
 
 const TOOLS_KEY = "meganotes.tools.v1";
@@ -106,7 +109,7 @@ export function Editor({
   const [tools, setTools] = useState<ToolState>(loadTools);
   const [hist, setHist] = useState({ undo: false, redo: false });
   const [current, setCurrent] = useState(0);
-  const [showPages, setShowPages] = useState(() => window.innerWidth > 1000);
+  const [showPages, setShowPages] = useState(() => window.innerWidth > 1000 && !savedBeside(notebookId)?.id);
   const [showTutor, setShowTutor] = useState(false);
   const [selection, setSelection] = useState<Selection | null>(null);
   const [selRect, setSelRect] = useState<{ x: number; y: number; w: number; h: number } | null>(null);
@@ -127,6 +130,9 @@ export function Editor({
     savePresets(p);
   };
   const [elements, setElements] = useState<DOMRect | null>(null);
+  const [graph, setGraph] = useState<DOMRect | null>(null);
+  /** another notebook next to this one, to look things up */
+  const [beside, setBeside] = useState(() => !!savedBeside(notebookId)?.id);
   const [selMore, setSelMore] = useState<DOMRect | null>(null);
   const [reading, setReading] = useState(false);
   const clip = useClip();
@@ -1005,7 +1011,17 @@ export function Editor({
     const name = prompt("Name des Lesezeichens (darf leer bleiben)", "");
     if (name !== null) setBookmark(i, name.trim());
   };
+  const toggleBeside = () => {
+    if (beside) saveBeside(notebookId, null);
+    else {
+      saveBeside(notebookId, "");
+      setShowPages(false); // both notebooks need the room
+      setShowTutor(false);
+    }
+    setBeside(!beside);
+  };
   const moreItems: MenuItem[] = [
+    { label: beside ? "Heft daneben schließen" : "Heft daneben legen", icon: <Icon.split />, onClick: toggleBeside },
     { label: "Seite danach einfügen", icon: <Icon.plus />, onClick: () => void addPage() },
     { label: "PDF-Seiten einfügen", icon: <Icon.file />, onClick: () => pdfRef.current?.click() },
     { label: "Aufnahmen", icon: <Icon.mic />, onClick: () => setDialog("audio") },
@@ -1046,6 +1062,8 @@ export function Editor({
     );
   }
 
+  /** little room, e.g. next to another notebook */
+  const narrow = (hostRef.current?.clientWidth ?? 1000) < 690;
   const curPage = pages[current] ?? engineRef.current?.spare;
 
   return (
@@ -1215,14 +1233,29 @@ export function Editor({
             }}
           />
         )}
+        <div className="panes">
+        {beside && !teaching && (
+          <Beside
+            notebookId={notebookId}
+            livePages={pages}
+            onClose={toggleBeside}
+            onSwap={async (id) => {
+              // go on at the page that is in view over there
+              const other = await getNotebook(id);
+              if (other) await saveNotebook({ ...other, lastPage: savedBeside(notebookId)?.page ?? 0 }).catch(() => {});
+              saveBeside(id, notebookId, current);
+              onSwitch(id);
+            }}
+          />
+        )}
         <div className="canvas-wrap">
           <div ref={hostRef} className="canvas-host" />
           {selection && selRect && !dragging && (
             <div
-              className="sel-menu"
+              className={"sel-menu" + (narrow ? " narrow" : "")}
               style={{
                 // keep the whole menu on screen
-                left: Math.max(310, Math.min((hostRef.current?.clientWidth ?? 1000) - 310, selRect.x + selRect.w / 2)),
+                left: narrow ? "50%" : Math.max(338, Math.min((hostRef.current?.clientWidth ?? 1000) - 338, selRect.x + selRect.w / 2)),
                 top: Math.max(8, selRect.y - 52),
               }}
             >
@@ -1243,7 +1276,7 @@ export function Editor({
               <button onClick={() => engineRef.current?.deleteSelection()}>Löschen</button>
               <button onClick={() => copySelection()}>Kopieren</button>
               <button onClick={() => copySelection(true)}>Ausschneiden</button>
-              <button onClick={() => engineRef.current?.duplicateSelection()}>Duplizieren</button>
+              {!narrow && <button onClick={() => engineRef.current?.duplicateSelection()}>Duplizieren</button>}
               <span className="sel-colors">
                 {presets.penColors.slice(0, 5).map((c) => (
                   <button
@@ -1306,6 +1339,7 @@ export function Editor({
             </button>
           </div>
         </div>
+        </div>
         {showTutor && nb && !teaching && (
           <TutorPanel
             notebookId={nb.id}
@@ -1331,6 +1365,7 @@ export function Editor({
             { label: "Bild", icon: <Icon.image />, onClick: () => imageRef.current?.click() },
             { label: "Foto aufnehmen", icon: <Icon.camera />, onClick: () => cameraRef.current?.click() },
             { label: "PDF-Seiten", icon: <Icon.file />, onClick: () => pdfRef.current?.click() },
+            { label: "Funktionsgraph", icon: <Icon.graph />, onClick: () => setGraph(insertMenu) },
             { label: "Elemente", icon: <Icon.shapes />, onClick: () => setElements(insertMenu) },
             { label: "Tonaufnahme", icon: <Icon.mic />, onClick: () => setDialog("audio") },
             { label: "Abdeckband zum Abfragen", icon: <Icon.tape />, onClick: () => setTools((t) => ({ ...t, tool: "tape" })) },
@@ -1342,6 +1377,7 @@ export function Editor({
           anchor={selMore}
           onClose={() => setSelMore(null)}
           items={[
+            ...(narrow ? [{ label: "Duplizieren", icon: <Icon.copy />, onClick: () => engineRef.current?.duplicateSelection() }] : []),
             { label: "In Text umwandeln", icon: <Icon.text />, onClick: () => void selectionToText() },
             { label: "Karteikarte daraus machen", icon: <Icon.cards />, onClick: () => void cardFromSelection() },
             { label: "Als Element speichern", icon: <Icon.shapes />, onClick: () => void keepAsElement() },
@@ -1377,6 +1413,17 @@ export function Editor({
             </button>
           </div>
         </Dialog>
+      )}
+      {graph && (
+        <Popover anchor={graph} onClose={() => setGraph(null)} width={Math.min(440, window.innerWidth - 24)}>
+          <GraphForm
+            ink={curPage && isDark(curPage.paper) ? "#f2f2f2" : "#1d1d1f"}
+            onPick={(c) => {
+              setGraph(null);
+              place(c);
+            }}
+          />
+        </Popover>
       )}
       {elements && (
         <Popover anchor={elements} onClose={() => setElements(null)} width={Math.min(460, window.innerWidth - 24)}>

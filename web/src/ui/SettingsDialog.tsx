@@ -6,6 +6,7 @@ import { refreshAccount, signOut, useAccount } from "../tutor/account";
 import { SignIn } from "../tutor/SignIn";
 import { Dialog } from "./Menu";
 import { SyncSettings } from "./SyncSettings";
+import { SetupSteps } from "./SetupSteps";
 import { inputLog } from "../editor/gestures";
 import { VERSION } from "../update";
 
@@ -17,6 +18,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
   const [key, setKey] = useState(s.apiKey);
   const [orKey, setOrKey] = useState(s.openrouterKey);
   const [show, setShow] = useState(false);
+  const [asked, setAsked] = useState(false);
   const [copied, setCopied] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [backup, setBackup] = useState<Blob | null>(null);
@@ -66,7 +68,17 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
               <SignIn />
             </>
           ) : (
-            <p className="hint">Die eingebaute KI ist auf dem Server noch nicht eingerichtet.</p>
+            <>
+              <p className="hint">
+                Damit der Tutor antwortet, braucht der Server einen Claude-Schlüssel. Den legst du auf <b>platform.claude.com</b> unter „API Keys“ an. Bezahlt wird dort nach Nutzung, ein
+                Claude-Abo reicht dafür nicht. Setz dort am besten gleich ein Monatslimit. Dann:
+              </p>
+              <SetupSteps name="ANTHROPIC_API_KEY" value="der Schlüssel." />
+              <button className="btn" onClick={() => void refreshAccount().then(() => setAsked(true))}>
+                Nochmal prüfen
+              </button>
+              {asked && <p className="hint">Auf dem Server ist noch kein Schlüssel angekommen.</p>}
+            </>
           ))}
         <details className="advanced" open={s.provider !== "builtin"}>
         <summary>Anbieter ändern</summary>

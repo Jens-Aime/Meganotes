@@ -449,6 +449,96 @@ const tests = {
     ok((await page0(p)).s.length === 1, "Strich nach dem Aktualisieren weg");
   },
 
+  async "Funktionsgraph: Vorschau, Fehlertext, landet als Tinte auf der Seite"(p) {
+    await newNotebook(p);
+    const open = async () => {
+      await p.click("[aria-label=Einfügen]");
+      await p.click(".menu >> text=Funktionsgraph");
+    };
+    await open();
+    await p.fill("[aria-label='Formel 1']", "x^2 - ");
+    ok((await p.textContent(".graph-form .hint")).includes("mittendrin"), "Fehler nicht erklärt");
+    ok(await p.locator(".graph-form button:has-text('Einfügen')").isDisabled(), "kaputte Formel einfügbar");
+    await p.fill("[aria-label='Formel 1']", "0,5x²-2");
+    await p.click("text=+ weitere Funktion");
+    await p.fill("[aria-label='Formel 2']", "1/x");
+    await p.click(".graph-form button:has-text('Einfügen')");
+    await p.waitForFunction(() => window.__engine.pages[0].strokes.length > 0);
+    const r = await p.evaluate(() => {
+      const { strokes, items } = window.__engine.pages[0];
+      const of = (c) => strokes.filter((s) => s.color === c).map((s) => s.points);
+      const ten = items.find((i) => i.text === "−2"); // left of the y axis or below the x axis
+      return { a: of("#1f5fbf"), b: of("#d43a3a"), labels: items.map((i) => i.text), ten: !!ten };
+    });
+    ok(r.a.length === 1 && r.b.length === 2, `${r.a.length} und ${r.b.length} Kurvenstücke`);
+    ok(r.labels.includes("2") && r.ten, "Zahlen an den Achsen fehlen: " + r.labels);
+    // it really is that parabola: second differences are constant
+    const pts = r.a[0].slice(5, -5);
+    const at = (k) => pts[Math.round(((pts.length - 1) * k) / 4)][1];
+    ok(Math.abs(at(0) - 2 * at(1) + at(2) - (at(2) - 2 * at(3) + at(4))) < 0.6 && at(2) > at(0), "keine Parabel");
+    await p.click("[aria-label=Rückgängig]");
+    ok((await page0(p)).s.length === 0, "nicht mit einem Schritt rückgängig");
+    await open();
+    ok((await p.inputValue("[aria-label='Formel 1']")) === "0,5x²-2", "letzte Formel vergessen");
+  },
+
+  async "Zwei Hefte nebeneinander: links blättern, rechts schreiben, tauschen"(p) {
+    await newNotebook(p, "Mitschrift");
+    await library(p);
+    await importPdfs(p, "gross.pdf");
+    await inEditor(p);
+    await library(p);
+    await p.click("[aria-label='Mitschrift öffnen'] >> nth=0");
+    await inEditor(p);
+    await p.click("[aria-label=Mehr]");
+    await p.click("text=Heft daneben legen");
+    await p.click(".beside-item:has-text('gross')");
+    await p.waitForFunction(() => document.querySelector(".beside-page")?.textContent === "1 / 200");
+    await p.waitForTimeout(500);
+    const pageNo = () => p.textContent(".beside-page").then((s) => parseInt(s));
+    const send = (type, steps, where = ".canvas-wrap") =>
+      p.evaluate(
+        ([type, steps, where]) => {
+          const el = document.querySelectorAll(where + " canvas")[1];
+          const b = el.getBoundingClientRect();
+          for (const [t, id, x, y] of steps) el.dispatchEvent(new PointerEvent("pointer" + t, { pointerId: id, pointerType: type, pressure: 0.5, buttons: t === "up" ? 0 : 1, width: 20, height: 20, clientX: b.left + x, clientY: b.top + y, bubbles: true, cancelable: true }));
+        },
+        [type, steps, where],
+      );
+    const swipe = (n) => Array.from({ length: n }, (_, i) => ["move", 7, 200, 600 - i * 25]);
+    // the hand on the other notebook while writing moves nothing there
+    await send("pen", [["down", 3, 100, 200], ["move", 3, 150, 220]]);
+    for (let k = 0; k < 4; k++) await send("touch", [["down", 7, 200, 600], ...swipe(24), ["up", 7, 200, 25]], ".beside");
+    await send("pen", [["move", 3, 250, 220], ["up", 3, 250, 220]]);
+    await p.waitForTimeout(300);
+    ok((await pageNo()) === 1, "Hand blättert das andere Heft um");
+    ok((await page0(p)).s.length === 1, "Strich fehlt");
+    // finger and pencil turn pages there and write nothing
+    for (let k = 0; k < 5; k++) await send(k % 2 ? "pen" : "touch", [["down", 7, 200, 600], ...swipe(24), ["up", 7, 200, 25]], ".beside");
+    await p.waitForTimeout(900);
+    const n = await pageNo();
+    ok(n > 3, "Blättern im anderen Heft geht nicht: Seite " + n);
+    const marks = () => p.evaluate(() => new Promise((res) => (indexedDB.open("meganotes").onsuccess = (e) => (e.target.result.transaction("pages").objectStore("pages").getAll().onsuccess = (x) => res(x.target.result.filter((q) => q.strokes.length || q.strokes.byteLength).length)))));
+    await p.waitForTimeout(1200);
+    ok((await marks()) === 1, "im anderen Heft wurde geschrieben");
+    // the whole selection menu fits into the narrow half
+    await p.click("[aria-label=Lasso]");
+    await send("pen", [["down", 3, 60, 150], ["move", 3, 200, 250], ["move", 3, 300, 300], ["up", 3, 300, 300]]);
+    await p.waitForSelector(".sel-menu");
+    const cut = await p.evaluate(() => ((m) => [m.scrollWidth - m.clientWidth, m.getBoundingClientRect().right - innerWidth])(document.querySelector(".sel-menu")));
+    ok(cut[0] <= 1 && cut[1] <= 0, "Auswahlmenü abgeschnitten: " + cut);
+    await p.click("[aria-label=Stift]");
+    // it is still there after opening the app again
+    await p.reload();
+    await p.waitForFunction((n) => document.querySelector(".beside-page")?.textContent === `${n} / 200`, n);
+    await p.click("[aria-label='Hefte tauschen']");
+    await p.waitForFunction(() => window.__engine?.pages.length === 200);
+    ok((await p.textContent(".beside-title")) === "Mitschrift", "nicht getauscht");
+    await p.waitForFunction((n) => document.querySelector(".page-pill span").textContent.startsWith(n + " /"), n);
+    await p.click("[aria-label='Heft daneben schließen']");
+    ok((await p.locator(".beside").count()) === 0, "schließt nicht");
+  },
+
   async "Gerader Marker, Radierer nur für Marker, eigene Stärke und Farbe"(p) {
     await newNotebook(p);
     await drag(p, line(200, 300, 500, 300));
