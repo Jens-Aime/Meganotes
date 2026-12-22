@@ -1534,6 +1534,87 @@ z.close()`;
     await q.context().close();
   },
 
+  async "Gelöschte Seiten: zurückholen, endgültig löschen, aufräumen"(p) {
+    await newNotebook(p, "Papierkorb");
+    const deck = () => p.evaluate(() => window.__engine.pages.map((q) => q.strokes.length));
+    const bin = (change) =>
+      p.evaluate(
+        (days) =>
+          new Promise((done) => {
+            const r = indexedDB.open("meganotes");
+            r.onsuccess = () => {
+              const t = r.result.transaction("bin", "readwrite"), s = t.objectStore("bin"), a = s.getAll();
+              a.onsuccess = () => days && a.result.forEach((b) => s.put({ ...b, at: b.at - days * 86400000 }));
+              t.oncomplete = () => (r.result.close(), done(a.result.length));
+            };
+          }),
+        change,
+      );
+    await drag(p, line(200, 200, 400, 260));
+    for (const n of [2, 3]) {
+      await p.click("[aria-label='Mehr']");
+      await p.click("text=Seite danach einfügen");
+      await p.waitForFunction((n) => window.__engine.pages.length === n, n);
+      await p.waitForTimeout(400);
+      if (n === 2) for (const y of [200, 260]) await drag(p, line(200, y, 400, y + 40));
+    }
+    const all = await deck();
+    eq([...all].sort(), [0, 1, 2], "Aufbau");
+    const two = all.indexOf(2);
+    const remove = async (i) => {
+      await p.evaluate((i) => window.__engine.scrollToPage(i), i);
+      await p.waitForTimeout(500);
+      const n = (await deck()).length;
+      await p.click("[aria-label='Mehr']");
+      await p.click(".menu >> text=Seite löschen");
+      await p.waitForFunction((n) => window.__engine.pages.length === n, n - 1);
+      await p.waitForSelector(".toast.action");
+    };
+    await remove(two);
+    eq(await bin(), 1, "Papierkorb");
+    await p.click(".toast >> text=Rückgängig");
+    await p.waitForFunction(() => window.__engine.pages.length === 3);
+    eq([await deck(), await bin()], [all, 0], "sofort zurück");
+    await remove(two);
+    await remove((await deck()).indexOf(0)); // an empty page isn't worth keeping
+    eq(await bin(), 1, "leere Seite");
+    // long after: also after a restart
+    await library(p);
+    await p.reload();
+    await p.click("[aria-label='Papierkorb öffnen']");
+    await inEditor(p);
+    const grid = () => p.click(".page-sidebar >> text=Übersicht");
+    await grid();
+    await p.click(".grid-page.binned");
+    await p.click("text=Wiederherstellen");
+    await p.waitForFunction(() => window.__engine.pages.length === 2);
+    eq([(await deck()).sort(), await bin()], [[1, 2], 0], "wiederhergestellt");
+    await p.waitForFunction(() => !document.querySelector(".grid-page.binned"));
+    await p.click("text=Schließen");
+    // for good
+    await remove((await deck()).indexOf(2));
+    await grid();
+    p.once("dialog", (d) => d.accept());
+    await p.click(".grid-page.binned");
+    await p.click("text=Endgültig löschen");
+    await p.waitForFunction(() => !document.querySelector(".grid-page.binned"));
+    eq(await bin(), 0, "endgültig");
+    await p.click("text=Schließen");
+    // after a month it is gone by itself
+    await drag(p, line(200, 400, 400, 460));
+    await p.click("[aria-label='Mehr']");
+    await p.click("text=Seite danach einfügen");
+    await p.waitForFunction(() => window.__engine.pages.length === 2);
+    await p.waitForTimeout(400);
+    await remove(0);
+    eq(await bin(31), 1, "vor dem Aufräumen");
+    await library(p);
+    await p.reload();
+    await p.waitForSelector("[aria-label='Papierkorb öffnen']");
+    await p.waitForTimeout(500);
+    eq(await bin(), 0, "nach einem Monat");
+  },
+
   async "Tabelle einfügen: Größe ziehen, Linien bleiben einzeln"(p) {
     await newNotebook(p, "Tabelle");
     await p.click("[aria-label=Einfügen]");

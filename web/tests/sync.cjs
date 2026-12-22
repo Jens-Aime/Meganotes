@@ -327,6 +327,50 @@ const tests = {
     await count(a, 2);
     await write(a, 200, 300);
     await c.waitForFunction(() => window.__zoom.pages[0].strokes.length === 3 && window.__engine.pages[0].strokes.length === 3);
+    // someone writes while this one rubs out: undoing brings back only what was rubbed out
+    await c.click("[aria-label=Radierer]");
+    await c.evaluate(() => {
+      window.__zoom.tools = { ...window.__zoom.tools, eraserMode: "stroke" };
+      const el = document.querySelectorAll(".zoomwin canvas")[1];
+      const r = el.getBoundingClientRect();
+      window.__rub = (t, x) => el.dispatchEvent(new PointerEvent("pointer" + t, { pointerId: 6, pointerType: "pen", pressure: t === "up" ? 0 : 0.5, buttons: t === "up" ? 0 : 1, clientX: r.x + x, clientY: r.y + 60, bubbles: true, cancelable: true }));
+      window.__rub("down", 60);
+      for (let x = 65; x < 160; x += 5) window.__rub("move", x);
+    });
+    await write(a, 200, 400);
+    await a.waitForTimeout(1200);
+    await c.evaluate(() => window.__rub("up", 160));
+    await count(a, 3);
+    await count(c, 3);
+    await c.click("[aria-label=Rückgängig]");
+    await count(a, 4);
+    await roomSettle(a, c);
+  },
+
+  async "Gelöscht hat jemand anderes: die Seite lässt sich zurückholen"(b, s) {
+    const [a, c] = await Promise.all([device(b, s), device(b, s, null, true)]);
+    await create(a, "Referat");
+    await write(a, 200, 200);
+    await a.click("[aria-label='Mehr']");
+    await a.click("text=Seite danach einfügen");
+    await a.waitForFunction(() => window.__engine.pages.length === 2);
+    await saved(a);
+    const link = await together(a, "Jens");
+    await c.goto("about:blank");
+    await visit(c, link);
+    await c.fill("[aria-label='Dein Name']", "Peter");
+    await c.click(".dialog button:has-text('Weiter')");
+    await c.click("text=Mitmachen");
+    await c.waitForFunction(() => window.__engine?.pages.length === 2 && window.__engine.pages[0].strokes.length === 1);
+    await roomSettle(a, c);
+    await c.click("[aria-label='Mehr']");
+    await c.click(".menu >> text=Seite löschen");
+    await a.waitForFunction(() => window.__engine.pages.length === 1 && !window.__engine.pages[0].strokes.length);
+    if (!(await a.isVisible(".page-sidebar >> text=Übersicht"))) await a.click("[aria-label=Seitenübersicht]");
+    await a.click(".page-sidebar >> text=Übersicht");
+    await a.click("[aria-label='Gelöschte Seite 1']");
+    await a.click("text=Wiederherstellen");
+    for (const p of [a, c]) await p.waitForFunction(() => window.__engine.pages.length === 2 && window.__engine.pages[0].strokes.length === 1);
     await roomSettle(a, c);
   },
 

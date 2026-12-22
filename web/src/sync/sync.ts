@@ -2,7 +2,7 @@
 // together with what changed here and sends the result. Everything leaves the device
 // encrypted (codec.ts); the server only knows names without meaning and revisions.
 import { useSyncExternalStore } from "react";
-import { applyRemote, db, deleteNotebook, getNotebook, packPage, unpackPage, type RemoteChange, type SyncState } from "../model/db";
+import { applyRemote, binned, db, deleteNotebook, getNotebook, packPage, unpackPage, type RemoteChange, type SyncState } from "../model/db";
 import { pencil } from "../model/saver";
 import type { Notebook, Page } from "../model/types";
 import { refreshAccount, setAccount } from "../tutor/account";
@@ -13,7 +13,7 @@ import { nextVersion, SYNCED, tracker, type SyncedStore } from "./track";
 const KEY = "meganotes.sync.v1";
 const CHUNK = 4 * 1024 * 1024;
 const PARALLEL = 4;
-const ALL = [...SYNCED, "outbox", "bases", "syncState"] as const;
+const ALL = [...SYNCED, "outbox", "bases", "syncState", "bin"] as const;
 
 export type Problem = "offline" | "signin" | "gone" | "full" | "device-full" | "update" | "server";
 
@@ -259,6 +259,12 @@ async function apply(batch: Incoming[]) {
             continue;
           }
           clean();
+          if (store === "pages") {
+            // the notebook came first and doesn't list it any more
+            const nb = changes.find((c) => c.store === "notebooks" && c.id === mine.notebookId)?.before as unknown as Notebook | undefined;
+            const b = binned(raw as Page, nb?.pageIds.indexOf(id) ?? 0);
+            if (b) void tx.objectStore("bin").put(b);
+          }
           void s.delete(id as never);
           changes.push({ store, id, before: mine });
         }
@@ -294,6 +300,10 @@ async function afterwards(goneFiles: string[], goneNotebooks: string[]) {
     for (let c = await d.transaction("pages").store.openCursor(); c; c = await c.continue()) {
       if (c.value.pdf) used.add(c.value.pdf.fileId);
       for (const it of c.value.items ?? []) if (it.type === "image") used.add(it.fileId);
+    }
+    for (const { page } of await d.getAll("bin")) {
+      if (page.pdf) used.add(page.pdf.fileId);
+      for (const it of page.items ?? []) if (it.type === "image") used.add(it.fileId);
     }
     const tx = d.transaction(["files", "texts", "outbox", "bases"], "readwrite");
     for (const id of goneFiles) {

@@ -2039,6 +2039,14 @@ button:disabled {
   font-size: 13px;
   color: var(--text-2);
 }
+.grid-pages h3 {
+  grid-column: 1 / -1;
+  margin: 14px 0 -8px;
+  font-size: 15px;
+}
+.grid-page.binned .page-thumb {
+  opacity: 0.55;
+}
 .grid-page .page-thumb {
   border-radius: 6px;
   box-shadow: 0 1px 5px rgba(0, 0, 0, 0.16);

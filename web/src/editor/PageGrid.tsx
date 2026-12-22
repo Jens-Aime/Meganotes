@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { Notebook, Page } from "../model/types";
-import { listNotebooks } from "../model/db";
+import { type Binned, emptyBin, listBin, listNotebooks, TRASH_DAYS } from "../model/db";
 import { Thumb } from "../ui/Thumb";
 import { Icon } from "../ui/icons";
 import { Menu, type MenuItem } from "../ui/Menu";
@@ -14,6 +14,8 @@ export interface PageGridActions {
   /** put the pages in front of page `before` (pages.length = at the end) */
   move: (idx: number[], before: number) => void;
   copyTo: (idx: number[], nb: Notebook) => Promise<void>;
+  /** brings a deleted page back and says where it is now */
+  unbin: (b: Binned) => Promise<number>;
 }
 
 /** All pages at a glance, with actions for several at once. */
@@ -38,6 +40,12 @@ export function PageGrid({
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [moving, setMoving] = useState(false);
   const [menu, setMenu] = useState<{ rect: DOMRect; items: MenuItem[] } | null>(null);
+  const [bin, setBin] = useState<Binned[]>([]);
+  useEffect(() => {
+    let alive = true;
+    void listBin(notebookId).then((b) => alive && setBin(b), () => {});
+    return () => void (alive = false);
+  }, [notebookId, pages]);
   const currentRef = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     currentRef.current?.scrollIntoView({ block: "center" });
@@ -123,6 +131,27 @@ export function PageGrid({
             Ans Ende
           </button>
         )}
+        {!moving && bin.length > 0 && <h3>Gelöscht</h3>}
+        {!moving &&
+          bin.map((b) => (
+            <button
+              key={b.id}
+              className="grid-page binned"
+              aria-label={`Gelöschte Seite ${b.index + 1}`}
+              onClick={(e) =>
+                setMenu({
+                  rect: e.currentTarget.getBoundingClientRect(),
+                  items: [
+                    { label: "Wiederherstellen", icon: <Icon.undo />, onClick: () => void actions.unbin(b).then((at) => setTimeout(() => document.querySelectorAll(".grid-page")[at]?.scrollIntoView({ block: "center" }), 60)) },
+                    { label: "Endgültig löschen", icon: <Icon.trash />, danger: true, onClick: () => confirm("Diese Seite endgültig löschen?") && void emptyBin([b.id]).then(() => setBin((l) => l.filter((x) => x.id !== b.id))) },
+                  ],
+                })
+              }
+            >
+              <Thumb page={b.page} width={150} className="page-thumb" />
+              <span>noch {Math.max(1, Math.ceil(TRASH_DAYS - (Date.now() - b.at) / 86400000))} Tage</span>
+            </button>
+          ))}
       </div>
       {selecting && !moving && (
         <footer className="grid-bar">

@@ -39,7 +39,21 @@ interface MegaDB extends DBSchema {
   roomState: { key: string; value: RoomState; indexes: { byRoom: string } };
   /** what a notebook looked like when it was last sent or received, see heft.ts */
   versions: { key: string; value: Version; indexes: { byNotebook: string } };
+  /** deleted pages, only on this device, see TRASH_DAYS */
+  bin: { key: string; value: Binned; indexes: { byNotebook: string } };
 }
+
+/** A deleted page (packed) and where it was. */
+export interface Binned {
+  id: string;
+  notebookId: string;
+  index: number;
+  at: number;
+  page: Page;
+}
+/** What to keep of a page that is being deleted; nothing if it was empty. */
+export const binned = (page: Page, index: number): Binned | null =>
+  page.strokes.length || page.items?.length || page.pdf ? { id: page.id, notebookId: page.notebookId, index: Math.max(0, index), at: Date.now(), page } : null;
 
 export interface Version {
   id: string;
@@ -120,7 +134,7 @@ let dbp: Promise<IDBPDatabase<MegaDB>> | null = null;
 
 export function db() {
   if (!dbp) {
-    dbp = openDB<MegaDB>("meganotes", 10, {
+    dbp = openDB<MegaDB>("meganotes", 11, {
       upgrade(d, oldVersion) {
         if (oldVersion < 1) {
           d.createObjectStore("notebooks", { keyPath: "id" });
@@ -153,6 +167,7 @@ export function db() {
         }
         if (oldVersion < 9) d.createObjectStore("lessons", { keyPath: "id" });
         if (oldVersion < 10) d.createObjectStore("grades", { keyPath: "id" });
+        if (oldVersion < 11) d.createObjectStore("bin", { keyPath: "id" }).createIndex("byNotebook", "notebookId");
       },
       // a newer version of the app wants to upgrade in another tab: let it
       blocking(_cur, _next, ev) {
@@ -271,14 +286,35 @@ export async function savePage(p: Page) {
   localChange(p.notebookId, { page: p.id });
 }
 
-export async function deletePage(id: string) {
-  await (await db()).delete("pages", id);
+/** The page stays in the bin for a while, as it is on the screen. */
+export async function deletePage(page: Page, index: number) {
+  const tx = (await db()).transaction(["pages", "bin"], "readwrite");
+  const b = binned(packPage(page), index);
+  if (b) void tx.objectStore("bin").put(b);
+  void tx.objectStore("pages").delete(page.id);
+  await tx.done;
+}
+
+/** Deleted pages of a notebook, last one first. */
+export async function listBin(notebookId: string): Promise<Binned[]> {
+  const d = await db();
+  const there = new Set(await d.getAllKeysFromIndex("pages", "byNotebook", notebookId)); // brought back meanwhile
+  return (await d.getAllFromIndex("bin", "byNotebook", notebookId))
+    .filter((b) => !there.has(b.id))
+    .sort((a, b) => b.at - a.at || a.index - b.index)
+    .map((b) => ({ ...b, page: unpackPage(b.page) }));
+}
+
+export async function emptyBin(ids: string[]) {
+  const tx = (await db()).transaction("bin", "readwrite");
+  for (const id of ids) void tx.store.delete(id);
+  await tx.done;
 }
 
 /** Permanently removes a notebook with everything that belongs only to it. */
 export async function deleteNotebook(nb: Notebook) {
   const d = await db();
-  const tx = d.transaction(["notebooks", "pages", "files", "thumbs", "texts", "ink", "audio", "audioChunks", "cards", "versions", "rooms", "roomState"], "readwrite");
+  const tx = d.transaction(["notebooks", "pages", "files", "thumbs", "texts", "ink", "audio", "audioChunks", "cards", "versions", "rooms", "roomState", "bin"], "readwrite");
   const mine = new Set(nb.pageIds);
   const fileIds = new Set<string>();
   const stillUsed = new Set<string>();
@@ -286,6 +322,12 @@ export async function deleteNotebook(nb: Notebook) {
     const into = mine.has(c.value.id) ? fileIds : stillUsed; // copied pages share their PDF
     if (c.value.pdf) into.add(c.value.pdf.fileId);
     for (const it of c.value.items ?? []) if (it.type === "image") into.add(it.fileId);
+  }
+  for (const b of await tx.objectStore("bin").getAll()) {
+    const into = b.notebookId === nb.id ? fileIds : stillUsed;
+    if (b.page.pdf) into.add(b.page.pdf.fileId);
+    for (const it of b.page.items ?? []) if (it.type === "image") into.add(it.fileId);
+    if (b.notebookId === nb.id) void tx.objectStore("bin").delete(b.id);
   }
   for (const pid of nb.pageIds) {
     for (const store of ["pages", "thumbs", "ink"] as const) void tx.objectStore(store).delete(pid);
@@ -309,12 +351,13 @@ export async function deleteNotebook(nb: Notebook) {
 
 export const TRASH_DAYS = 30;
 
-/** Empties notebooks that have been in the trash for more than TRASH_DAYS. */
+/** Empties what has been in the trash for more than TRASH_DAYS. */
 export async function purgeTrash() {
   const limit = Date.now() - TRASH_DAYS * 86400000;
   for (const nb of await (await db()).getAll("notebooks")) {
     if (nb.trashedAt && nb.trashedAt < limit) await deleteNotebook(nb);
   }
+  await emptyBin((await (await db()).getAll("bin")).filter((b) => b.at < limit).map((b) => b.id));
 }
 
 /** Adds pages (and the PDF they come from) to a notebook in one step. */

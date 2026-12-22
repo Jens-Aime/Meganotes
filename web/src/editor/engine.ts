@@ -155,6 +155,8 @@ export class NoteEngine {
   offY = 0;
   /** called after every frame (used to position DOM overlays) */
   frameListeners = new Set<() => void>();
+  /** a change isn't complete yet: what others did has to wait */
+  holding = false;
   /** the zoom window writes on the same page */
   helper: NoteEngine | null = null;
   /** called with every new version of a page */
@@ -489,7 +491,7 @@ export class NoteEngine {
 
   /** In the middle of something that other people's strokes would disturb (writing isn't). */
   get occupied() {
-    return this.active && !this.live;
+    return this.holding || (this.active && !this.live);
   }
 
   page(id: string) {

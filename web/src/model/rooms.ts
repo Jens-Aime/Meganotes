@@ -10,7 +10,7 @@ import { useSyncExternalStore } from "react";
 import { deriveKeys, newCode, open, pack, packetName, seal, unpack, type Keys } from "../sync/codec";
 import { merge, mergeOrder, same, type Rec } from "../sync/merge";
 import { getAccount, refreshAccount, setAccount } from "../tutor/account";
-import { applyRemote, changeNotebook, db, getNotebook, onLocalChanges, onRemoteChanges, packPage, unpackPage, type RemoteChange, type RoomState } from "./db";
+import { applyRemote, binned, changeNotebook, db, getNotebook, onLocalChanges, onRemoteChanges, packPage, unpackPage, type RemoteChange, type RoomState } from "./db";
 import { cleanName, getMe, ROOM_CODE } from "./friends";
 import { adopt, bare, content, filesOf } from "./heft";
 import { uid } from "./ids";
@@ -408,7 +408,7 @@ class Shared {
     await applyRemote(own(async () => {
       const changes: RemoteChange[] = [];
       const id = this.room.id;
-      const tx = (await db()).transaction(["notebooks", "pages", "cards", "exams", "roomState"], "readwrite");
+      const tx = (await db()).transaction(["notebooks", "pages", "cards", "exams", "roomState", "bin"], "readwrite");
       const now = Date.now();
       const states: RoomState[] = [];
       try {
@@ -458,6 +458,8 @@ class Shared {
             if (!value) {
               if (!state.gone || !mine || !l) continue;
               if (base && sameContent("page", rec(l), base)) {
+                const b = binned(raw, nb.pageIds.indexOf(state.id));
+                if (b) void tx.objectStore("bin").put(b);
                 void pages.delete(state.id);
                 changes.push({ store: "pages", id: state.id, before: rec(mine) });
               } else keep.push(state.id);

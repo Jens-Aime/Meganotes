@@ -64,6 +64,7 @@ export function ZoomWindow({ main, tools, dark, onStroke, onEraserDone, onClose 
         else {
           // rubbing out is many changes, but one step to undo
           before ??= { strokes: there.strokes, items: there.items ?? [] };
+          z.holding = true;
           main.change(p.id, { strokes: p.strokes, items }, { record: false });
           clearTimeout(settling);
           settling = window.setTimeout(settle, 60);
@@ -90,6 +91,7 @@ export function ZoomWindow({ main, tools, dark, onStroke, onEraserDone, onClose 
 
     function settle() {
       if (z.active) return void (settling = window.setTimeout(settle, 60));
+      z.holding = false;
       if (!before || !page) return;
       main.change(page.id, {}, { before });
       before = null;

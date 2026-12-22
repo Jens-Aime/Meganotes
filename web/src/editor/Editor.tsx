@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Notebook, Page, Recording, TextItem, TutorMark } from "../model/types";
-import { addPages, changeNotebook, deletePage, getNotebook, getPage, getPages, newPage, onRemoteChanges, saveNotebook, savePage } from "../model/db";
+import { addPages, type Binned, changeNotebook, deletePage, emptyBin, getNotebook, getPage, getPages, newPage, onRemoteChanges, saveNotebook, savePage } from "../model/db";
 import { merge, same, type Rec } from "../sync/merge";
 import { discardPage, flushAll, guard, pencil, queuePage, useSaveError } from "../model/saver";
 import { uid } from "../model/ids";
@@ -572,9 +572,9 @@ export function Editor({
     const ps = e.pages.filter((x) => !ids.has(x.id));
     const nn = { ...n, pageIds: ps.map((x) => x.id), updatedAt: Date.now() };
     await saveNotebook(nn); // first the list, so it never points to missing pages
-    for (const id of ids) {
-      discardPage(id);
-      await deletePage(id);
+    for (const { page, index } of gone) {
+      discardPage(page.id);
+      await deletePage(page, index);
     }
     e.resetHistory();
     setAllPages(ps, nn);
@@ -598,8 +598,25 @@ export function Editor({
     for (const { page, index } of gone) ps.splice(index, 0, page); // ascending
     const nn = { ...n, pageIds: ps.map((x) => x.id), updatedAt: Date.now() };
     await addPages(nn, gone.map((g) => g.page));
+    await emptyBin(gone.map((g) => g.page.id));
     setAllPages(ps, nn);
     e.scrollToPage(gone[0].index);
+  };
+
+  /** Back from the bin, as new pages: the old names are deleted on other devices for good. */
+  const unbin = async (b: Binned) => {
+    const e = engineRef.current!;
+    const n = nbRef.current!;
+    const page = clonePage(b.page, n.id);
+    const at = Math.min(b.index, e.pages.length);
+    const ps = [...e.pages];
+    ps.splice(at, 0, page);
+    const nn = { ...n, pageIds: ps.map((x) => x.id), updatedAt: Date.now() };
+    await addPages(nn, [page]);
+    await emptyBin([b.id]);
+    setAllPages(ps, nn);
+    setUndoPages(null);
+    return at;
   };
 
   /** Put pages in front of page `before`, keeping their order. */
@@ -1757,6 +1774,7 @@ export function Editor({
             remove: removePages,
             move: movePages,
             copyTo: copyPagesTo,
+            unbin,
           }}
         />
       )}
