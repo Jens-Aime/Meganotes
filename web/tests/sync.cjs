@@ -614,6 +614,7 @@ const tests = {
       eq((await ink(p)).map((x) => x.sort()), await ink(a), "Endfassung");
       await p.waitForTimeout(50);
       await library(p);
+      await p.waitForSelector(".nb-title:has-text('Übung 3')");
       eq(await p.locator(".nb-title:has-text('Übung 3')").count(), 1, "Heft doppelt");
     }
     await receive(d, last, "Als eigenes Heft");

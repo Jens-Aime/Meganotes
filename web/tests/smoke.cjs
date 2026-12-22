@@ -1227,6 +1227,51 @@ const tests = {
     eq((await page0(p)).s.map((s) => "fill" in s), [false, false], "geleert");
   },
 
+  async "Zwischenablage und Hineinziehen: Bilder und Text aus anderen Apps"(p) {
+    await p.context().grantPermissions(["clipboard-read", "clipboard-write"], { origin: new URL(BASE).origin });
+    await newNotebook(p, "Ablage");
+    const items = () => p.evaluate(() => (window.__engine.pages[0].items ?? []).map((i) => [i.type, i.text ?? null]));
+    const wait = (n) => p.waitForFunction((n) => (window.__engine.pages[0].items ?? []).length === n, n);
+    // text from outside
+    await p.evaluate(() => navigator.clipboard.writeText("Aus dem Buch"));
+    await p.keyboard.press("Control+v");
+    await wait(1);
+    // a picture from outside, through the menu
+    await p.evaluate(async () => {
+      const c = new OffscreenCanvas(50, 30);
+      c.getContext("2d").fillRect(0, 0, 50, 30);
+      await navigator.clipboard.write([new ClipboardItem({ "image/png": await c.convertToBlob() })]);
+    });
+    await p.click("[aria-label=Einfügen]");
+    await p.click("text=Aus der Zwischenablage");
+    await wait(2);
+    eq(await items(), [["text", "Aus dem Buch"], ["image", null]], "eingefügt");
+    // what was copied here comes back as strokes, and other apps get a picture
+    await p.evaluate(() => { const e = window.__engine; e.change(e.pages[0].id, { strokes: [{ id: "a", kind: "pen", color: "#000000", size: 2, points: [[100, 100, 0.5], [200, 180, 0.5]] }] }); e.selectIds(e.pages[0].id, new Set(["a"])); });
+    await p.keyboard.press("Control+c");
+    let types = [];
+    for (let i = 0; i < 30 && !types.includes("image/png"); i++) (types = await p.evaluate(async () => (await navigator.clipboard.read()).flatMap((x) => x.types))), await p.waitForTimeout(100);
+    ok(types.includes("image/png"), "kein Bild für andere: " + types);
+    await p.keyboard.press("Control+v");
+    await p.waitForFunction(() => window.__engine.pages[0].strokes.length === 2);
+    await p.waitForTimeout(300);
+    eq((await items()).length, 2, "als Bild statt als Strich");
+    // dropped where the finger lets go
+    await p.evaluate(async () => {
+      const c = new OffscreenCanvas(50, 30);
+      c.getContext("2d").fillRect(0, 0, 50, 30);
+      const d = new DataTransfer();
+      d.items.add(new File([await c.convertToBlob()], "x.png", { type: "image/png" }));
+      const h = document.querySelector(".canvas-host");
+      const r = h.getBoundingClientRect();
+      const e = new DragEvent("drop", { dataTransfer: d, bubbles: true, cancelable: true, clientX: r.x + 400, clientY: r.y + 300 });
+      if (h.dispatchEvent(e)) throw new Error("der Browser würde die App verlassen");
+    });
+    await wait(3);
+    const off = await p.evaluate(() => { const e = window.__engine; const i = e.pages[0].items.at(-1); const q = e.toScreen(e.pages[0].id, i); return [q.x + q.w / 2, q.y + q.h / 2]; });
+    ok(Math.abs(off[0] - 400) < 2 && Math.abs(off[1] - 300) < 2, "falsche Stelle: " + off);
+  },
+
   async "Tabelle einfügen: Größe ziehen, Linien bleiben einzeln"(p) {
     await newNotebook(p, "Tabelle");
     await p.click("[aria-label=Einfügen]");

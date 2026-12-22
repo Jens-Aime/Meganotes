@@ -7,7 +7,7 @@ import { uid } from "../model/ids";
 import { getSettings, updateSettings, useSettings } from "../model/settings";
 import { NoteEngine, type Selection, type ToolState } from "./engine";
 import { Toolbar, PEN_COLORS, PEN_SIZES, HL_COLORS, HL_SIZES, ERASER_SIZES, TAPE_COLORS, TEXT_SIZES, loadPresets, savePresets, type Presets } from "./Toolbar";
-import { ownImages, setClip, useClip, type Clip } from "./clipboard";
+import { ownImages, setClip, useClip, type Clip, copyOutside, fromTransfer, isOurs, readOutside, type Outside } from "./clipboard";
 import { TextEditor } from "./TextEditor";
 import { Calculator } from "./Calculator";
 import { ElementPicker } from "./ElementPicker";
@@ -427,7 +427,8 @@ export function Editor({
     return () => clearTimeout(t);
   }, [current]);
 
-  const clipKeys = useRef({ copy: (_cut?: boolean) => {}, paste: () => {} });
+  const clipKeys = useRef({ copy: (_cut?: boolean) => {}, paste: (_o?: Outside) => {} });
+  const pasted = useRef(false);
   // keyboard shortcuts (iPad keyboard / desktop)
   useEffect(() => {
     const k = (e: KeyboardEvent) => {
@@ -441,13 +442,25 @@ export function Editor({
         e.preventDefault();
         clipKeys.current.copy(e.key === "x");
       } else if (mod && e.key === "v") {
-        clipKeys.current.paste();
+        // other apps' things come with a paste event; some browsers send none if nothing can be typed into
+        pasted.current = false;
+        setTimeout(() => !pasted.current && clipKeys.current.paste(), 120);
       } else if ((e.key === "Backspace" || e.key === "Delete") && engineRef.current?.selection) {
         engineRef.current.deleteSelection();
       }
     };
+    const paste = (e: ClipboardEvent) => {
+      if ((e.target as HTMLElement)?.closest?.("input,textarea") || document.querySelector(".dialog-backdrop")) return;
+      pasted.current = true;
+      e.preventDefault();
+      clipKeys.current.paste(fromTransfer(e.clipboardData));
+    };
     window.addEventListener("keydown", k);
-    return () => window.removeEventListener("keydown", k);
+    window.addEventListener("paste", paste);
+    return () => {
+      window.removeEventListener("keydown", k);
+      window.removeEventListener("paste", paste);
+    };
   }, []);
 
   const toastTimer = useRef(0);
@@ -669,6 +682,7 @@ export function Editor({
     const c = e?.selectionContent();
     if (!e || !c) return;
     setClip(c);
+    copyOutside(c);
     if (cut) e.deleteSelection();
     else e.clearSelection();
     flash("Kopiert.");
@@ -727,14 +741,15 @@ export function Editor({
     place(await ownImages(clip));
   };
 
-  const insertImage = async (file: File | undefined) => {
+  const insertImage = async (file: File | undefined, at?: DOMPoint) => {
     const e = engineRef.current;
     if (!file || !e) return;
     try {
       const img = await prepareImage(file);
       const fileId = uid();
       await saveFile({ id: fileId, name: file.name, type: img.type, data: img.blob });
-      const page = e.currentPage();
+      const hit = at && e.hitPage(at.x, at.y);
+      const page = hit ? hit.page : e.currentPage();
       if (!page) return;
       const vis = e.visibleRegion(page);
       const w = Math.min(page.width * 0.5, vis.w * 0.7, img.width);
@@ -745,8 +760,8 @@ export function Editor({
         fileId,
         w,
         h,
-        x: Math.max(0, vis.x + (vis.w - w) / 2),
-        y: Math.max(0, vis.y + Math.min(60, (vis.h - h) / 2)),
+        x: hit ? Math.max(0, Math.min(page.width - w, hit.x - w / 2)) : Math.max(0, vis.x + (vis.w - w) / 2),
+        y: hit ? Math.max(0, Math.min(page.height - h, hit.y - h / 2)) : Math.max(0, vis.y + Math.min(60, (vis.h - h) / 2)),
       };
       e.addContent(page.id, { items: [item] });
       setTools((t) => ({ ...t, tool: "lasso" }));
@@ -759,7 +774,40 @@ export function Editor({
   // ---------------------------------------------------------------- tutor
 
   /** Image + text of a page (or a region of it) for the AI. */
-  clipKeys.current = { copy: copySelection, paste: () => void pasteClip() };
+  /** A picture or text from another app; without anything the last copy from here. */
+  const pasteOutside = async (o: Outside = {}, at?: DOMPoint) => {
+    if (!at && ((!o.image && !o.text) || (await isOurs(o)))) return pasteClip();
+    if (o.image) return insertImage(o.image, at);
+    const text = o.text?.replace(/\r\n?/g, "\n").trim().slice(0, 20_000);
+    if (!text) return;
+    const page = engineRef.current?.currentPage();
+    const w = Math.min(420, (page?.width ?? 595) * 0.7, 24 + Math.max(...text.split("\n").map((l) => l.length)) * tools.textSize * 0.62);
+    const t: TextItem = { id: uid(), type: "text", x: 0, y: 0, w: Math.max(60, w), text, size: tools.textSize, color: tools.penColor };
+    place({ strokes: [], items: [t], bbox: contentBox([], [t]) });
+  };
+  const askClipboard = async () => {
+    try {
+      const o = await readOutside();
+      if (!o.image && !o.text && !clip) flash("Die Zwischenablage ist leer.");
+      else await pasteOutside(o);
+    } catch {
+      if (clip) await pasteClip(); // not allowed to look
+    }
+  };
+  const onDrop = async (e: React.DragEvent) => {
+    e.preventDefault(); // otherwise the browser would leave the app to show the file
+    const { files, text } = fromTransfer(e.dataTransfer);
+    const r = hostRef.current!.getBoundingClientRect();
+    const at = new DOMPoint(e.clientX - r.x, e.clientY - r.y);
+    if (!files.length && text) return pasteOutside({ text }, at);
+    for (const [i, f] of files.entries()) {
+      if (f.type.startsWith("image/")) await insertImage(f, new DOMPoint(at.x + i * 24, at.y + i * 24));
+      else if (f.type === "application/pdf" || /\.pdf$/i.test(f.name)) await insertPdf(f);
+      else flash("Bilder, PDFs und Text lassen sich hineinziehen.");
+    }
+  };
+
+  clipKeys.current = { copy: copySelection, paste: (o) => void pasteOutside(o) };
 
   const pageContext = async (page: Page, region?: BBox, liveSnippet = false) => {
     const e = engineRef.current!;
@@ -1144,7 +1192,7 @@ export function Editor({
   const curPage = pages[current] ?? engineRef.current?.spare;
 
   return (
-    <div className={"editor" + (teaching ? " teaching" : "")}>
+    <div className={"editor" + (teaching ? " teaching" : "")} onDragOver={(e) => e.preventDefault()} onDrop={(e) => void onDrop(e)}>
       <header className="nav" style={teaching ? { display: "none" } : undefined}>
         <div className="nav-left">
           <button className="icon-btn" onClick={onClose} aria-label="Zurück zur Bibliothek">
@@ -1463,6 +1511,7 @@ export function Editor({
           anchor={insertMenu}
           onClose={() => setInsertMenu(null)}
           items={[
+            ...("read" in (navigator.clipboard ?? {}) ? [{ label: "Aus der Zwischenablage", icon: <Icon.paste />, onClick: () => void askClipboard() }] : []),
             { label: "Bild", icon: <Icon.image />, onClick: () => imageRef.current?.click() },
             { label: "Foto aufnehmen", icon: <Icon.camera />, onClick: () => cameraRef.current?.click() },
             { label: "Blatt scannen", icon: <Icon.scan />, onClick: () => scanRef.current?.click() },

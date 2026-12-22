@@ -659,7 +659,7 @@ export class NoteEngine {
   }
 
   /** screen (css px) -> page coordinates; returns null if not over a page */
-  private hitPage(sx: number, sy: number, slack = 0): { page: Page; x: number; y: number } | null {
+  hitPage(sx: number, sy: number, slack = 0): { page: Page; x: number; y: number } | null {
     const dx = (sx - this.offX) / this.zoom;
     const dy = (sy - this.offY) / this.zoom;
     for (let i = 0; i < this.sheets.length; i++) {
