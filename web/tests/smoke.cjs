@@ -2435,8 +2435,8 @@ z.close()`;
     ok(o.points.every(([x, y]) => Math.abs(Math.hypot(x - gc.x, y - gc.y) / CM - 4) < 0.001), "nicht rund");
     // it comes along to another page, and goes away
     await p.click("[aria-label='Seite hinzufügen']");
-    await p.waitForTimeout(700);
-    eq((await guide()).pageId, await p.evaluate(() => window.__engine.currentPage().id), "auf der alten Seite geblieben");
+    const old = gc.pageId;
+    await p.waitForFunction((old) => { const e = window.__engine, on = e.currentPage().id; return on !== old && e.guide?.pageId === on; }, old).catch(() => ok(false, "auf der alten Seite geblieben"));
     await p.click("[aria-label='Zeichengerät weglegen']");
     ok(!(await p.evaluate(() => window.__engine.guide)), "noch da");
     await p.waitForSelector(".guide-bar", { state: "detached" });
