@@ -1,7 +1,8 @@
 // End-to-end checks in a real browser. Run against a served build:
 //   STATIC_DIR=dist PORT=4173 node ../server/server.mjs   then   node tests/smoke.cjs [url] [part of a test name]
 // Needs the "playwright" package (CI installs it).
-const { chromium } = require("playwright");
+//   BROWSER=webkit uses the engine of Safari
+const playwright = require("playwright");
 const { PDFDocument, StandardFonts, degrees } = require("pdf-lib");
 const fs = require("fs");
 const os = require("os");
@@ -2639,7 +2640,11 @@ z.close()`;
 
 (async () => {
   await fixtures();
-  const browser = await chromium.launch({ args: ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream", "--autoplay-policy=no-user-gesture-required"] });
+  const safari = process.env.BROWSER === "webkit";
+  // WebKit only stores files in a profile on disk, like the installed app
+  const browser = safari
+    ? { newContext: (o) => playwright.webkit.launchPersistentContext(fs.mkdtempSync(path.join(tmp, "profil-")), o), close: async () => {} }
+    : await playwright.chromium.launch({ args: ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream", "--autoplay-policy=no-user-gesture-required"] });
   let failed = 0;
   const queue = Object.entries(tests).filter(([n]) => n.includes(process.argv[3] || ""));
   const worker = async () => {
@@ -2659,12 +2664,12 @@ z.close()`;
         console.log("✓", name);
       } catch (e) {
         failed++;
-        console.log("✗", name, "\n   ", String(e.message).split("\n").slice(0, 4).join("\n    "));
+        console.log("✗", name, "\n   ", String(e.message).split("\n").slice(0, 4).join("\n    "), errors.length ? "\n    Seite: " + errors.slice(0, 3).join("; ") : "", "\n   ", /smoke\.cjs:\d+/.exec(String(e.stack).split("\n").filter((l) => /smoke\.cjs:/.test(l)).at(-1) ?? "")?.[0] ?? "");
       }
       await ctx.close();
     }
   };
-  await Promise.all([worker(), worker(), worker()]);
+  await Promise.all(Array.from({ length: Number(process.env.AT_ONCE ?? 3) }, worker));
   await browser.close();
   fs.rmSync(tmp, { recursive: true, force: true });
   process.exit(failed ? 1 : 0);
