@@ -1,7 +1,10 @@
 import { useEffect, useRef, useState } from "react";
-import type { Template } from "../model/types";
+import { deletePaper, listPapers, paperFromFile } from "../model/papers";
+import type { OwnPaper, PdfBackground, Template } from "../model/types";
 import { drawTemplate } from "../ink/render";
 import { calendarName, isCalendar } from "../ink/calendar";
+import { renderPdfPage } from "../pdf/pdf";
+import { Icon } from "./icons";
 import { PAPER_SIZES, TEMPLATES, TEMPLATE_GROUPS } from "../ink/templates";
 
 export interface Paper {
@@ -9,6 +12,8 @@ export interface Paper {
   paper: string;
   width: number;
   height: number;
+  /** a template of one's own lies on it */
+  pdf?: PdfBackground;
 }
 
 const LAST_KEY = "meganotes.paper.v1";
@@ -23,8 +28,8 @@ export function lastPaper(): Paper {
   }
 }
 
-export function rememberPaper({ template, paper, width, height }: Paper) {
-  if (isCalendar(template)) return; // that is a notebook, not paper
+export function rememberPaper({ template, paper, width, height, pdf }: Paper) {
+  if (isCalendar(template) || pdf) return; // that is a notebook, not paper
   try {
     localStorage.setItem(LAST_KEY, JSON.stringify({ template, paper, width, height }));
   } catch {
@@ -54,6 +59,121 @@ function Preview({ value, template }: { value: Paper; template: Template }) {
   return <canvas ref={ref} className="tpl-canvas" style={{ width: width * s, height: height * s }} />;
 }
 
+function OwnPreview({ paper }: { paper: OwnPaper }) {
+  const ref = useRef<HTMLCanvasElement>(null);
+  const { fileId, width, height } = paper.sheet;
+  const s = BOX / Math.max(width, height);
+  useEffect(() => {
+    let alive = true;
+    renderPdfPage(fileId, 0, s * 3)
+      .then((page) => {
+        const c = ref.current;
+        if (!alive || !c) return;
+        c.width = page.width;
+        c.height = page.height;
+        c.getContext("2d")!.drawImage(page, 0, 0);
+      })
+      .catch(() => {}); // not here yet
+    return () => void (alive = false);
+  }, [fileId, s]);
+  return <canvas ref={ref} className="tpl-canvas" style={{ width: width * s, height: height * s }} />;
+}
+
+export interface Own {
+  /** the one in use, if it is known */
+  chosen?: string;
+  onPick: (p: OwnPaper) => void;
+  /** make the page in view a template */
+  onSave?: () => Promise<unknown>;
+}
+
+const OWN = "Eigene";
+
+/** The person's templates, and how to get more of them. */
+function OwnRow({ own }: { own: Own }) {
+  const [all, setAll] = useState<OwnPaper[] | null>(null);
+  const [editing, setEditing] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const file = useRef<HTMLInputElement>(null);
+  const load = () => listPapers().then(setAll);
+  useEffect(() => void load(), []);
+  const add = async (make: () => Promise<unknown>) => {
+    setBusy(true);
+    try {
+      await make();
+      await load();
+    } catch (e) {
+      alert("Das hat nicht geklappt: " + (e instanceof Error ? e.message : e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const remove = async (p: OwnPaper) => {
+    if (!confirm(`Vorlage „${p.name}“ löschen? Hefte behalten ihre Seiten.`)) return;
+    await deletePaper(p);
+    const left = await listPapers();
+    setAll(left);
+    if (!left.length) setEditing(false);
+  };
+  return (
+    <>
+      <div className="tpl-row" aria-busy={busy}>
+        <button className="tpl tpl-add" disabled={busy} onClick={() => file.current?.click()}>
+          <span className="tpl-box">
+            <i>
+              <Icon.file />
+            </i>
+          </span>
+          <span>PDF oder Bild</span>
+        </button>
+        {own.onSave && (
+          <button className="tpl tpl-add" disabled={busy} onClick={() => void add(own.onSave!)}>
+            <span className="tpl-box">
+              <i>
+                <Icon.plus />
+              </i>
+            </span>
+            <span>Diese Seite</span>
+          </button>
+        )}
+        {all?.map((p) => (
+          <button key={p.id} className={"tpl" + (p.id === own.chosen ? " active" : "")} onClick={() => (editing ? void remove(p) : own.onPick(p))}>
+            <span className="tpl-box">
+              <OwnPreview paper={p} />
+            </span>
+            <span>{p.name}</span>
+            {editing && (
+              <i className="el-del">
+                <Icon.trash />
+              </i>
+            )}
+          </button>
+        ))}
+        <input
+          ref={file}
+          type="file"
+          accept="application/pdf,image/*"
+          multiple
+          hidden
+          aria-label="Vorlage aus Datei"
+          onChange={(e) => {
+            const files = [...(e.target.files ?? [])];
+            e.target.value = "";
+            void add(async () => {
+              for (const f of files) await paperFromFile(f);
+            });
+          }}
+        />
+      </div>
+      {!!all?.length && (
+        <button className="link tpl-edit" onClick={() => setEditing(!editing)}>
+          {editing ? "Fertig" : "Bearbeiten"}
+        </button>
+      )}
+    </>
+  );
+}
+
 /** Twelve months from January or August, whatever is of use now. */
 function calendars() {
   const now = new Date();
@@ -64,19 +184,20 @@ function calendars() {
 }
 
 /** `calendar`: whether a whole calendar can be chosen, too (for a new notebook). */
-export function TemplatePicker({ value, onChange, calendar }: { value: Paper; onChange: (p: Paper) => void; calendar?: boolean }) {
+export function TemplatePicker({ value: { pdf, ...value }, onChange, calendar, own }: { value: Paper; onChange: (p: Paper) => void; calendar?: boolean; own: Own }) {
   const chosen = isCalendar(value.template) ? value.template.slice(6) : "";
-  const [group, setGroup] = useState(() => TEMPLATES.find((t) => t.id === value.template)?.group ?? (chosen ? "Planen" : TEMPLATE_GROUPS[0]));
+  const [group, setGroup] = useState(() => (pdf ? OWN : undefined) ?? TEMPLATES.find((t) => t.id === value.template)?.group ?? (chosen ? "Planen" : TEMPLATE_GROUPS[0]));
   return (
     <div>
       <div className="seg tpl-groups">
-        {TEMPLATE_GROUPS.map((g) => (
+        {[...TEMPLATE_GROUPS, OWN].map((g) => (
           <button key={g} className={"seg-btn" + (g === group ? " active" : "")} onClick={() => setGroup(g)}>
             {g}
           </button>
         ))}
       </div>
-      <div className="tpl-row">
+      {group === OWN && <OwnRow own={own} />}
+      {group !== OWN && <div className="tpl-row">
         {calendar && group === "Planen" && (
           <button className={"tpl" + (chosen ? " active" : "")} onClick={() => onChange({ ...value, template: "cal-y-" + (chosen || calendars()[0]) })}>
             <span className="tpl-box">
@@ -88,7 +209,7 @@ export function TemplatePicker({ value, onChange, calendar }: { value: Paper; on
         {TEMPLATES.filter((t) => t.group === group).map((t) => (
           <button
             key={t.id}
-            className={"tpl" + (t.id === value.template ? " active" : "")}
+            className={"tpl" + (!pdf && !own.chosen && t.id === value.template ? " active" : "")}
             onClick={() => onChange({ ...value, template: t.id })}
           >
             <span className="tpl-box">
@@ -97,7 +218,7 @@ export function TemplatePicker({ value, onChange, calendar }: { value: Paper; on
             <span>{t.name}</span>
           </button>
         ))}
-      </div>
+      </div>}
       {calendar && group === "Planen" && chosen && (
         <div className="seg tpl-years">
           {calendars().map((c) => (

@@ -20,6 +20,7 @@ import { itemBBox, prepareImage, textHeight } from "../ink/items";
 import { strokeBBox, unionBBox, type BBox } from "../ink/geometry";
 import type { TutorHost } from "../tutor/tools";
 import { getFile, saveFile } from "../model/db";
+import { copyPaper, paperFromPage } from "../model/papers";
 import { PageSidebar } from "./PageSidebar";
 import { PageGrid } from "./PageGrid";
 import { closeTab, openTab, useTabs } from "../model/tabs";
@@ -41,10 +42,10 @@ import { sharedRoom, useRooms } from "../model/rooms";
 import { CropDialog, ScanDialog } from "../ui/Scan";
 import { SendDialog } from "../ui/SendDialog";
 import { Dialog, Menu, Popover, type MenuItem } from "../ui/Menu";
-import { SizePicker, TemplatePicker, lastPaper, rememberPaper, type Paper } from "../ui/TemplatePicker";
+import { SizePicker, TemplatePicker, lastPaper, rememberPaper, type Own, type Paper } from "../ui/TemplatePicker";
 import { paperAfter, templateLeft } from "../ink/templates";
 import { isDark } from "../ink/render";
-import { PAPER_COLORS, type ImageItem } from "../model/types";
+import { PAPER_COLORS, type ImageItem, type OwnPaper } from "../model/types";
 import type { Quad } from "../model/scan";
 
 const TOOLS_KEY = "meganotes.tools.v1";
@@ -99,6 +100,13 @@ function loadTools(): ToolState {
 }
 
 const PHONE = "(max-width: 620px)";
+
+/** Not a page of a PDF that was brought in, but something to write on. */
+const isPaper = (p: Page) => !p.pdf || !!p.pdf.repeat;
+const onPaper = (notebookId: string, p: Paper, size = { width: p.width, height: p.height }): Page => ({
+  ...newPage(notebookId, paperAfter(p.template), p.paper, { width: size.width, height: size.height }),
+  ...(p.pdf ? { pdf: p.pdf } : {}),
+});
 
 export function Editor({
   notebookId,
@@ -304,8 +312,8 @@ export function Editor({
     engine.spareFor = (ps) => {
       const last = ps[ps.length - 1];
       if (!last || !nbRef.current) return null;
-      const paper = last.pdf ? (ps.findLast((x) => !x.pdf) ?? lastPaper()) : last;
-      return newPage(nbRef.current.id, paperAfter(paper.template), paper.paper, { width: last.width, height: last.height });
+      const paper: Paper = isPaper(last) ? last : (ps.findLast((x) => !x.pdf) ?? lastPaper());
+      return onPaper(nbRef.current.id, paper, last);
     };
     (async () => {
       const n = await getNotebook(notebookId);
@@ -486,9 +494,9 @@ export function Editor({
     const n = nbRef.current!;
     after = Math.min(after, e.pages.length - 1);
     // same paper as the page before; after a PDF page the nearest own page or the last choice
-    const own = e.pages.slice(0, after + 1).reverse().find((x) => !x.pdf);
+    const own = e.pages.slice(0, after + 1).reverse().find(isPaper);
     const ref: Paper = paper ?? own ?? lastPaper();
-    const p = newPage(n.id, paperAfter(ref.template), ref.paper, { width: ref.width, height: ref.height });
+    const p = onPaper(n.id, ref);
     await savePage(p);
     const ps = [...e.pages];
     ps.splice(after + 1, 0, p);
@@ -650,13 +658,35 @@ export function Editor({
     const e = engineRef.current!;
     rememberPaper(paper);
     for (const [i, p] of [...e.pages, ...(!all && e.spare ? [e.spare] : [])].entries()) {
-      if (p.pdf || (!all && i !== current)) continue;
-      const { template, width, height } = paper;
-      const np = { ...p, template, width, height, paper: paper.paper, updatedAt: Date.now() };
+      if (!isPaper(p) || (!all && i !== current)) continue;
+      const { template, width, height, pdf } = paper;
+      const { pdf: _, ...rest } = p;
+      const np = { ...rest, ...(pdf ? { pdf } : {}), template, width, height, paper: paper.paper, updatedAt: Date.now() };
       e.pageUpdated(np);
       queueSave(np);
     }
     setPages([...e.pages]);
+  };
+
+  /** One of the person's own templates: under this page, or on a new one if this is a page of a PDF. */
+  const useOwnPaper = async (own: OwnPaper) => {
+    try {
+      const { file, pdf } = await copyPaper(own);
+      await saveFile(file);
+      const paper: Paper = { template: "blank", paper: "#ffffff", width: own.sheet.width, height: own.sheet.height, pdf };
+      if (curPage && isPaper(curPage)) return changePaper(paper);
+      setTplPopover(null);
+      await addPage(current, paper);
+    } catch (e) {
+      alert(e instanceof Error ? e.message : e);
+    }
+  };
+  const ownPaper: Own = {
+    onPick: (p) => void useOwnPaper(p),
+    onSave: async () => {
+      const name = prompt("Name der Vorlage", nb?.title ?? "")?.trim();
+      if (name && curPage) await paperFromPage(name.slice(0, 60), curPage);
+    },
   };
 
   /** Share pages (all without a list) as one PDF or as pictures. */
@@ -773,9 +803,9 @@ export function Editor({
 
   // ---------------------------------------------------------------- tutor
 
-  /** Image + text of a page (or a region of it) for the AI. */
   /** A picture or text from another app; without anything the last copy from here. */
   const pasteOutside = async (o: Outside = {}, at?: DOMPoint) => {
+    if (reading || teaching) return;
     if (!at && ((!o.image && !o.text) || (await isOurs(o)))) return pasteClip();
     if (o.image) return insertImage(o.image, at);
     const text = o.text?.replace(/\r\n?/g, "\n").trim().slice(0, 20_000);
@@ -796,6 +826,7 @@ export function Editor({
   };
   const onDrop = async (e: React.DragEvent) => {
     e.preventDefault(); // otherwise the browser would leave the app to show the file
+    if (reading || teaching) return;
     const { files, text } = fromTransfer(e.dataTransfer);
     const r = hostRef.current!.getBoundingClientRect();
     const at = new DOMPoint(e.clientX - r.x, e.clientY - r.y);
@@ -809,6 +840,7 @@ export function Editor({
 
   clipKeys.current = { copy: copySelection, paste: (o) => void pasteOutside(o) };
 
+  /** Image + text of a page (or a region of it) for the AI. */
   const pageContext = async (page: Page, region?: BBox, liveSnippet = false) => {
     const e = engineRef.current!;
     const found = e.pages.findIndex((p) => p.id === page.id);
@@ -1626,10 +1658,11 @@ export function Editor({
       {tplPopover && curPage && (
         <Popover anchor={tplPopover} onClose={() => setTplPopover(null)} width={Math.min(560, window.innerWidth - 24)}>
           <div className="tpl-pop">
-            {curPage.pdf ? (
+            {!isPaper(curPage) ? (
               <>
                 <p className="hint">Das ist eine PDF-Seite, ihr Papier bleibt. Du kannst danach eine leere Seite einfügen:</p>
                 <TemplatePicker
+                  own={ownPaper}
                   value={lastPaper()}
                   onChange={(p) => {
                     rememberPaper(p);
@@ -1640,8 +1673,8 @@ export function Editor({
               </>
             ) : (
               <>
-                <TemplatePicker value={curPage} onChange={(p) => changePaper(p)} />
-                <div className="row tpl-more">
+                <TemplatePicker own={ownPaper} value={curPage} onChange={(p) => changePaper(p)} />
+                {!curPage.pdf && <div className="row tpl-more">
                   <SizePicker value={curPage} onChange={(p) => changePaper(p)} />
                   <div className="swatches">
                     {PAPER_COLORS.map((c) => (
@@ -1654,7 +1687,7 @@ export function Editor({
                       />
                     ))}
                   </div>
-                </div>
+                </div>}
                 <div className="row tpl-more">
                   <button className="btn" onClick={() => (changePaper(curPage, true), flash("Papier für alle Seiten übernommen."))}>
                     Für alle Seiten übernehmen

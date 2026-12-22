@@ -320,7 +320,7 @@ export class NoteEngine {
     const have = this.spare;
     const fits =
       want && have && !this.pages.some((p) => p.id === have.id) &&
-      (["template", "paper", "width", "height"] as const).every((k) => want[k] === have[k]);
+      (["template", "paper", "width", "height"] as const).every((k) => want[k] === have[k]) && want.pdf?.fileId === have.pdf?.fileId;
     if (!fits) this.spare = want;
     this.sheets = this.spare ? [...this.pages, this.spare] : this.pages;
     this.computeLayout();

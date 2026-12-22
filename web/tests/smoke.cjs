@@ -1270,6 +1270,79 @@ const tests = {
     await wait(3);
     const off = await p.evaluate(() => { const e = window.__engine; const i = e.pages[0].items.at(-1); const q = e.toScreen(e.pages[0].id, i); return [q.x + q.w / 2, q.y + q.h / 2]; });
     ok(Math.abs(off[0] - 400) < 2 && Math.abs(off[1] - 300) < 2, "falsche Stelle: " + off);
+    // nothing changes while only reading
+    await p.click("[aria-label=Lesemodus]");
+    await p.evaluate(() => navigator.clipboard.writeText("Nicht hierher"));
+    await p.keyboard.press("Control+v");
+    await p.waitForTimeout(500);
+    eq((await items()).length, 3, "im Lesemodus eingefügt");
+  },
+
+  async "Eigene Vorlagen: aus Datei und Seite, die nächste Seite hat sie auch, löschen schadet nicht"(p) {
+    let answer = "";
+    p.on("dialog", (d) => d.accept(d.type() === "prompt" ? answer : undefined));
+    const { PDFDocument, rgb } = require("pdf-lib");
+    const doc = await PDFDocument.create();
+    for (const c of [rgb(1, 0, 0), rgb(0, 0, 1)]) doc.addPage([400, 500]).drawRectangle({ x: 100, y: 200, width: 200, height: 100, color: c });
+    const pdf = { name: "Cornell rot.pdf", mimeType: "application/pdf", buffer: Buffer.from(await doc.save()) };
+    await p.click("text=Neues Notizbuch");
+    await p.fill("[placeholder=Titel]", "Mit Vorlage");
+    await p.click(".tpl-groups >> text=Eigene");
+    await p.setInputFiles("[aria-label='Vorlage aus Datei']", pdf);
+    await p.click(".tpl:has-text('Cornell rot 1')");
+    await p.click("text=Erstellen");
+    await p.waitForFunction(() => window.__engine?.pages.length === 1);
+    const middle = (i) => p.waitForFunction((i) => {
+      const e = window.__engine, pg = i < e.pages.length ? e.pages[i] : e.spare;
+      const q = e.toScreen(pg.id, { x: 200, y: 250, w: 1, h: 1 });
+      const c = document.querySelector(".canvas-host canvas");
+      const k = c.width / c.getBoundingClientRect().width;
+      if (q.y < 0 || q.y * k > c.height) return e.scrollToPage(i), false;
+      const [r, g, b] = c.getContext("2d").getImageData(q.x * k, q.y * k, 1, 1).data;
+      return r > 200 && g < 60 && b < 60;
+    }, i);
+    await middle(0);
+    // the waiting page has it, and becomes real with it
+    eq(await p.evaluate(() => { const e = window.__engine; return [e.spare.pdf.fileId === e.pages[0].pdf.fileId, e.spare.width, e.spare.height]; }), [true, 400, 500], "nächste Seite");
+    await p.click("[aria-label='Seite hinzufügen']");
+    await p.waitForFunction(() => window.__engine.pages.length === 2);
+    await middle(1);
+    // a page of one's own becomes a template, ink and all
+    await library(p);
+    await p.click(".nb-new");
+    await p.click(".menu >> text=Notizbuch");
+    await p.fill("[placeholder=Titel]", "Zettel");
+    await p.click(".tpl-groups >> text=Schreiben");
+    await p.click('.tpl >> text="Leer"');
+    await p.click("text=Erstellen");
+    await inEditor(p);
+    await p.evaluate(() => { const e = window.__engine; e.change(e.pages[0].id, { strokes: [{ id: "a", kind: "pen", color: "#ff0000", size: 60, points: [[150, 250, 0.5], [250, 250, 0.5]] }] }); });
+    const paper = async () => { await p.click("[aria-label='Mehr']"); await p.click("text=Papier & Vorlage"); await p.click(".tpl-groups >> text=Eigene"); };
+    await paper();
+    answer = "Kopfzeile";
+    await p.click("text=Diese Seite");
+    await p.waitForSelector(".tpl:has-text('Kopfzeile')");
+    await p.evaluate(() => { const e = window.__engine; e.change(e.pages[0].id, { strokes: [] }); });
+    await p.click(".tpl:has-text('Kopfzeile')");
+    await middle(0);
+    eq(await p.evaluate(() => window.__engine.pages[0].strokes.length), 0, "Striche statt Papier");
+    // ordinary paper again, then deleted: the first notebook keeps its pages
+    await p.click(".tpl-groups >> text=Eigene");
+    await p.click("text=Bearbeiten");
+    for (const n of ["Kopfzeile", "Cornell rot 1"]) {
+      await p.click(`.tpl:has-text('${n}')`);
+      await p.waitForSelector(`.tpl:has-text('${n}')`, { state: "detached" });
+    }
+    await middle(0);
+    await p.click(".tpl-groups >> nth=0 >> button >> nth=0");
+    await p.click(".tpl >> nth=0");
+    await p.waitForFunction(() => !window.__engine.pages[0].pdf);
+    await p.waitForTimeout(1200);
+    await p.reload();
+    await p.click("[aria-label='Zurück zur Bibliothek']").catch(() => {});
+    await p.click("[aria-label='Mit Vorlage öffnen']");
+    await p.waitForFunction(() => window.__engine?.pages.length === 2);
+    await middle(0);
   },
 
   async "Tabelle einfügen: Größe ziehen, Linien bleiben einzeln"(p) {
@@ -2078,6 +2151,7 @@ const tests = {
             tx.objectStore("notebooks").getAll().onsuccess = (x) => {
               const notebookId = x.target.result[0].id;
               tx.objectStore("elements").put({ id: "e", name: "E", createdAt: 1, strokes: [{ id: "q", kind: "pen", color: "#000000", size: 2, points: [[1, 1, 0.5], [9, 9, 0.5]] }], items: [], bbox: { x: 0, y: 0, w: 10, h: 10 } });
+              tx.objectStore("elements").put({ id: "v", name: "V", createdAt: 0, strokes: [], items: [], bbox: { x: 0, y: 0, w: 400, h: 500 }, sheet: { fileId: "vf", width: 400, height: 500 } });
               tx.objectStore("audio").put({ id: "a", notebookId, name: "A", startedAt: 5, duration: 9, type: "audio/webm", data: new Blob(["ton"], { type: "audio/webm" }) });
               tx.objectStore("cards").put({ id: "c", notebookId, front: "F", back: "B", image: new Blob(["bild"], { type: "image/png" }), imageSide: "back", createdAt: 1, due: 1, interval: 2, ease: 2, reps: 3 });
             };
@@ -2111,9 +2185,9 @@ const tests = {
       const d = await new Promise((r) => (indexedDB.open("meganotes").onsuccess = (e) => r(e.target.result)));
       const all = (s) => new Promise((r) => (d.transaction(s).objectStore(s).getAll().onsuccess = (e) => r(e.target.result)));
       const [e, a, c] = [await all("elements"), await all("audio"), await all("cards")];
-      return [e[0]?.strokes.length, await a[0]?.data.text(), a[0]?.data.type, await c[0]?.image.text(), c[0]?.imageSide, c[0]?.interval].join();
+      return [e.find((x) => x.id === "e")?.strokes.length, Object.values(e.find((x) => x.id === "v")?.sheet ?? {}).join("/"), await a[0]?.data.text(), a[0]?.data.type, await c[0]?.image.text(), c[0]?.imageSide, c[0]?.interval].join();
     });
-    ok(more === "1,ton,audio/webm,bild,back,2", "Elemente, Ton oder Karten fehlen: " + more);
+    ok(more === "1,vf/400/500,ton,audio/webm,bild,back,2", "Elemente, Ton oder Karten fehlen: " + more);
     await ctx.close();
   },
 

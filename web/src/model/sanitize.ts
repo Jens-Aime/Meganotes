@@ -76,7 +76,7 @@ export function cleanPage(v: unknown): Page | null {
     height: num(p.height, 20, 20000, 841.89),
     template: text(p.template, 60, "blank"),
     paper: color(p.paper, "#ffffff"),
-    ...(fileId ? { pdf: { fileId, pageIndex: Math.round(num(pdf.pageIndex, 0, 1e5, 0)) } } : {}),
+    ...(fileId ? { pdf: { fileId, pageIndex: Math.round(num(pdf.pageIndex, 0, 1e5, 0)), ...(pdf.repeat ? { repeat: true } : {}) } } : {}),
     strokes: compact(list(p.strokes).map(cleanStroke)),
     items: compact(list(p.items).map(cleanItem)),
     marks: compact(list(p.marks).map(cleanMark)),
@@ -143,9 +143,12 @@ export function cleanElement(v: unknown): SavedElement | null {
   const b = obj(e.bbox);
   const strokes = compact(list(e.strokes).map(cleanStroke)),
     items = compact(list(e.items).map(cleanItem));
-  if (!key || !(strokes.length || items.length)) return null;
+  const s = obj(e.sheet),
+    fileId = id(s.fileId);
+  if (!key || !(strokes.length || items.length || fileId)) return null;
+  const sheet = fileId ? { sheet: { fileId, width: num(s.width, 40, 5000, 595.28), height: num(s.height, 40, 5000, 841.89) } } : {};
   const n = (x: unknown, or: number) => num(x, -FAR, FAR, or);
-  return { id: key, name: text(e.name, 200, "Element"), createdAt: time(e.createdAt), strokes, items, bbox: { x: n(b.x, 0), y: n(b.y, 0), w: Math.max(1, n(b.w, 100)), h: Math.max(1, n(b.h, 100)) } };
+  return { id: key, name: text(e.name, 200, "Element"), createdAt: time(e.createdAt), strokes, items, bbox: { x: n(b.x, 0), y: n(b.y, 0), w: Math.max(1, n(b.w, 100)), h: Math.max(1, n(b.h, 100)) }, ...sheet };
 }
 
 export function cleanCard(v: unknown): Card | null {

@@ -260,6 +260,47 @@ const tests = {
     for (const word of ["Geheimes", "fountain", "notebooks", "pageIds", code.replace(/-/g, "")]) ok(!disk.includes(word), "lesbar auf dem Server: " + word);
   },
 
+  async "Eigene Vorlage: auf dem zweiten Gerät da, beim Senden dabei"(b, s) {
+    const [a, c] = await pair(b, s);
+    const guest = await device(b, s, null, true);
+    const { PDFDocument } = require("pdf-lib");
+    const doc = await PDFDocument.create();
+    doc.addPage([400, 500]).drawRectangle({ x: 100, y: 200, width: 200, height: 100 });
+    await a.click("text=Neues Notizbuch");
+    await a.fill("[placeholder=Titel]", "Protokoll");
+    await a.click(".tpl-groups >> text=Eigene");
+    await a.setInputFiles("[aria-label='Vorlage aus Datei']", { name: "Bogen.pdf", mimeType: "application/pdf", buffer: Buffer.from(await doc.save()) });
+    await a.click(".tpl:has-text('Bogen')");
+    await a.click("text=Erstellen");
+    await a.waitForFunction(() => window.__engine?.pages.length === 1);
+    await write(a, 300, 200);
+    await saved(a);
+    await settle(a, c);
+    const drawn = (p) => p.evaluate(async () => {
+      const e = window.__engine;
+      const pdf = e.pages[0].pdf;
+      const f = await (await window.__sync.db()).get("files", pdf.fileId);
+      return [pdf.repeat, e.spare.pdf?.fileId === pdf.fileId, e.spare.width, f?.data.size > 200];
+    });
+    await openNb(c, "Protokoll");
+    eq(await drawn(c), [true, true, 400, true], "zweites Gerät");
+    await library(c);
+    // the template itself, too; deleting it there leaves the notebook alone
+    await c.click(".nb-new");
+    await c.click(".menu >> text=Notizbuch");
+    await c.click(".tpl-groups >> text=Eigene");
+    await c.waitForSelector(".tpl:has-text('Bogen')");
+    await c.click("text=Bearbeiten");
+    await c.click(".tpl:has-text('Bogen')");
+    await c.waitForSelector(".tpl:has-text('Bogen')", { state: "detached" });
+    await c.click("text=Abbrechen");
+    await settle(a, c);
+    eq(await a.evaluate(async () => (await (await window.__sync.db()).getAll("elements")).length), 0, "Vorlage noch da");
+    eq(await drawn(a), [true, true, 400, true], "Heft hat sein Papier verloren");
+    await receive(guest, (await sendLink(a)).split("=")[1], "Öffnen");
+    eq(await drawn(guest), [true, true, 400, true], "gesendetes Heft");
+  },
+
   async "Beide schreiben offline auf dieselbe Seite, beide Hefte offen"(b, s) {
     const [a, c] = await pair(b, s);
     await create(a, "Analysis");

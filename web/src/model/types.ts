@@ -32,6 +32,8 @@ export interface Stroke {
 export interface PdfBackground {
   fileId: string;
   pageIndex: number; // 0-based
+  /** it is one of the person's own templates: the next page gets the same one */
+  repeat?: boolean;
 }
 
 /** A note the tutor left on the page (normalized 0..1 region). */
@@ -163,7 +165,10 @@ export interface SavedElement {
   strokes: Stroke[];
   items: PageItem[];
   bbox: { x: number; y: number; w: number; h: number };
+  /** not a drawing but a whole page to write on: a PDF of one page */
+  sheet?: { fileId: string; width: number; height: number };
 }
+export type OwnPaper = SavedElement & { sheet: NonNullable<SavedElement["sheet"]> };
 
 export interface Recording {
   id: string;

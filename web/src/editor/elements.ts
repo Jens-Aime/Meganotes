@@ -110,7 +110,7 @@ export async function presetClip(p: Preset, color: string): Promise<Clip> {
 }
 
 export async function listElements(): Promise<SavedElement[]> {
-  return (await (await db()).getAll("elements")).sort((a, b) => b.createdAt - a.createdAt);
+  return (await (await db()).getAll("elements")).filter((e) => !e.sheet).sort((a, b) => b.createdAt - a.createdAt);
 }
 
 export async function saveElement(name: string, clip: Clip) {

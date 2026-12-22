@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { calendarName, isCalendar } from "../ink/calendar";
-import { COVER_COLORS, PAPER_COLORS } from "../model/types";
+import { COVER_COLORS, PAPER_COLORS, type OwnPaper } from "../model/types";
 import { Dialog } from "../ui/Menu";
 import { SizePicker, TemplatePicker, lastPaper, rememberPaper, type Paper } from "../ui/TemplatePicker";
 
@@ -11,17 +11,18 @@ export function NewNotebookDialog({
 }: {
   initialCover?: string;
   onClose: () => void;
-  onCreate: (o: { title: string; cover: string } & Paper) => void;
+  onCreate: (o: { title: string; cover: string; own?: OwnPaper } & Paper) => void;
 }) {
   const [title, setTitle] = useState("");
   const [cover, setCover] = useState(initialCover ?? COVER_COLORS[0]);
   const [paper, setPaper] = useState<Paper>(lastPaper);
+  const [own, setOwn] = useState<OwnPaper>();
 
-  const name = title.trim() || (isCalendar(paper.template) ? `Kalender ${calendarName(paper.template.slice(6)).replace("Schuljahr ", "")}` : "Unbenanntes Notizbuch");
+  const name = title.trim() || (!own && isCalendar(paper.template) ? `Kalender ${calendarName(paper.template.slice(6)).replace("Schuljahr ", "")}` : "Unbenanntes Notizbuch");
 
   const create = () => {
     rememberPaper(paper);
-    onCreate({ title: name, cover, ...paper });
+    onCreate({ title: name, cover, ...paper, own });
   };
 
   return (
@@ -63,7 +64,9 @@ export function NewNotebookDialog({
             ))}
           </div>
           <div className="field-label">Papier</div>
-          <TemplatePicker value={paper} onChange={setPaper} calendar />
+          <TemplatePicker value={paper} onChange={(p) => (setOwn(undefined), setPaper(p))} calendar own={{ chosen: own?.id, onPick: setOwn }} />
+          {!own && (
+            <>
           <div className="field-label">Format</div>
           <SizePicker value={paper} onChange={setPaper} />
           <div className="field-label">Papierfarbe</div>
@@ -78,6 +81,8 @@ export function NewNotebookDialog({
               />
             ))}
           </div>
+            </>
+          )}
         </div>
       </div>
     </Dialog>

@@ -12,7 +12,8 @@ import {
 } from "../model/db";
 import { uid } from "../model/ids";
 import { importPdf, pdfTexts } from "../pdf/pdf";
-import { onRemoteChanges, purgeTrash, reachable, TRASH_DAYS } from "../model/db";
+import { copyPaper } from "../model/papers";
+import { newPage, onRemoteChanges, purgeTrash, reachable, TRASH_DAYS } from "../model/db";
 import { problemText, useSync } from "../sync/sync";
 import { readPages, searchPages, unreadPages, type Hit } from "../model/search";
 import { getSettings } from "../model/settings";
@@ -488,7 +489,7 @@ export function Library({
           nb.trashedAt ? setMenu({ rect: e.currentTarget.getBoundingClientRect(), items: trashItems(nb) }) : onOpen(nb.id)
         } aria-label={`${nb.title} öffnen`}
       >
-        {firstPages[nb.id]?.pdf ? (
+        {firstPages[nb.id]?.pdf && !firstPages[nb.id]?.pdf?.repeat ? (
           <Thumb page={firstPages[nb.id]!} width={150} className="nb-thumb" persist />
         ) : (
           <div className="nb-cover" style={{ background: nb.cover }}>
@@ -885,7 +886,9 @@ export function Library({
           initialCover={folder?.color}
           onClose={() => setCreating(false)}
           onCreate={async (o) => {
-            const nb = await createNotebook({ ...o, folderId });
+            const { own, ...rest } = o;
+            const base = own && (await copyPaper(own));
+            const nb = await createNotebook({ ...rest, folderId, ...(base ? { file: base.file, pages: [{ ...newPage("", "blank", "#ffffff", own.sheet), pdf: base.pdf }] } : {}) });
             setCreating(false);
             onOpen(nb.id);
           }}
