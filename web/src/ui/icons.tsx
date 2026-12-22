@@ -347,25 +347,25 @@ export const Icon = {
   ),
   fill: () => (
     <I>
-      <path d="M12 3.5c3.4 4 6 7 6 10.2a6 6 0 01-12 0C6 10.5 8.600 7.5 12 3.500z" />
-      <path d="M6.300 14.500h11.400a5.800 5.800 0 01-11.400 0z" fill="currentColor" stroke="none" />
+      <path d="M12 3.5c3.4 4 6 7 6 10.2a6 6 0 01-12 0C6 10.5 8.600 7.5 12 3.5z" />
+      <path d="M6.300 14.5h11.400a5.800 5.800 0 01-11.400 0z" fill="currentColor" stroke="none" />
     </I>
   ),
   speaker: () => (
     <I>
-      <path d="M4 9.500v5h3.500L12 18.500v-13L7.500 9.500zM15.500 9a4.200 4.200 0 010 6M18 6.500a7.800 7.800 0 010 11" />
+      <path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5zM15.5 9a4.200 4.200 0 010 6M18 6.5a7.800 7.800 0 010 11" />
     </I>
   ),
   magnify: () => (
     <I>
-      <rect x="4" y="4" width="16" height="7" rx="1.500" strokeDasharray="2.500 2.200" />
-      <rect x="3" y="14" width="18" height="7" rx="1.500" />
-      <path d="M7 18.500c1.500-2.500 2.500-2.500 3 0 1-2.500 2-2.500 3 0 1.200-2 2.500-2 4 0" />
+      <rect x="4" y="4" width="16" height="7" rx="1.5" strokeDasharray="2.5 2.200" />
+      <rect x="3" y="14" width="18" height="7" rx="1.5" />
+      <path d="M7 18.5c1.5-2.5 2.5-2.5 3 0 1-2.5 2-2.5 3 0 1.200-2 2.5-2 4 0" />
     </I>
   ),
   enter: () => (
     <I>
-      <path d="M19 6v5a3 3 0 01-3 3H5.500M9.500 10l-4 4 4 4" />
+      <path d="M19 6v5a3 3 0 01-3 3H5.5M9.5 10l-4 4 4 4" />
     </I>
   ),
   scan: () => (
@@ -461,6 +461,18 @@ export const Icon = {
     <I>
       <path d="M3 19.5h18M4 15c1.5-6 3.5-6 4 0 1.2-6 3-6 3.8 0 1.5-5 3-5 4.2 0" />
       <path d="M18.5 3.5v5M16 6h5" />
+    </I>
+  ),
+  front: () => (
+    <I>
+      <rect x="4" y="4" width="11" height="11" rx="2" fill="currentColor" />
+      <path d="M18 9h.5A1.5 1.5 0 0 1 20 10.5v8a1.5 1.5 0 0 1-1.5 1.5h-8A1.5 1.5 0 0 1 9 18.5V18" />
+    </I>
+  ),
+  behind: () => (
+    <I>
+      <rect x="4" y="4" width="11" height="11" rx="2" />
+      <path d="M18 9h.5A1.5 1.5 0 0 1 20 10.5v8a1.5 1.5 0 0 1-1.5 1.5h-8A1.5 1.5 0 0 1 9 18.5V18h7a2 2 0 0 0 2-2z" fill="currentColor" />
     </I>
   ),
   setSquare: () => (

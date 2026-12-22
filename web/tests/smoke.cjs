@@ -2278,6 +2278,113 @@ z.close()`;
     eq((await page0(p)).s.map((s) => s.points[0]), before.map((s) => s.points[0]), "zurück");
   },
 
+  async "Verknüpfungen: Seite, Weg zurück, Webadresse, Heft, im PDF"(p) {
+    await newNotebook(p, "Analysis");
+    for (let i = 0; i < 3; i++) {
+      await p.click("[aria-label='Seite hinzufügen']");
+      await p.waitForTimeout(450);
+    }
+    await p.evaluate(() => window.__engine.scrollToPage(0));
+    await p.waitForTimeout(300);
+    const add = async (choose) => {
+      await p.click("[aria-label=Einfügen]");
+      await p.click(".menu >> text=Verknüpfung");
+      await choose();
+      await p.waitForSelector(".dialog", { state: "detached" });
+      await p.waitForTimeout(250);
+      await p.evaluate(() => window.__engine.clearSelection());
+    };
+    const tap = async (n) => {
+      const at = await p.evaluate((n) => { const e = window.__engine, t = e.pages[0].items[n]; const r = e.toScreen(e.pages[0].id, { x: t.x + t.w / 2, y: t.y + 12, w: 0, h: 0 }); return [r.x, r.y]; }, n);
+      await input(p, "touch", [["down", 9, ...at], ["up", 9, ...at]]);
+      await p.waitForTimeout(500);
+    };
+    const where = () => p.evaluate(() => window.__engine.pages.findIndex((q) => q.id === window.__engine.currentPage().id));
+    await add(() => p.click(".link-pages [aria-label='Seite 3']"));
+    eq((await page0(p)).i[0].text, "Seite 3", "Beschriftung");
+    await tap(0);
+    eq(await where(), 2, "Sprung");
+    await p.click("text=Zurück zu Seite 1");
+    await p.waitForTimeout(300);
+    eq(await where(), 0, "Rückweg");
+    // no address, no link; then a real one, which only opens after a second tap
+    await p.evaluate(() => { const e = window.__engine; const t = e.pages[0].items[0]; e.upsertItem(e.pages[0].id, { ...t, y: 100 }); });
+    await add(async () => {
+      await p.click(".dialog >> text=Webadresse");
+      await p.fill("[aria-label=Webadresse]", "javascript:alert(1)");
+      ok(await p.isDisabled(".dialog .btn.primary"), "keine Webadresse");
+      await p.fill("[aria-label=Webadresse]", "example.org/mathe");
+      await p.click(".dialog .btn.primary");
+    });
+    eq((await page0(p)).i[1].link, "https://example.org/mathe", "Adresse");
+    await tap(1);
+    await p.click(".menu >> text=Öffnen: example.org/mathe", { trial: true });
+    await p.keyboard.press("Escape");
+    await p.mouse.click(5, 400);
+    // both are in the PDF as real links
+    await exportAll(p, "links.pdf");
+    const doc = await PDFDocument.load(fs.readFileSync(file("links.pdf")));
+    const annots = doc.getPage(0).node.Annots().asArray().map((r) => doc.context.lookup(r).toString());
+    eq(annots.length, 2, "Links im PDF");
+    ok(annots.some((a) => a.includes(doc.getPage(2).ref.toString())), "Ziel im PDF: " + annots);
+    ok(annots.some((a) => a.includes("https://example.org/mathe")), "Adresse im PDF");
+    // a copy points to its own pages
+    await p.waitForTimeout(900);
+    await library(p);
+    await p.click("[aria-label=Optionen]");
+    await p.click("text=Duplizieren");
+    await p.waitForTimeout(700);
+    const copy = await p.evaluate(async () => {
+      const d = await new Promise((ok) => (indexedDB.open("meganotes").onsuccess = (e) => ok(e.target.result)));
+      const all = (s) => new Promise((ok) => (d.transaction(s).objectStore(s).getAll().onsuccess = (e) => ok(e.target.result)));
+      const nbs = (await all("notebooks")).sort((a, b) => a.createdAt - b.createdAt);
+      const first = (await all("pages")).find((x) => x.id === nbs[1].pageIds[0]);
+      return first.items[0].link === `seite:${nbs[1].pageIds[2]}`;
+    });
+    ok(copy, "Kopie zeigt ins alte Heft");
+    // from another notebook into this one, to the page
+    await p.click(".lib-quick >> text=Notizbuch");
+    await p.fill("input[placeholder=Titel]", "Übersicht");
+    await p.click("text=Erstellen");
+    await inEditor(p);
+    await p.waitForTimeout(400);
+    await add(async () => {
+      await p.click("[aria-label='Anderes Heft wählen']");
+      await p.click(".beside-item >> text=/^Analysis$/");
+      await p.click(".link-pages [aria-label='Analysis, Seite 4']");
+    });
+    await tap(0);
+    await p.waitForFunction(() => document.querySelector(".title-btn")?.textContent === "Analysis" && window.__engine.pages.length > 3);
+    await p.waitForTimeout(400);
+    eq(await where(), 3, "Seite im anderen Heft");
+  },
+
+  async "Alles auswählen, nach vorn und hinten, Seite leeren"(p) {
+    await newNotebook(p, "Stapel");
+    await drag(p, line(200, 300, 300, 300));
+    await drag(p, line(200, 340, 300, 340));
+    await drag(p, line(200, 380, 300, 380));
+    await p.evaluate(() => { const e = window.__engine, q = e.pages[0]; e.change(q.id, { strokes: q.strokes.map((s, i) => (i ? s : { ...s, fill: true })) }); });
+    const ids = async () => (await page0(p)).s.map((s) => s.id);
+    const [a, b2, c] = await ids();
+    await p.evaluate((id) => { const e = window.__engine; e.selectIds(e.pages[0].id, new Set([id])); }, a);
+    await p.click("[aria-label='Mehr für die Auswahl']");
+    await p.click("text=Nach vorn");
+    eq(await ids(), [b2, c, a], "vorn");
+    await p.click("[aria-label='Mehr für die Auswahl']");
+    await p.click("text=Nach hinten");
+    eq(await ids(), [a, b2, c], "hinten");
+    await p.evaluate(() => window.__engine.clearSelection());
+    await p.click("[aria-label=Lasso]");
+    await p.click(".toolbar >> text=Alles");
+    eq(await p.evaluate(() => window.__engine.selection.ids.size), 3, "alles");
+    await p.click("[aria-label=Mehr]");
+    await p.click("text=Seite leeren");
+    eq((await ids()).length, 0, "geleert");
+    await p.click("[aria-label=Rückgängig]");
+    eq((await ids()).length, 3, "zurück");
+  },
+
   async "Rückgängig zeigt, was es ändert"(p) {
     await newNotebook(p, "Woanders");
     await drag(p, line(200, 200, 400, 200));
@@ -2401,6 +2508,38 @@ z.close()`;
     await p.reload();
     await inEditor(p);
     eq((await page0(p)).s.length, 1, "allein");
+  },
+
+  async "Zwei Fenster speichern im selben Augenblick: Rückgängig bleibt rückgängig"(p) {
+    // slow messages between the windows make the rare moment certain
+    await p.context().addInitScript(() => {
+      const B = window.BroadcastChannel;
+      window.BroadcastChannel = class extends B {
+        set onmessage(f) {
+          super.onmessage = (e) => setTimeout(() => f(e), 300);
+        }
+      };
+    });
+    await p.reload();
+    await newNotebook(p, "Zugleich");
+    await p.waitForTimeout(1300);
+    const q = await p.context().newPage();
+    await q.goto(p.url());
+    await inEditor(q);
+    await q.waitForTimeout(700);
+    const n = async (x) => (await page0(x)).s.length;
+    for (const [round, wait] of [700, 1000, 1300].entries()) {
+      await drag(p, line(200, 300 + round * 40, 400, 300 + round * 40));
+      await drag(q, line(200, 500 + round * 40, 400, 500 + round * 40));
+      await p.waitForTimeout(wait);
+      await p.evaluate(() => window.__engine.undo());
+      await p.waitForTimeout(3200);
+      eq([await n(p), await n(q)], [round + 1, round + 1], `Runde ${round + 1}`);
+    }
+    await q.close();
+    await p.reload();
+    await inEditor(p);
+    eq(await n(p), 3, "gespeichert");
   },
 
   async "Speicher voll: Antippen bleibt nicht ohne Antwort"(p) {

@@ -50,6 +50,14 @@ export function wrapText(t: Pick<TextItem, "text" | "size" | "w" | "bold">): str
   return out;
 }
 
+/** A small box with one line of text that leads somewhere. */
+export function linkBox(text: string, link: string): Omit<TextItem, "id"> {
+  const t = { type: "text" as const, x: 0, y: 0, w: 0, text, size: 14, color: "#2353a8", bg: "#dbe9fb", link, align: "center" as const };
+  const ctx = mctx();
+  ctx.font = fontOf(t);
+  return { ...t, w: Math.min(360, Math.ceil(ctx.measureText(text).width) + TEXT_PAD * 2 + 12) };
+}
+
 export function textHeight(t: TextItem) {
   return wrapText(t).length * t.size * LINE_HEIGHT + TEXT_PAD * 2;
 }
@@ -205,7 +213,14 @@ export function drawTextItem(ctx: CanvasRenderingContext2D, it: TextItem) {
   ctx.textBaseline = "top";
   ctx.textAlign = it.align ?? "left";
   const x = it.align === "center" ? it.x + it.w / 2 : it.align === "right" ? it.x + it.w - TEXT_PAD : it.x + TEXT_PAD;
-  lines.forEach((l, i) => ctx.fillText(it.align ? l.trim() : l, x, it.y + TEXT_PAD + i * it.size * LINE_HEIGHT + it.size * 0.1));
+  lines.forEach((l, i) => {
+    const line = it.align ? l.trim() : l;
+    const y = it.y + TEXT_PAD + i * it.size * LINE_HEIGHT + it.size * 0.1;
+    ctx.fillText(line, x, y);
+    if (!it.link || !line.trim()) return;
+    const w = ctx.measureText(line.trimEnd()).width;
+    ctx.fillRect(it.align === "center" ? x - w / 2 : it.align === "right" ? x - w : x, y + it.size * 0.98, w, it.size * 0.06);
+  });
   ctx.restore();
 }
 

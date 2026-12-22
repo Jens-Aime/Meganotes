@@ -667,6 +667,22 @@ export class NoteEngine {
     this.scheduleIdle();
   }
 
+  /** Back to a view as it was: how far a page was scrolled, and how big. */
+  viewNow(pageId: string) {
+    const l = this.layout[this.pages.findIndex((p) => p.id === pageId)];
+    return l ? { id: pageId, x: this.offX, y: this.offY + l.y * this.zoom, zoom: this.zoom } : null;
+  }
+  backTo(v: { id: string; x: number; y: number; zoom: number }) {
+    const l = this.layout[this.pages.findIndex((p) => p.id === v.id)];
+    if (!l) return;
+    this.zoom = v.zoom;
+    this.offX = v.x;
+    this.offY = v.y - l.y * v.zoom;
+    this.clampView();
+    this.requestRender();
+    this.scheduleIdle();
+  }
+
   /** Scroll so that a region of a page (page coords) is visible. */
   revealRegion(pageId: string, r: BBox) {
     const i = this.sheets.findIndex((p) => p.id === pageId);
@@ -1389,6 +1405,15 @@ export class NoteEngine {
     this.change(pageId, { items: exists ? items.map((i) => (i.id === item.id ? item : i)) : [...items, item] });
   }
 
+  /** Gives the selected text box a link, or takes it away. */
+  linkSelection(link: string | null) {
+    const page = this.selectionPage(),
+      t = this.selectedText();
+    if (!page || !t) return;
+    const { link: _, ...plain } = t;
+    this.upsertItem(page.id, link ? { ...plain, link } : plain);
+  }
+
   removeItem(pageId: string, id: string) {
     const page = this.page(pageId);
     if (!page?.items?.some((i) => i.id === id)) return;
@@ -1472,6 +1497,35 @@ export class NoteEngine {
   }
 
   /** Are there closed shapes in the selection, and are they all filled? */
+  /** Is there something among pictures or filled shapes that could lie above or below? */
+  get stackable() {
+    const page = this.selectionPage(),
+      ids = this.selection?.ids;
+    if (!page || !ids) return false;
+    const pictures = (page.items ?? []).filter((i) => i.type === "image");
+    const mine = page.strokes.filter((s) => ids.has(s.id));
+    return (pictures.length > 1 && pictures.some((i) => ids.has(i.id)) && pictures.some((i) => !ids.has(i.id))) || (page.strokes.some((s) => s.fill) && mine.length > 0 && mine.length < page.strokes.length);
+  }
+  stackSelection(front: boolean) {
+    const page = this.selectionPage(),
+      ids = this.selection?.ids;
+    if (!page || !ids) return;
+    const sort = <T extends { id: string }>(l: T[]) => {
+      const [mine, rest] = [l.filter((x) => ids.has(x.id)), l.filter((x) => !ids.has(x.id))];
+      return front ? [...rest, ...mine] : [...mine, ...rest];
+    };
+    this.change(page.id, { strokes: sort(page.strokes), items: sort(page.items ?? []) });
+  }
+
+  /** Everything on the page in view; false if it is empty. */
+  selectAll() {
+    const page = this.currentPage();
+    const ids = new Set([...(page?.strokes ?? []), ...(page?.items ?? [])].map((x) => x.id));
+    if (!page || !ids.size) return false;
+    this.selectIds(page.id, ids);
+    return true;
+  }
+
   get fillable(): "no" | "empty" | "full" {
     const ids = this.selection?.ids;
     const closed = this.selectionPage()?.strokes.filter((s) => ids?.has(s.id) && s.kind === "pen" && isClosed(s)) ?? [];

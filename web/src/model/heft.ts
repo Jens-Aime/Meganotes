@@ -10,6 +10,7 @@ import { pack, unpack } from "../sync/codec";
 import { merge, mergeOrder, same, type Rec } from "../sync/merge";
 import { applyRemote, db, getNotebook, getPages, packPage, unpackPage, type RemoteChange, type Version } from "./db";
 import { uid } from "./ids";
+import { relink } from "./jump";
 import { cleanIds, cleanNotebook, cleanPage, cleanType } from "./sanitize";
 import { flushAll, pencil } from "./saver";
 import type { Notebook, Page, StoredFile, Stroke } from "./types";
@@ -229,7 +230,8 @@ export async function takeHeft(h: Heft, { separate = false, folderId = null as s
         let copy = !!have;
         for (const p of h.pages) copy ||= ((await pageStore.get(p.id))?.notebookId ?? h.notebook.id) !== h.notebook.id;
         const id = copy ? uid() : h.notebook.id;
-        const pages = h.pages.map((p) => ({ ...p, id: copy ? uid() : p.id, notebookId: id }));
+        const fresh = h.pages.map((p) => ({ ...p, id: copy ? uid() : p.id, notebookId: id }));
+        const pages = copy ? relink(fresh, new Map(h.pages.map((p, i) => [p.id, fresh[i].id]))) : fresh;
         const at = new Map(h.pages.map((p, i) => [p.id, pages[i]]));
         for (const p of pages) void pageStore.put(packPage(p));
         const page = Math.min(h.notebook.lastPage ?? 0, h.notebook.pageIds.length - 1);

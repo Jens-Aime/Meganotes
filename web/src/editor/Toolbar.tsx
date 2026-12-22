@@ -73,6 +73,7 @@ export function Toolbar({
   onPresets,
   onInsert,
   onPaste,
+  onSelectAll,
 }: {
   tools: ToolState;
   presets: Presets;
@@ -80,6 +81,7 @@ export function Toolbar({
   onPresets: (p: Presets) => void;
   onInsert: (anchor: DOMRect) => void;
   onPaste?: () => void;
+  onSelectAll: () => void;
 }) {
   const [edit, setEdit] = useState<null | { what: "color" | "size"; index: number; anchor: DOMRect }>(null);
   const t = tools.tool;
@@ -155,6 +157,9 @@ export function Toolbar({
               {m === "rect" ? "Rechteck" : "Frei"}
             </button>
           ))}
+          <button className="seg-btn" onClick={onSelectAll}>
+            Alles
+          </button>
         </div>
       )}
 

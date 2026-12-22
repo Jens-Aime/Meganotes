@@ -55,7 +55,8 @@ export function App() {
     setOpenId(id);
   };
   /** another tab: replaces the history entry, so "back" still leads to the library */
-  const switchTo = (id: string) => {
+  const switchTo = async (id: string, page?: number) => {
+    if (page !== undefined) await changeNotebook(id, { lastPage: page }).catch(() => {});
     history.replaceState(history.state, "", `#/nb/${encodeURIComponent(id)}`);
     setOpenId(id);
   };

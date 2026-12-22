@@ -795,12 +795,13 @@ class Shared {
       const state = [...this.states.values()].find((x) => x.kind === "page" && x.id === pageId);
       if (!page || page.notebookId !== this.room.id || !state?.base) return [];
       const before = unpackPage(page);
-      const after = change(before);
-      if (!after) return [];
+      const changed = change(before);
+      if (!changed) return [];
+      const after = { ...changed, updatedAt: Date.now() };
       const base = unpackPage(state.base as unknown as Page);
       const { live: _live, ...rest } = state;
       const next: RoomState = { ...rest, base: rec(packPage(change(base) ?? base)), ...this.liveOn(pageId) };
-      void tx.objectStore("pages").put(packPage({ ...after, updatedAt: Date.now() }));
+      void tx.objectStore("pages").put(packPage(after));
       void tx.objectStore("roomState").put(next);
       // at once: something may be sent at the same time, and must neither overwrite this nor be overwritten
       this.states.set(next.name, next);
@@ -808,7 +809,7 @@ class Shared {
         if (this.states.get(next.name) === next) this.states.set(next.name, state);
         throw e;
       });
-      return [{ store: "pages", id: pageId, before: rec(before), after: rec({ ...after, updatedAt: Date.now() }) }];
+      return [{ store: "pages", id: pageId, before: rec(before), after: rec(after) }];
     }));
   }
 

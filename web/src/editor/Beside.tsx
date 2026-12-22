@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { Notebook, Page } from "../model/types";
 import { getNotebook, getPages, listFolders, listNotebooks, onRemoteChanges } from "../model/db";
 import { pendingPage } from "../model/saver";
+import { findTarget, linkAt } from "./follow";
 import { pdfLinkAt } from "../pdf/pdf";
 import { useSettings } from "../model/settings";
 import { Icon } from "../ui/icons";
@@ -80,6 +81,18 @@ export function Beside({ notebookId, livePages, onClose, onSwap }: { notebookId:
       onPenDetected: () => {},
       onEditText: () => {},
       onTap: async (page, x, y) => {
+        const own = linkAt(page, x, y);
+        if (own) {
+          const i = "page" in own ? e.pages.findIndex((p) => p.id === own.page) : -1;
+          if (i >= 0) return e.scrollToPage(i);
+          const there = "url" in own ? null : await findTarget(own);
+          if (there && alive) {
+            saveBeside(notebookId, there.id, there.page ?? 0);
+            setNb(null);
+            setId(there.id);
+          }
+          return;
+        }
         if (!page.pdf) return e.followCalendar(page, x, y);
         const link = await pdfLinkAt(page.pdf.fileId, page.pdf.pageIndex, x, y, page.pdf.turn);
         if (!alive || !link || "url" in link) return;
@@ -167,7 +180,7 @@ export function Beside({ notebookId, livePages, onClose, onSwap }: { notebookId:
             <div ref={host} className="canvas-host" />
           </div>
         ) : (
-          <Chooser current={notebookId} onPick={choose} />
+          <NotebookList current={notebookId} onPick={choose} />
         )}
       </div>
       <div className="split-bar" role="separator" aria-label="Größe ändern" onPointerDown={drag}>
@@ -177,7 +190,7 @@ export function Beside({ notebookId, livePages, onClose, onSwap }: { notebookId:
   );
 }
 
-function Chooser({ current, onPick }: { current: string; onPick: (id: string) => void }) {
+export function NotebookList({ current, onPick }: { current: string; onPick: (id: string) => void }) {
   const [list, setList] = useState<{ n: Notebook; folder: string }[] | null>(null);
   const [q, setQ] = useState("");
   useEffect(() => {

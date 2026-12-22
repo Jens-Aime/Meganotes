@@ -12,7 +12,11 @@ import { ownImages, setClip, useClip, type Clip, copyOutside, fromTransfer, isOu
 import { TextEditor } from "./TextEditor";
 import { Calculator } from "./Calculator";
 import { ElementPicker } from "./ElementPicker";
+import { findTarget, linkAt } from "./follow";
 import { GraphForm } from "./GraphForm";
+import { LinkDialog } from "./LinkDialog";
+import { linkBox } from "../ink/items";
+import { targetOf, type Target } from "../model/jump";
 import { TableForm } from "./TableForm";
 import { Beside, saveBeside, savedBeside } from "./Beside";
 import { contentBox, saveElement } from "./elements";
@@ -121,7 +125,7 @@ export function Editor({
 }: {
   notebookId: string;
   onClose: () => void;
-  onSwitch: (notebookId: string) => void;
+  onSwitch: (notebookId: string, page?: number) => void;
   onOpenSettings: () => void;
   onFriends: () => void;
 }) {
@@ -278,17 +282,14 @@ export function Editor({
       },
       onDragging: setDragging,
       onTap: async (page, x, y) => {
+        const own = linkAt(page, x, y);
+        if (own) return void followRef.current(own, page, x, y);
         if (!page.pdf) return engine.followCalendar(page, x, y);
         const link = await pdfLinkAt(page.pdf.fileId, page.pdf.pageIndex, x, y, page.pdf.turn);
         if (!link || !alive) return;
-        if ("url" in link) {
-          const host = hostRef.current!.getBoundingClientRect();
-          const r = engine.toScreen(page.id, { x, y, w: 1, h: 1 });
-          if (r) setLinkMenu({ url: link.url, rect: new DOMRect(host.x + r.x, host.y + r.y, 1, 8) });
-          return;
-        }
-        const to = engine.pages.findIndex((p) => p.pdf?.fileId === page.pdf!.fileId && p.pdf.pageIndex === link.pageIndex);
-        if (to >= 0) engine.scrollToPage(to);
+        if ("url" in link) return void followRef.current(link, page, x, y);
+        const to = engine.pages.find((p) => p.pdf?.fileId === page.pdf!.fileId && p.pdf.pageIndex === link.pageIndex);
+        if (to) void followRef.current({ page: to.id }, page, x, y);
       },
       onScribbled: (n) => flash(n === 1 ? "Weggekritzelt." : `${n} Striche weggekritzelt.`),
       onStrokeDone: (page, stroke) => {
@@ -484,6 +485,36 @@ export function Editor({
   }, []);
 
   const toastTimer = useRef(0);
+  /** Goes where a link leads; `from` offers the way back. */
+  const follow = async (to: Target, page: Page, x: number, y: number) => {
+    const e = engineRef.current!;
+    if ("url" in to) {
+      const host = hostRef.current!.getBoundingClientRect();
+      const r = e.toScreen(page.id, { x, y, w: 1, h: 1 });
+      if (r) setLinkMenu({ url: to.url, rect: new DOMRect(host.x + r.x, host.y + r.y, 1, 8) });
+      return;
+    }
+    const i = "page" in to ? e.pages.findIndex((p) => p.id === to.page) : -1;
+    if (i >= 0) {
+      if (e.pages[i].id === page.id) return;
+      setWayBack(e.viewNow(page.id));
+      clearTimeout(backTimer.current);
+      backTimer.current = window.setTimeout(() => setWayBack(null), 12_000);
+      e.scrollToPage(i);
+      return;
+    }
+    const there = await findTarget(to);
+    if (!there) return flash("notebook" in to ? "Dieses Heft gibt es hier nicht mehr." : "Diese Seite gibt es hier nicht mehr.");
+    if (there.id !== notebookId) onSwitch(there.id, there.page);
+  };
+  const followRef = useRef(follow);
+  followRef.current = follow;
+  const [wayBack, setWayBack] = useState<ReturnType<NoteEngine["viewNow"]>>(null);
+  const backTimer = useRef(0);
+  useEffect(() => () => clearTimeout(backTimer.current), []);
+  /** what is being linked: the selected text, or a new box */
+  const [linking, setLinking] = useState<{ now?: string; selected: boolean } | null>(null);
+
   const flash = (t: string) => {
     setToast(t);
     clearTimeout(toastTimer.current);
@@ -1272,6 +1303,19 @@ export function Editor({
       },
     },
     { label: "Einstellungen", icon: <Icon.settings />, onClick: onOpenSettings },
+    ...(pages[current]?.strokes.length || pages[current]?.items?.length
+      ? [
+          {
+            label: "Seite leeren",
+            icon: <Icon.eraser />,
+            onClick: () => {
+              const e = engineRef.current;
+              e?.clearSelection();
+              e?.change(pages[current].id, { strokes: [], items: [] });
+            },
+          },
+        ]
+      : []),
     ...(onSpare ? [] : [{ label: "Seite löschen", icon: <Icon.trash />, danger: true, onClick: () => void removePage(current) }]),
   ];
 
@@ -1405,6 +1449,7 @@ export function Editor({
           presets={presets}
           onPresets={setPresets}
           onInsert={setInsertMenu}
+          onSelectAll={() => engineRef.current?.selectAll()}
           onPaste={clip && !selection ? () => void pasteClip() : undefined}
         />
       )}
@@ -1647,6 +1692,7 @@ export function Editor({
             { label: "PDF-Seiten", icon: <Icon.file />, onClick: () => pdfRef.current?.click() },
             { label: "Funktionsgraph", icon: <Icon.graph />, onClick: () => setGraph(insertMenu) },
             { label: "Geodreieck und Zirkel", icon: <Icon.setSquare />, onClick: () => layGuide("set") },
+            { label: "Verknüpfung", icon: <Icon.link />, onClick: () => setLinking({ selected: false }) },
             { label: "Tabelle", icon: <Icon.table />, onClick: () => setTable(insertMenu) },
             { label: "Rechner", icon: <Icon.calc />, onClick: () => setCalc(true) },
             { label: "Elemente", icon: <Icon.shapes />, onClick: () => setElements(insertMenu) },
@@ -1662,12 +1708,40 @@ export function Editor({
           items={[
             ...(selectedImage() ? [{ label: "Zuschneiden", icon: <Icon.crop />, onClick: () => void startCrop() }] : []),
             ...((f) => (f && f !== "no" ? [{ label: f === "full" ? "Füllung entfernen" : "Ausfüllen", icon: <Icon.fill />, onClick: () => engineRef.current?.fillSelection(f === "empty") }] : []))(engineRef.current?.fillable),
+            ...(engineRef.current?.stackable
+              ? [
+                  { label: "Nach vorn", icon: <Icon.front />, onClick: () => engineRef.current?.stackSelection(true) },
+                  { label: "Nach hinten", icon: <Icon.behind />, onClick: () => engineRef.current?.stackSelection(false) },
+                ]
+              : []),
             ...(narrow ? [{ label: "Duplizieren", icon: <Icon.copy />, onClick: () => engineRef.current?.duplicateSelection() }] : []),
+            ...((t) =>
+              t
+                ? [
+                    ...(targetOf(t) ? [{ label: "Öffnen", icon: <Icon.share />, onClick: () => void follow(targetOf(t)!, engineRef.current!.selectionPage()!, t.x, t.y) }] : []),
+                    { label: t.link ? "Verknüpfung ändern" : "Verknüpfen", icon: <Icon.link />, onClick: () => setLinking({ now: t.link, selected: true }) },
+                    ...(t.link ? [{ label: "Verknüpfung lösen", icon: <Icon.close />, onClick: () => engineRef.current?.linkSelection(null) }] : []),
+                  ]
+                : [])(engineRef.current?.selectedText()),
             { label: "Schrift aufräumen", icon: <Icon.tidy />, onClick: () => void (engineRef.current?.tidySelection() || flash("Hier ist keine Handschrift.")) },
             { label: "In Text umwandeln", icon: <Icon.text />, onClick: () => void selectionToText() },
             { label: "Karteikarte daraus machen", icon: <Icon.cards />, onClick: () => void cardFromSelection() },
             { label: "Als Element speichern", icon: <Icon.shapes />, onClick: () => void keepAsElement() },
           ]}
+        />
+      )}
+      {linking && nb && (
+        <LinkDialog
+          here={nb}
+          pages={pages}
+          now={linking.now}
+          onClose={() => setLinking(null)}
+          onPick={(link, label) => {
+            setLinking(null);
+            if (linking.selected) return engineRef.current?.linkSelection(link);
+            const t: TextItem = { id: uid(), ...linkBox(label, link) };
+            place({ strokes: [], items: [t], bbox: contentBox([], [t]) });
+          }}
         />
       )}
       {dialog === "cards" && nb && <CardsDialog notebookId={nb.id} title="Karteikarten" onClose={() => setDialog(null)} />}
@@ -1846,6 +1920,18 @@ export function Editor({
         <div className="toast action">
           {undoPages.length === 1 ? `Seite ${undoPages[0].index + 1} gelöscht` : `${undoPages.length} Seiten gelöscht`}
           <button onClick={() => void restorePages()}>Rückgängig</button>
+        </div>
+      )}
+      {wayBack && !toast && !undoPages && pages.some((p) => p.id === wayBack.id) && (
+        <div className="toast action">
+          <button
+            onClick={() => {
+              setWayBack(null);
+              engineRef.current?.backTo(wayBack);
+            }}
+          >
+            Zurück zu Seite {pages.findIndex((p) => p.id === wayBack.id) + 1}
+          </button>
         </div>
       )}
       {toast && <div className="toast">{toast}</div>}

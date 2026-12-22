@@ -3,6 +3,7 @@ import type { Card, Exam, Lesson, Folder, Grade, Notebook, Page, Point, Recordin
 import { A4 } from "./types";
 import { calendarPages } from "../ink/calendar";
 import { uid } from "./ids";
+import { relink } from "./jump";
 import { trackChanges } from "../sync/track";
 import { tellWindows, watchWindows } from "./windows";
 import { merge, type Rec } from "../sync/merge";
@@ -236,6 +237,11 @@ export async function applyRemote(write: () => Promise<RemoteChange[]>) {
   applying = run;
   try {
     const changes = await run;
+    for (const c of changes) {
+      if (c.store !== "pages") continue;
+      if (c.after) versions.set(c.id, c.after.updatedAt as number);
+      else versions.delete(c.id);
+    }
     if (changes.length) remoteListeners.forEach((l) => l(changes));
   } finally {
     applying = null;
@@ -292,11 +298,14 @@ export async function changeNotebook(id: string, part: Partial<Notebook>) {
 export async function getPages(nb: Notebook): Promise<Page[]> {
   const d = await db();
   const pages = await Promise.all(nb.pageIds.map((id) => d.get("pages", id)));
-  return pages.filter((p): p is Page => !!p).map(unpackPage);
+  const found = pages.filter((p): p is Page => !!p);
+  for (const p of found) versions.set(p.id, p.updatedAt);
+  return found.map(unpackPage);
 }
 
 export async function getPage(id: string) {
   const p = await (await db()).get("pages", id);
+  if (p) versions.set(id, p.updatedAt);
   return p && unpackPage(p);
 }
 
@@ -330,8 +339,53 @@ export async function getFaces(list: Notebook[]): Promise<Map<string, Face>> {
   return out;
 }
 
+/** The stored version of each page this window knows (`updatedAt`). */
+const versions = new Map<string, number>();
+const TRIES = 12;
+
+/**
+ * Another window may have saved the same page a moment ago, and its message is still on the
+ * way. Writing over that would bring back what was undone there, so this waits for the message.
+ */
 export async function savePage(p: Page) {
-  await (await db()).put("pages", packPage(await rebased("pages", p)));
+  let value = p;
+  const off = onRemoteChanges((changes) => {
+    for (const c of changes) if (c.store === "pages" && c.id === p.id && c.after) value = merge("pages", c.before ?? null, value as unknown as Rec, c.after) as unknown as Page;
+  });
+  try {
+    for (let tries = 0; ; tries++) {
+      while (applying) {
+        await applying.catch(() => {});
+        await null; // until everybody has been told
+      }
+      const tx = (await db()).transaction("pages", "readwrite");
+      const there = await tx.store.get(p.id);
+      const knew = versions.get(p.id);
+      // (while closing there is no time to wait)
+      if (there && knew !== undefined && there.updatedAt !== knew && document.visibilityState === "visible") {
+        if (tries < TRIES) {
+          await tx.done;
+          await new Promise((ok) => setTimeout(ok, 80));
+          continue;
+        }
+        // the message is lost: at least nothing that was written gets lost
+        value = merge("pages", null, value as unknown as Rec, unpackPage(there) as unknown as Rec) as unknown as Page;
+      }
+      versions.set(p.id, value.updatedAt);
+      try {
+        await tx.store.put(packPage(value));
+        await tx.done;
+      } catch (e) {
+        if (knew === undefined) versions.delete(p.id);
+        else versions.set(p.id, knew);
+        await tx.done.catch(() => {});
+        throw e;
+      }
+      break;
+    }
+  } finally {
+    off();
+  }
   localChange(p.notebookId, { page: p.id });
 }
 
@@ -443,6 +497,7 @@ export async function addPages(nb: Notebook, pages: Page[], file?: StoredFile) {
   for (const p of pages) void tx.objectStore("pages").put(packPage(p));
   void tx.objectStore("notebooks").put(nb);
   await tx.done;
+  for (const p of pages) versions.set(p.id, p.updatedAt);
   for (const p of pages) localChange(nb.id, { page: p.id });
 }
 
@@ -523,7 +578,9 @@ export function newPage(
 export async function copyNotebook(nb: Notebook, title: string): Promise<Notebook> {
   const id = uid();
   const now = Date.now();
-  const pages = (await getPages(nb)).map((p): Page => ({ ...p, id: uid(), notebookId: id, updatedAt: now, marks: [], strokes: p.strokes.map((s) => ({ ...s, id: uid() })), items: p.items?.map((i) => ({ ...i, id: uid() })) }));
+  const old = await getPages(nb);
+  const fresh = old.map((p): Page => ({ ...p, id: uid(), notebookId: id, updatedAt: now, marks: [], strokes: p.strokes.map((s) => ({ ...s, id: uid() })), items: p.items?.map((i) => ({ ...i, id: uid() })) }));
+  const pages = relink(fresh, new Map(old.map((p, i) => [p.id, fresh[i].id])));
   const copy: Notebook = { id, title, cover: nb.cover, folderId: nb.folderId ?? null, pageIds: pages.map((p) => p.id), createdAt: now, updatedAt: now, ...(nb.made ? { made: nb.made } : {}) };
   await addPages(copy, pages);
   return copy;

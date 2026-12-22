@@ -62,6 +62,8 @@ export interface TextItem {
   align?: "center" | "right";
   /** colour of the box behind the text */
   bg?: string;
+  /** where a tap leads, see jump.ts */
+  link?: string;
   /** clockwise rotation around the centre, in radians */
   rot?: number;
 }
