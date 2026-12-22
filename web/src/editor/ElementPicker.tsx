@@ -53,7 +53,7 @@ export function ElementPicker({ color, onPick }: { color: string; onPick: (c: Cl
         )}
       </div>
       {own.length === 0 ? (
-        <p className="hint">Umkreise etwas mit dem Lasso und wähle „…“ → „Als Element speichern“.</p>
+        <p className="hint">Noch keine gespeichert.</p>
       ) : (
         <div className="el-grid">
           {own.map((e) => (

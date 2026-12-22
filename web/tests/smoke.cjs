@@ -1127,7 +1127,7 @@ const tests = {
     await p.click(".grade.again");
     await p.click("text=Antwort zeigen");
     await p.click(".grade.good");
-    await p.waitForSelector("text=Alle fälligen Karten sind gelernt");
+    await p.waitForSelector("text=Für heute alles gelernt");
     const c = await p.evaluate(() => new Promise((r) => (indexedDB.open("meganotes").onsuccess = (e) => (e.target.result.transaction("cards").objectStore("cards").getAll().onsuccess = (x) => r(x.target.result[0])))));
     const h = (c.due - Date.now()) / 3600000;
     ok(c.interval === 1 && h > 3 && h < 29, "falscher Abstand: " + c.interval + " / " + h);
@@ -1295,6 +1295,79 @@ const tests = {
     await p.waitForTimeout(300);
     await p.reload();
     await p.waitForFunction((x) => window.__engine?.pages[2]?.id === x, id);
+  },
+
+  async "Als Datei senden: ein PDF, das bei anderen wieder ein Heft ist"(p, b) {
+    await importPdfs(p, ["Blatt 1.pdf"]);
+    await inEditor(p);
+    await drag(p, line(200, 200, 400, 260));
+    await p.waitForTimeout(1000);
+    const send = async (q, name) => {
+      await q.click("[aria-label=Exportieren]");
+      await q.click(".menu >> text=Heft senden");
+      ok((await q.locator(".send-way").count()) === 1, "Link ohne Server angeboten");
+      const [dl] = await Promise.all([q.waitForEvent("download"), q.click(".send-way:has-text('Datei')")]);
+      await dl.saveAs(file(name));
+    };
+    await send(p, "geschickt.pdf");
+    // for everyone else it is an ordinary PDF
+    ok((await onPdf(b, "geschickt.pdf", async () => window.doc.numPages)) === 1, "kein lesbares PDF");
+    const q = await (await b.newContext({ acceptDownloads: true })).newPage();
+    await q.goto(BASE);
+    await importPdfs(q, ["geschickt.pdf"]);
+    await q.click(".dialog button:has-text('Öffnen')");
+    await inEditor(q);
+    eq((await page0(q)).s.length, 1, "Schrift ist nicht mehr änderbar");
+    ok(await q.evaluate(() => !!window.__engine.pages[0].pdf), "PDF-Hintergrund fehlt");
+    await drag(q, line(200, 400, 400, 460));
+    await q.waitForTimeout(1000);
+    await send(q, "retour.pdf");
+    await library(p);
+    await pick(p, () => p.click("button:has-text('PDFs importieren')"), "retour.pdf");
+    await p.click(".dialog button:has-text('zusammenführen')");
+    await inEditor(p);
+    eq((await page0(p)).s.length, 2, "nicht zusammengeführt");
+    // for handing in: without anything hidden inside
+    await exportAll(p, "abgabe.pdf");
+    ok((await onPdf(b, "abgabe.pdf", async () => (await window.doc.getAttachments())?.size ?? 0)) === 0, "Abgabe enthält das Heft");
+    ok((await onPdf(b, "geschickt.pdf", async () => (await window.doc.getAttachments())?.size ?? 0)) === 1, "Prüfung sieht Anhänge nicht");
+    await q.context().close();
+  },
+
+  async "Manipulierte Hefte ändern nichts an den eigenen"(p) {
+    await newNotebook(p, "Meins");
+    await drag(p, line(200, 200, 400, 260));
+    await p.waitForTimeout(1000);
+    const mine = await p.evaluate(() => ({ page: window.__engine.pages[0].id, nb: window.__engine.pages[0].notebookId }));
+    await library(p);
+    const page = (id, more) => ({ id, notebookId: mine.nb, width: 600, height: 800, template: "blank", paper: "#fff", strokes: [], ...more });
+    const evil = async (name, h) => {
+      const json = Buffer.from(typeof h === "string" ? h : JSON.stringify({ app: "meganotes", format: 1, version: "v", seen: ["v"], files: [], ...h }));
+      const len = Buffer.alloc(4);
+      len.writeUInt32LE(json.length);
+      const d = await PDFDocument.create();
+      d.addPage([300, 400]);
+      await d.attach(Buffer.concat([len, json]), "heft.meganotes");
+      fs.writeFileSync(file(name), await d.save());
+    };
+    // steals the name of a page that belongs to another notebook
+    await evil("fremd.pdf", { notebook: { id: "neu", title: "<img src=x onerror=alert(1)>", cover: "url(//x)", pageIds: [mine.page, "p2", "fehlt"] }, pages: [page(mine.page), page("p2", { strokes: [{ id: "s", points: { $f: [0, 9e9] } }, 5], items: [{ id: "i", type: "script" }], pdf: 7 })] });
+    await pick(p, () => p.click("button:has-text('PDFs importieren')"), "fremd.pdf");
+    await p.click(".dialog button:has-text('Öffnen')");
+    await inEditor(p);
+    ok(await p.evaluate((id) => window.__engine.pages.length === 2 && !window.__engine.pages.some((x) => x.id === id), mine.page), "Seite überschrieben");
+    await library(p);
+    // broken ones are still ordinary PDFs
+    for (const [i, h] of ["{", "null", '{"app":"meganotes","format":1}', { notebook: { id: "x", pageIds: ["a"] }, pages: [page("a", { pdf: { fileId: "gibtsnicht", pageIndex: 0 } })] }].entries()) {
+      await evil(`kaputt${i}.pdf`, h);
+      await pick(p, () => p.click("button:has-text('PDFs importieren')"), `kaputt${i}.pdf`);
+      await inEditor(p);
+      ok(await p.evaluate(() => !!window.__engine.pages[0].pdf), "kein normaler Import: " + i);
+      await library(p);
+    }
+    await p.click("[aria-label='Meins öffnen'] >> nth=0");
+    await inEditor(p);
+    eq((await page0(p)).s.length, 1, "eigenes Heft verändert");
   },
 
   async "Sicherung auf ein leeres Gerät übertragen"(p, b) {

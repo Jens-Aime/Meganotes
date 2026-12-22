@@ -6,16 +6,16 @@ const LENGTH = 25; // 125 bits
 
 type Bytes = Uint8Array<ArrayBuffer>;
 
-export function newCode(): string {
-  return [...crypto.getRandomValues(new Uint8Array(LENGTH))].map((b) => ALPHABET[b & 31]).join("");
+export function newCode(length = LENGTH): string {
+  return [...crypto.getRandomValues(new Uint8Array(length))].map((b) => ALPHABET[b & 31]).join("");
 }
 
 export const showCode = (code: string) => code.match(/.{5}/g)!.join("-");
 
 /** What someone typed, or null if it can't be a code. */
-export function readCode(text: string): string | null {
+export function readCode(text: string, length = LENGTH): string | null {
   const c = text.toUpperCase().replace(/[\s\-–—.]/g, "").replace(/O/g, "0").replace(/[IL]/g, "1");
-  return c.length === LENGTH && [...c].every((x) => ALPHABET.includes(x)) ? c : null;
+  return c.length === length && [...c].every((x) => ALPHABET.includes(x)) ? c : null;
 }
 
 export interface Keys {
@@ -27,9 +27,10 @@ export interface Keys {
 const text = new TextEncoder();
 const hex = (b: ArrayBuffer) => [...new Uint8Array(b)].map((x) => x.toString(16).padStart(2, "0")).join("");
 
-export async function deriveKeys(code: string): Promise<Keys> {
+/** `salt` keeps keys for different purposes apart. */
+export async function deriveKeys(code: string, salt = "meganotes-sync-1"): Promise<Keys> {
   const root = await crypto.subtle.importKey("raw", text.encode(code), "HKDF", false, ["deriveBits", "deriveKey"]);
-  const use = (info: string) => ({ name: "HKDF", hash: "SHA-256", salt: text.encode("meganotes-sync-1"), info: text.encode(info) });
+  const use = (info: string) => ({ name: "HKDF", hash: "SHA-256", salt: text.encode(salt), info: text.encode(info) });
   return {
     vault: hex(await crypto.subtle.deriveBits(use("vault"), root, 128)),
     aes: await crypto.subtle.deriveKey(use("content"), root, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]),
@@ -100,7 +101,26 @@ export function unpack(bytes: Bytes): unknown {
   });
 }
 
-const through = async (b: Bytes, s: GenericTransformStream) => new Uint8Array(await new Response(new Blob([b]).stream().pipeThrough(s as ReadableWritablePair<Bytes, Bytes>)).arrayBuffer());
+const through = async (b: Bytes, s: GenericTransformStream, max = Infinity) => {
+  const parts: Bytes[] = [];
+  let size = 0;
+  const reader = new Blob([b]).stream().pipeThrough(s as ReadableWritablePair<Bytes, Bytes>).getReader();
+  for (let r = await reader.read(); !r.done; r = await reader.read()) {
+    parts.push(r.value);
+    // a few bytes can unpack to gigabytes
+    if ((size += r.value.length) > max) {
+      void reader.cancel().catch(() => {});
+      throw new Error("Das Heft ist zu groß.");
+    }
+  }
+  const out = new Uint8Array(size);
+  let at = 0;
+  for (const p of parts) {
+    out.set(p, at);
+    at += p.length;
+  }
+  return out;
+};
 
 export async function fingerprint(b: Bytes) {
   return hex(await crypto.subtle.digest("SHA-256", b)).slice(0, 32);
@@ -124,11 +144,11 @@ export const OVERHEAD = 14 + 16;
 
 export class TooNew extends Error {}
 
-export async function open(keys: Keys, name: string, packet: Bytes): Promise<Bytes> {
+export async function open(keys: Keys, name: string, packet: Bytes, max = Infinity): Promise<Bytes> {
   if (packet[0] > VERSION) throw new TooNew();
   const head = packet.slice(0, 2);
   const body = new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv: packet.slice(2, 14), additionalData: aad(head, name) }, keys.aes, packet.subarray(14)));
-  return head[1] ? through(body, new DecompressionStream("deflate-raw")) : body;
+  return head[1] ? through(body, new DecompressionStream("deflate-raw"), max) : body;
 }
 
 function aad(head: Bytes, name: string) {

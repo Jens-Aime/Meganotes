@@ -36,13 +36,14 @@ function server(data) {
 }
 
 /** A device: its own browser storage, already signed in. */
-async function device(b, s, sync) {
-  s.cookie ??= (await fetch(s.url + "api/login", { method: "POST", headers: { "content-type": "application/json", "sec-fetch-site": "same-origin" }, body: JSON.stringify({ code: CODE }) })).headers.get("set-cookie").split(";")[0].slice(5);
+async function device(b, s, sync, guest = false) {
+  // one sign-in for all: the server only allows a few
+  s.cookie ??= fetch(s.url + "api/login", { method: "POST", headers: { "content-type": "application/json", "sec-fetch-site": "same-origin" }, body: JSON.stringify({ code: CODE }) }).then((r) => r.headers.get("set-cookie").split(";")[0].slice(5));
   const view = { viewport: { width: 1100, height: 760 } };
   // WebKit only stores files in a profile on disk, like the installed app
   const ctx = process.env.BROWSER ? await b.browserType().launchPersistentContext(fs.mkdtempSync(path.join(tmp, "profil-")), view) : await b.newContext(view);
   contexts.push(ctx);
-  await ctx.addCookies([{ name: "mega", value: s.cookie, url: s.url }]);
+  if (!guest) await ctx.addCookies([{ name: "mega", value: await s.cookie, url: s.url }]);
   const p = await ctx.newPage();
   p.on("pageerror", (e) => errors.push(e.message));
   p.on("dialog", (d) => d.accept());
@@ -125,6 +126,33 @@ const write = (p, x, y) =>
   );
 const strokes = (p, i = 0) => p.evaluate((i) => window.__engine.pages[i].strokes.length, i);
 const saved = (p) => p.waitForTimeout(1100);
+/** Sends the open notebook over the dialog and returns the link. */
+async function sendLink(p) {
+  await p.click("[aria-label=Exportieren]");
+  await p.click(".menu >> text=Heft senden");
+  await p.click(".send-way:has-text('Link')");
+  const code = await p.locator(".link-code").textContent();
+  ok(/^([0-9A-Z]{4}-){3}[0-9A-Z]{4}$/.test(code), "Code: " + code);
+  await p.click(".dialog >> text=Fertig");
+  return `${new URL("/", p.url()).href}#heft=${code}`;
+}
+async function receive(p, link, button) {
+  await p.click(".library button:has-text('mpfangen')");
+  await p.fill("[aria-label='Link oder Code']", link);
+  await p.click(".dialog button:has-text('Weiter')");
+  await p.click(`.dialog button:has-text('${button}')`);
+  await p.waitForFunction(() => window.__engine?.pages.length > 0);
+}
+/** All strokes of a notebook, page by page. */
+const ink = (p) => p.evaluate(() => window.__engine.pages.map((x) => x.strokes.map((s) => s.id).sort()));
+const eraseFirst = (p, i = 0) =>
+  p.evaluate((i) => {
+    const e = window.__engine;
+    const pg = e.pages[i];
+    e.pageUpdated({ ...pg, strokes: pg.strokes.slice(1), updatedAt: Date.now() });
+    e.cb.onPageChanged(e.pages[i]);
+    return pg.strokes[0].id;
+  }, i);
 const offline = (p, on) => p.context().setOffline(on);
 
 const tests = {
@@ -451,6 +479,124 @@ const tests = {
     const listed = new Set(d.notebooks.flatMap((n) => n.pageIds));
     for (const p of d.pages) ok(listed.has(p.id), `Seite ${p.id} gehört zu keinem Heft`);
     ok(d.pages.length > 5, "zu wenig passiert");
+  },
+
+  async "Senden: ein Übungsblatt geht reihum und kommt vollständig zurück"(b, s) {
+    // only the first one has an access code
+    const [a, c, d] = await Promise.all([device(b, s), device(b, s, null, true), device(b, s, null, true)]);
+    await create(a, "Übung 3");
+    await write(a, 300, 200);
+    await write(a, 300, 240);
+    await a.evaluate(() => {
+      const e = window.__engine;
+      e.pageUpdated({ ...e.pages[0], marks: [{ id: "m", kind: "hint", text: "nur für mich", x: 0, y: 0, w: 1, h: 1 }] });
+      e.cb.onPageChanged(e.pages[0]);
+    });
+    await saved(a);
+    const first = await sendLink(a);
+    // opened as a link, in a browser that has never seen Meganotes
+    await c.goto("about:blank");
+    await c.goto(first);
+    await c.click(".dialog button:has-text('Öffnen')");
+    await c.waitForFunction(() => window.__engine?.pages.length > 0);
+    ok(!c.url().includes("heft="), "Schlüssel bleibt in der Adresse");
+    eq(await ink(c), await ink(a), "Striche kommen nicht an");
+    const got = await c.evaluate(() => JSON.stringify(window.__engine.pages[0]));
+    ok(!got.includes("nur für mich") && !/"t":/.test(got), "Persönliches mitgeschickt");
+    // the third one starts from the same version at the same time
+    await receive(d, first.split("=")[1].toLowerCase().replace(/-/g, " "), "Öffnen");
+    // the second one corrects something, goes on and passes it back without a code
+    const wrong = await eraseFirst(c);
+    await write(c, 300, 300);
+    await c.click("[aria-label='Seite hinzufügen']");
+    await c.waitForFunction(() => window.__engine.pages.length === 2);
+    await write(c, 300, 340);
+    await saved(c);
+    const second = await sendLink(c);
+    // meanwhile the first one has written on, too; the notebook stays open
+    await write(a, 300, 400);
+    await saved(a);
+    await library(a);
+    await receive(a, second, "zusammenführen");
+    const now = await ink(a);
+    ok(!now.flat().includes(wrong), "Wegradiertes ist wieder da");
+    eq(now.map((x) => x.length), [3, 1], "nach dem Zusammenführen");
+    eq(await a.evaluate(() => [window.__engine.pages[0].marks.length, window.__engine.pages[0].strokes.filter((x) => x.t).length]), [1, 2], "eigene Notizen und Zeiten");
+    // the third one knows nothing of the second
+    await write(d, 500, 500);
+    await saved(d);
+    const third = await sendLink(d);
+    await library(a);
+    await receive(a, third, "zusammenführen");
+    eq((await ink(a)).map((x) => x.length), [4, 1], "dritte Person");
+    ok(!(await ink(a)).flat().includes(wrong), "Wegradiertes kommt über Umwege zurück");
+    // the same link once more changes nothing
+    const before = await ink(a);
+    await library(a);
+    await receive(a, second, "zusammenführen");
+    eq(await ink(a), before, "zweimal derselbe Link");
+    // … and everybody gets the final version
+    await saved(a);
+    const last = await sendLink(a);
+    for (const p of [c, d]) {
+      await library(p);
+      await receive(p, last, "zusammenführen");
+      eq((await ink(p)).map((x) => x.sort()), await ink(a), "Endfassung");
+      await p.waitForTimeout(50);
+      await library(p);
+      eq(await p.locator(".nb-title:has-text('Übung 3')").count(), 1, "Heft doppelt");
+    }
+    await receive(d, last, "Als eigenes Heft");
+    await write(d, 600, 600);
+    await saved(d);
+    await library(d);
+    const books = (await dump(d)).notebooks;
+    eq([books.length, new Set(books.flatMap((n) => n.pageIds)).size], [2, 4], "eigene Kopie teilt sich Seiten");
+  },
+
+  async "Senden: Link kommt in das offene Heft, wird mit abgeglichen, lässt sich löschen"(b, s) {
+    const [a, a2] = await pair(b, s);
+    const c = await device(b, s, null, true);
+    await create(a, "Mitschrift");
+    await write(a, 300, 200);
+    await saved(a);
+    const link = await sendLink(a);
+    await c.goto("about:blank");
+    await c.goto(link);
+    await c.click(".dialog button:has-text('Öffnen')");
+    await c.waitForFunction(() => window.__engine?.pages.length > 0);
+    await write(c, 300, 300);
+    await saved(c);
+    const back = await sendLink(c);
+    // tapped while the notebook is open
+    await write(a, 300, 400);
+    await a.evaluate((h) => (location.hash = h), "#" + back.split("#")[1]);
+    await a.click(".dialog button:has-text('zusammenführen')");
+    await a.waitForFunction(() => window.__engine?.pages[0]?.strokes.length === 3);
+    await settle(a, a2);
+    await equal(a, a2);
+    // taken back: nobody else gets it
+    await a.click("[aria-label=Exportieren]");
+    await a.click(".menu >> text=Heft senden");
+    await a.click(".old-links [aria-label*='löschen']");
+    await a.waitForFunction(() => !document.querySelector(".old-links"));
+    await a.click(".dialog >> text=Abbrechen");
+    const d = await device(b, s, null, true);
+    for (const [text, want] of [[link, "abgelaufen oder wurde gelöscht"], ["0000-0000-0000-0000", "abgelaufen oder wurde gelöscht"], ["hallo", "kein Link zu einem Heft"]]) {
+      await d.click(".library button:has-text('mpfangen')");
+      await d.fill("[aria-label='Link oder Code']", text);
+      await d.click(".dialog button:has-text('Weiter')");
+      await d.waitForSelector(`.dialog [role=alert]:has-text('${want}')`);
+      await d.click(".dialog >> text=Abbrechen");
+    }
+    // without a code and without ever having received something: asks for the code, then goes on
+    await create(d, "Neu");
+    await d.click("[aria-label=Exportieren]");
+    await d.click(".menu >> text=Heft senden");
+    await d.click(".send-way:has-text('Link')");
+    await d.fill("[aria-label=Zugangscode]", CODE);
+    await d.click("button:has-text('Freischalten')");
+    await d.waitForSelector(".link-code");
   },
 };
 

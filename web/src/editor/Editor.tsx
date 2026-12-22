@@ -31,6 +31,7 @@ import { renderPageImage } from "../ink/pageRender";
 import { importPdf, pdfLinkAt, pdfPageText, pdfTexts } from "../pdf/pdf";
 import { exportPdf, exportImages, downloadBytes, shareFiles } from "../pdf/export";
 import { Icon } from "../ui/icons";
+import { SendDialog } from "../ui/SendDialog";
 import { Dialog, Menu, Popover, type MenuItem } from "../ui/Menu";
 import { SizePicker, TemplatePicker, lastPaper, rememberPaper, type Paper } from "../ui/TemplatePicker";
 import { templateLeft } from "../ink/templates";
@@ -130,6 +131,7 @@ export function Editor({
     savePresets(p);
   };
   const [elements, setElements] = useState<DOMRect | null>(null);
+  const [sending, setSending] = useState(false);
   const [graph, setGraph] = useState<DOMRect | null>(null);
   /** another notebook next to this one, to look things up */
   const [beside, setBeside] = useState(() => !!savedBeside(notebookId)?.id);
@@ -635,7 +637,7 @@ export function Editor({
     setClip(c);
     if (cut) e.deleteSelection();
     else e.clearSelection();
-    flash("Kopiert. Mit dem Lasso-Werkzeug auf jeder Seite über „Einsetzen“ einfügen.");
+    flash("Kopiert.");
   };
 
   /** Put a drawing onto the page and select it, so it can be moved right away. */
@@ -651,13 +653,12 @@ export function Editor({
     if (name === null) return;
     await saveElement(name.trim() || "Element", c);
     engineRef.current?.clearSelection();
-    flash("Gespeichert. Du findest es unter „+“ → „Elemente“.");
+    flash("Als Element gespeichert.");
   };
 
   const toggleReading = () => {
     engineRef.current?.setReading(!reading);
     setReading(!reading);
-    if (!reading) flash("Lesemodus: Finger und Stift blättern nur, nichts wird geschrieben.");
   };
 
   const pasteClip = async () => {
@@ -980,7 +981,6 @@ export function Editor({
     engineRef.current?.clearSelection();
     setTools((t) => ({ ...t, tool: "laser" }));
     setTeaching(true);
-    flash("Lehrermodus: Laserpointer, verschwindender Stift und eine aufgeräumte Ansicht zum Bildschirm-Teilen.");
   };
   const exitTeaching = () => {
     setTeaching(false);
@@ -995,11 +995,7 @@ export function Editor({
       return;
     }
     updateSettings({ liveTutor: !st.liveTutor });
-    flash(
-      !st.liveTutor
-        ? "Live-Tutor an: Er schaut nach jeder Schreibpause kurz drüber und meldet sich nur bei Fehlern."
-        : "Live-Tutor aus.",
-    );
+    flash(st.liveTutor ? "Live-Tutor aus." : "Live-Tutor an.");
   };
 
   // ---------------------------------------------------------------- render
@@ -1044,7 +1040,6 @@ export function Editor({
       icon: <Icon.lock />,
       onClick: () => {
         updateSettings({ zoomLock: !settings.zoomLock });
-        flash(settings.zoomLock ? "Zoomen geht wieder mit zwei Fingern." : "Der Zoom bleibt jetzt, wie er ist.");
       },
     },
     { label: "Einstellungen", icon: <Icon.settings />, onClick: onOpenSettings },
@@ -1115,11 +1110,11 @@ export function Editor({
             className={"icon-btn" + (reading ? " active" : "")}
             onClick={toggleReading}
             aria-label="Lesemodus"
-            title="Lesemodus: nur blättern, nichts schreiben"
+            title="Lesemodus"
           >
             <Icon.book />
           </button>
-          <button className="teacher-btn" onClick={enterTeaching} aria-label="Lehrermodus" title="Lehrermodus: Laserpointer und aufgeräumte Ansicht">
+          <button className="teacher-btn" onClick={enterTeaching} aria-label="Lehrermodus" title="Lehrermodus">
             <Icon.board />
             <span>Lehrer</span>
           </button>
@@ -1393,14 +1388,13 @@ export function Editor({
           onSave={async (c) => {
             await addCards(nb.id, [c]);
             setNewCard(null);
-            flash("Karte gesichert. Du findest sie unter „…“ → „Karteikarten“.");
+            flash("Karte gesichert.");
           }}
         />
       )}
       {readText && (
         <Dialog title="Gelesener Text" onClose={() => setReadText(null)}>
           <textarea className="read-text" rows={8} value={readText.text} onChange={(e) => setReadText({ ...readText, text: e.target.value })} aria-label="Gelesener Text" />
-          <p className="hint">Lies kurz drüber, die KI kann sich verlesen.</p>
           <div className="row read-actions">
             <button className="btn primary" onClick={() => placeReadText(true)}>
               Handschrift ersetzen
@@ -1414,6 +1408,7 @@ export function Editor({
           </div>
         </Dialog>
       )}
+      {sending && <SendDialog notebookId={notebookId} onClose={() => setSending(false)} />}
       {graph && (
         <Popover anchor={graph} onClose={() => setGraph(null)} width={Math.min(440, window.innerWidth - 24)}>
           <GraphForm
@@ -1441,6 +1436,7 @@ export function Editor({
           anchor={shareMenu}
           onClose={() => setShareMenu(null)}
           items={[
+            { label: "Heft senden", icon: <Icon.plane />, onClick: () => setSending(true) },
             { label: "Ganzes Notizbuch als PDF", icon: <Icon.share />, onClick: () => void doExport() },
             ...(onSpare
               ? []

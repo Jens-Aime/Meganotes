@@ -513,16 +513,6 @@ button:disabled {
 .size-dot.active span {
   background: var(--accent);
 }
-.tool-hint {
-  font-size: 13px;
-  color: var(--text-2);
-  white-space: nowrap;
-  padding-left: 4px;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
 .workspace {
   flex: 1;
   display: flex;
@@ -2615,4 +2605,112 @@ body:has(.teacher-bar, .player, .grid-bar) .rec-pill {
 .sel-menu.narrow {
   max-width: calc(100% - 8px);
   overflow-x: auto;
+}
+
+/* sending and receiving notebooks */
+.heft-head {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  margin-bottom: 18px;
+}
+.heft-head .nb-cover {
+  width: 54px;
+  flex: none;
+  border-radius: 3px 7px 7px 3px;
+}
+.heft-head > div:last-child {
+  min-width: 0;
+  display: grid;
+  gap: 3px;
+}
+.heft-head b {
+  font-size: 18px;
+  overflow-wrap: anywhere;
+}
+.heft-head span {
+  color: var(--text-2);
+  font-size: 14px;
+}
+.send-ways {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 12px;
+}
+.send-way {
+  display: grid;
+  justify-items: center;
+  align-content: start;
+  gap: 4px;
+  padding: 20px 14px;
+  border-radius: 14px;
+  background: var(--surface-2);
+  color: var(--text);
+  text-align: center;
+}
+.send-way svg {
+  width: 30px;
+  height: 30px;
+  margin-bottom: 4px;
+  color: var(--accent);
+}
+.send-way small {
+  color: var(--text-2);
+  font-size: 13px;
+}
+.send-way:disabled {
+  opacity: 0.5;
+}
+.send-ways + .sign-in {
+  margin-top: 14px;
+}
+.send-link {
+  display: grid;
+  gap: 14px;
+}
+.link-code {
+  padding: 16px 10px;
+  border-radius: 12px;
+  background: var(--surface-2);
+  text-align: center;
+  font: 600 21px ui-monospace, Menlo, monospace;
+  letter-spacing: 0.04em;
+  user-select: all;
+  -webkit-user-select: all;
+}
+.old-links {
+  list-style: none;
+  margin: 18px 0 0;
+  padding: 10px 0 0;
+  border-top: 1px solid var(--border);
+}
+.old-links li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-2);
+  font-size: 15px;
+}
+.old-links li > svg {
+  width: 18px;
+  height: 18px;
+}
+.old-links span {
+  flex: 1;
+}
+.receive-code {
+  flex: 1;
+  min-width: 200px;
+}
+.for-app {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 20px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border);
+  color: var(--text-2);
+  font-size: 14px;
 }

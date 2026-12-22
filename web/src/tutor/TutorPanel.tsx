@@ -241,7 +241,6 @@ export function TutorPanel({
                 <b>
                   Live mitlesen {live.on && <span className={"live-dot" + (live.checking ? " checking" : "")} />}
                 </b>
-                <small>Schaut nach jeder Schreibpause drüber und meldet sich nur bei Fehlern (roter Punkt am Rand).</small>
               </span>
               <input type="checkbox" className="switch" checked={live.on} onChange={live.toggle} />
             </label>

@@ -22,7 +22,7 @@ import { HIGHLIGHT_ALPHA, isDark, strokeSvg } from "../ink/render";
 import { templateShapes } from "../ink/templates";
 import { LINE_HEIGHT, TEXT_PAD, drawTextItem, itemBox, wrapText } from "../ink/items";
 import { renderPageImage } from "../ink/pageRender";
-import { pdfPageTransform, renderPdfPage } from "./pdf";
+import { HEFT_FILE, pdfPageTransform, renderPdfPage } from "./pdf";
 
 function parseColor(c: string): { color: ReturnType<typeof rgb>; alpha: number } {
   let m = /^#([0-9a-f]{6})$/i.exec(c);
@@ -138,7 +138,7 @@ function invert([a, b, c, d, e, f]: number[]) {
   return [d / k, -b / k, -c / k, a / k, (c * f - d * e) / k, (b * e - a * f) / k];
 }
 
-export async function exportPdf(nb: Notebook, pages: Page[]): Promise<Uint8Array> {
+export async function exportPdf(nb: Notebook, pages: Page[], heft?: Uint8Array): Promise<Uint8Array> {
   const out = await PDFDocument.create();
   out.setTitle(nb.title);
   out.setCreator("Meganotes");
@@ -206,6 +206,7 @@ export async function exportPdf(nb: Notebook, pages: Page[]): Promise<Uint8Array
     }
     if (mapped) target.pushOperators(popGraphicsState());
   }
+  if (heft) await out.attach(heft, HEFT_FILE, { mimeType: "application/octet-stream" });
   return out.save();
 }
 

@@ -100,7 +100,7 @@ export function CardsDialog({ notebookId, title, onClose }: { notebookId?: strin
           </div>
         ) : (
           <div className="learn">
-            <p className="hint">Alle fälligen Karten sind gelernt. Die nächsten kommen von selbst wieder dran.</p>
+            <p className="hint">Für heute alles gelernt.</p>
             <button className="btn primary wide" onClick={() => setQueue(null)}>
               Fertig
             </button>
@@ -134,8 +134,7 @@ export function CardsDialog({ notebookId, title, onClose }: { notebookId?: strin
           </div>
           {cards.length === 0 ? (
             <p className="hint">
-              Noch keine Karten. Umkreise etwas mit dem Lasso und wähle „…“ → „Karteikarte daraus machen“, oder bitte den Tutor:
-              „Mach mir Karteikarten aus dieser Seite.“
+              Noch keine Karten.
             </p>
           ) : (
             <ul className="card-list">

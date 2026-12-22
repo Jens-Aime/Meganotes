@@ -13,6 +13,8 @@ import { VERSION } from "../update";
 const size = (n: number) =>
   n > 1e9 ? `${(n / 1e9).toFixed(1).replace(".", ",")} GB` : n > 1e6 ? `${Math.round(n / 1e6)} MB` : `${Math.max(1, Math.round(n / 1e3))} KB`;
 
+const installed = matchMedia("(display-mode: standalone)").matches || !!(navigator as Navigator & { standalone?: boolean }).standalone;
+
 export function SettingsDialog({ onClose }: { onClose: () => void }) {
   const s = useSettings();
   const [key, setKey] = useState(s.apiKey);
@@ -203,10 +205,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
         <label className="toggle-row">
           <span>
             Live-Tutor
-            <small>
-              Liest beim Schreiben mit und setzt einen roten Punkt an den Rand, wenn etwas eindeutig falsch ist. Nutzt ein
-              schnelles, günstiges Modell, höchstens 200 Prüfungen am Tag.
-            </small>
+            <small>Schickt beim Schreiben Bilder der Seite an die KI, höchstens 200 am Tag.</small>
           </span>
           <input type="checkbox" checked={s.liveTutor} onChange={(e) => updateSettings({ liveTutor: e.target.checked })} />
         </label>
@@ -244,28 +243,24 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
         <label className="toggle-row">
           <span>
             Mit dem Finger zeichnen
-            <small>Aus: nur der Apple Pencil schreibt, Finger scrollen und zoomen.</small>
           </span>
           <input type="checkbox" checked={s.fingerDraw} onChange={(e) => updateSettings({ fingerDraw: e.target.checked })} />
         </label>
         <label className="toggle-row">
           <span>
-            Zeichnen und halten
-            <small>Bleibt der Stift am Ende eines Strichs kurz stehen, wird daraus eine gerade Linie, ein Kreis oder ein Rechteck. Etwas durchkritzeln und kurz halten löscht es.</small>
+            Formen begradigen
           </span>
           <input type="checkbox" checked={s.shapeHold} onChange={(e) => updateSettings({ shapeHold: e.target.checked })} />
         </label>
         <label className="toggle-row">
           <span>
-            Finger-Tipp
-            <small>Mit zwei Fingern tippen: rückgängig. Mit drei Fingern: wiederholen.</small>
+            Rückgängig mit zwei Fingern
           </span>
           <input type="checkbox" checked={s.fingerTaps} onChange={(e) => updateSettings({ fingerTaps: e.target.checked })} />
         </label>
         <label className="toggle-row">
           <span>
             Zoom festhalten
-            <small>Zwei Finger verschieben die Seite dann nur noch, sie zoomen nicht.</small>
           </span>
           <input type="checkbox" checked={s.zoomLock} onChange={(e) => updateSettings({ zoomLock: e.target.checked })} />
         </label>
@@ -278,9 +273,8 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
       <section className="settings-section">
         <h3>Sicherung</h3>
         <p className="hint">
-          Lade ab und zu eine Sicherung herunter (z. B. in „Dateien“ oder iCloud Drive), auch wenn du den Geräte-Abgleich
-          nutzt: Was du löschst, verschwindet auf allen Geräten. Tipp: Füge Meganotes über „Teilen → Zum
-          Home-Bildschirm“ hinzu, dann bleiben die Daten zuverlässiger erhalten.
+          Auch mit Geräte-Abgleich wichtig: Was du löschst, verschwindet auf allen Geräten.
+          {!installed && " Über „Teilen → Zum Home-Bildschirm“ installiert, bleiben deine Hefte zuverlässiger erhalten."}
         </p>
         <div className="row" style={{ marginTop: 10 }}>
           {backup ? (

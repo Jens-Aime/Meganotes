@@ -9,6 +9,7 @@ const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
 const text = (v: unknown, max = 500, or = "") => (typeof v === "string" ? v.slice(0, max) : or);
 const id = (v: unknown) => (typeof v === "string" && v.length > 0 && v.length <= 100 ? v : null);
 const num = (v: unknown, min: number, max: number, or: number) => (typeof v === "number" && Number.isFinite(v) ? Math.max(min, Math.min(max, v)) : or);
+export const cleanIds = (v: unknown) => list(v).flatMap((x) => id(x) ?? []);
 const time = (v: unknown) => num(v, 0, 8e15, 0);
 const color = (v: unknown, or = "#1d1d1f") => (typeof v === "string" && /^(#[0-9a-f]{3,8}|rgba?\([\d\s.,%/]{3,40}\))$/i.test(v) ? v : or);
 const pick = <T extends string>(v: unknown, all: readonly T[], or: T) => (all.includes(v as T) ? (v as T) : or);
@@ -99,6 +100,7 @@ export function cleanNotebook(v: unknown, pages: Set<string>): Notebook | null {
     ...(n.favorite ? { favorite: true } : {}),
     ...(n.trashedAt ? { trashedAt: time(n.trashedAt) } : {}),
     ...(n.lastPage !== undefined ? { lastPage: Math.round(num(n.lastPage, 0, 1e5, 0)) } : {}),
+    ...(Array.isArray(n.seen) ? { seen: cleanIds(n.seen).slice(-60) } : {}),
     ...(n.openedAt ? { openedAt: time(n.openedAt) } : {}),
   };
 }

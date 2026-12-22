@@ -57,8 +57,19 @@ async function withDoc<T>(fileId: string, fn: (doc: PDFDocumentProxy) => Promise
   }
 }
 
+/** A PDF made by "Als Datei" carries the notebook it was made from under this name. */
+export const HEFT_FILE = "heft.meganotes";
+
+async function heftIn(doc: PDFDocumentProxy): Promise<Uint8Array<ArrayBuffer> | undefined> {
+  for (const [id, a] of (await doc.getAttachments().catch(() => null)) ?? []) {
+    if (a.filename !== HEFT_FILE) continue;
+    const bytes = await doc.getAttachmentContent(id).catch(() => null);
+    return bytes ? new Uint8Array(bytes) : undefined;
+  }
+}
+
 /** Reads a PDF and returns one page per PDF page. Nothing is stored yet. */
-export async function importPdf(file: File): Promise<{ file: StoredFile; pages: Page[] }> {
+export async function importPdf(file: File): Promise<{ file: StoredFile; pages: Page[]; heft?: Uint8Array<ArrayBuffer> }> {
   const bytes = await file.arrayBuffer();
   const id = uid();
   // copy the bytes: a picked file may become unreadable later
@@ -88,7 +99,7 @@ export async function importPdf(file: File): Promise<{ file: StoredFile; pages: 
         updatedAt: Date.now(),
       });
     }
-    return { file: stored, pages };
+    return { file: stored, pages, heft: await heftIn(doc) };
   } finally {
     void doc.loadingTask.destroy();
   }

@@ -75,8 +75,7 @@ export function RecordingsDialog({
       </button>
       {error && <p className="error-text">{error}</p>}
       <p className="hint">
-        Schreib während der Aufnahme ganz normal mit. Beim Abspielen erscheint deine Schrift im selben Tempo. Lass Meganotes dabei
-        geöffnet, sonst stoppt das iPad die Aufnahme. Frag vorher, ob die anderen einverstanden sind.
+        Lass Meganotes dabei geöffnet und frag vorher, ob die anderen einverstanden sind.
       </p>
       {!!list?.length && (
         <ul className="card-list">

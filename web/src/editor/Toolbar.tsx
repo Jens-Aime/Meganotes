@@ -246,9 +246,6 @@ export function Toolbar({
           <Icon.paste /> Einsetzen
         </button>
       )}
-      {t === "lasso" && !onPaste && <div className="tool-hint">{tools.lassoMode === "rect" ? "Rahmen aufziehen" : "Umkreisen oder durchstreichen"} · Wort antippen · nochmal antippen: ganze Zeile</div>}
-      {t === "text" && <div className="tool-hint">Tippe auf die Seite, um zu schreiben</div>}
-      {t === "tape" && <div className="tool-hint">Über das ziehen, was du abfragen willst · antippen deckt auf</div>}
       <div className="spacer" />
       <button
         className={"tool" + (tools.fingerDraw ? " active" : "")}

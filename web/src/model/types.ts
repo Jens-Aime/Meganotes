@@ -122,6 +122,8 @@ export interface Notebook {
   lastPage?: number;
   /** last time the notebook was opened (for "Zuletzt benutzt") */
   openedAt?: number;
+  /** versions of it that were sent or received, see heft.ts */
+  seen?: string[];
 }
 
 export interface StoredFile {

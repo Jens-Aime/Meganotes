@@ -2,7 +2,8 @@
 //   node --test server/server.test.mjs
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { chmodSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { chmodSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -13,7 +14,9 @@ const KEY = "sk-ant-geheim-nur-server";
 let upstream, upUrl, seen, reply;
 const children = [];
 
-const dir = mkdtempSync(join(tmpdir(), "mega-srv-"));
+const made = [];
+const temp = (name) => (made.push(mkdtempSync(join(tmpdir(), name))), made.at(-1));
+const dir = temp("mega-srv-");
 writeFileSync(join(dir, "index.html"), "<!doctype html>Meganotes<script type=module src=./assets/index-Ab_1-x.js></script>");
 chmodSync(dir, 0o755); // one test runs the server as another user
 writeFileSync(join(tmpdir(), "mega-secret.txt"), "geheim");
@@ -53,6 +56,7 @@ before(async () => {
 after(() => {
   children.forEach((c) => (c.removeAllListeners("exit"), c.kill()));
   upstream.close();
+  for (const d of made) rmSync(d, { recursive: true, force: true });
 });
 
 test("ohne Anmeldung keine KI, falscher Code wird abgelehnt und gebremst", async () => {
@@ -178,7 +182,7 @@ test("keine Dateien außerhalb der App, Schutz-Header überall", async () => {
 test("ohne Einrichtung oder mit zu kurzem Code bleibt die KI aus", async () => {
   for (const env of [{ APP_CODE: "" }, { APP_CODE: "kurz" }]) {
     const s = await start(env);
-    assert.deepEqual(await (await fetch(s.url + "/api/status")).json(), { ai: false, sync: false, disk: false, signedIn: false, app: "index-Ab_1-x.js", ...(env.APP_CODE && { codeShort: true }) });
+    assert.deepEqual(await (await fetch(s.url + "/api/status")).json(), { ai: false, sync: false, disk: false, signedIn: false, share: false, maySend: false, app: "index-Ab_1-x.js", ...(env.APP_CODE && { codeShort: true }) });
     assert.equal((await post(s, "/api/login", { code: env.APP_CODE ?? "" })).status, 503);
     assert.equal((await post(s, "/api/ai/v1/messages", ask)).status, 401);
   }
@@ -205,7 +209,7 @@ test("vier große Seitenbilder gleichzeitig passen in den kleinen Server", async
 const V = "0123456789abcdef0123456789abcdef";
 const R = (n) => "r" + String(n).padStart(32, "0");
 const syncServer = async (env = {}) => {
-  const data = mkdtempSync(join(tmpdir(), "mega-data-"));
+  const data = temp("mega-data-");
   const s = await start({ DATA_DIR: data, ANTHROPIC_API_KEY: "", ...env });
   const cookie = await login(s);
   const go = (method, path, { base, body, ...h } = {}) => fetch(`${s.url}/api/sync/${path}`, { method, headers: { "sec-fetch-site": "same-origin", cookie, ...(base === undefined ? {} : { "x-base": String(base) }), ...h }, body });
@@ -214,7 +218,7 @@ const syncServer = async (env = {}) => {
 
 test("Abgleich: speichern, Konflikte melden, löschen, Neustart überstehen", async () => {
   const { s, data, go } = await syncServer();
-  assert.deepEqual(await (await fetch(s.url + "/api/status")).json(), { ai: false, sync: true, disk: true, signedIn: false, app: "index-Ab_1-x.js" });
+  assert.deepEqual(await (await fetch(s.url + "/api/status")).json(), { ai: false, sync: true, disk: true, signedIn: false, share: true, maySend: false, app: "index-Ab_1-x.js" });
   assert.equal((await go("GET", V)).status, 404);
   assert.equal((await go("PUT", `${V}/${R(1)}`, { base: 0, body: "x" })).status, 404);
   assert.equal((await go("POST", V)).status, 200);
@@ -306,8 +310,91 @@ test("Abgleich: viele große Pakete gleichzeitig bleiben sparsam im Speicher", a
   assert.ok(peak < 170, `zu viel Speicher: ${Math.round(peak)} MB`);
 });
 
+const HASH = (s) => createHash("sha256").update(s).digest("hex");
+const shareServer = async (env = {}) => {
+  const { s, data, cookie } = await syncServer(env);
+  const go = (method, id, { cookie: c = cookie, body, ...h } = {}) => fetch(`${s.url}/api/share/${id}`, { method, headers: { "sec-fetch-site": "same-origin", cookie: c, ...h }, body });
+  return { s, data, cookie, go };
+};
+const ID = (n) => String(n).padStart(32, "0");
+
+test("Senden: weitergeben ohne Zugangscode, zurückziehen, Neustart überstehen", async () => {
+  const { s, data, go } = await shareServer();
+  assert.equal((await go("PUT", ID(1), { body: "heft", "x-kill": HASH("geheim") })).status, 200);
+  assert.equal((await go("PUT", ID(1), { body: "anderes", "x-kill": HASH("x") })).status, 409, "überschrieben");
+  // someone without a code can't send …
+  assert.equal((await go("PUT", ID(2), { cookie: "", body: "x", "x-kill": HASH("a") })).status, 401);
+  const got = await go("GET", ID(1), { cookie: "" });
+  assert.equal(await got.text(), "heft");
+  const set = got.headers.get("set-cookie");
+  assert.match(set, /^mega-pass=.*HttpOnly; SameSite=Strict/);
+  const pass = set.split(";")[0];
+  // … but may pass on what they got
+  assert.equal((await go("PUT", ID(2), { cookie: pass, body: "weiter", "x-kill": HASH("b") })).status, 200);
+  assert.equal((await go("GET", ID(1), { cookie: pass })).headers.get("set-cookie"), null);
+  // and nothing else
+  const asSession = "mega=" + pass.slice("mega-pass=".length);
+  for (const cookie of [pass, asSession, asSession.replace("=", "=pass|"), asSession.replace("=", "=pass%7C")]) {
+    assert.equal((await post(s, "/api/ai/v1/messages", ask, { cookie })).status, 401);
+    assert.equal((await fetch(`${s.url}/api/sync/${V}`, { headers: { cookie } })).status, 401);
+  }
+  const st = await (await fetch(s.url + "/api/status", { headers: { cookie: pass } })).json();
+  assert.deepEqual([st.signedIn, st.share, st.maySend], [false, true, true]);
+  assert.equal((await go("PUT", ID(3), { cookie: pass.slice(0, -2) + "xx", body: "x", "x-kill": HASH("a") })).status, 401);
+  // only the sender can take it back
+  assert.equal((await go("DELETE", ID(1), { "x-kill": HASH("geheim") })).status, 403);
+  writeFileSync(join(data, "shares", "rest"), "abgebrochen");
+  const s2 = await start({ DATA_DIR: data });
+  assert.equal(readdirSync(join(data, "shares")).length, 2);
+  assert.equal(await (await fetch(`${s2.url}/api/share/${ID(2)}`)).text(), "weiter");
+  assert.equal((await go("DELETE", ID(1), { cookie: "", "x-kill": "geheim" })).status, 200);
+  assert.equal((await go("GET", ID(1))).status, 404);
+  assert.equal(readdirSync(join(data, "shares")).length, 1);
+});
+
+test("Senden: fremde Seiten, falsche Namen, zu große und abgelaufene Hefte", async () => {
+  const { s, data, go } = await shareServer();
+  const kill = { "x-kill": HASH("a") };
+  for (const m of ["PUT", "DELETE"]) assert.equal((await go(m, ID(1), { ...kill, "sec-fetch-site": "cross-site", ...(m === "PUT" ? { body: "x" } : {}) })).status, 403);
+  for (const p of ["..%2fshares.db", "A".repeat(32), "abc", ID(1) + "/x", ""]) assert.equal((await go("GET", p)).status, 404, p);
+  assert.equal((await go("PUT", ID(1), { body: "x" })).status, 400);
+  assert.equal((await go("PUT", ID(1), { body: "", ...kill })).status, 400);
+  assert.equal((await go("POST", ID(1), { body: "x", ...kill })).status, 405);
+  assert.equal((await go("PUT", ID(1), { body: Buffer.alloc(61 * 1024 * 1024), ...kill }).catch(() => ({ status: 413 }))).status, 413);
+  assert.equal(readdirSync(join(data, "shares")).length, 0);
+  assert.equal((await go("PUT", ID(1), { body: "alt", ...kill })).status, 200);
+  const { DatabaseSync } = await import("node:sqlite");
+  const d = new DatabaseSync(join(data, "shares.db"));
+  d.exec(`UPDATE shares SET until = ${Date.now() - 1}`);
+  d.close();
+  assert.equal((await go("GET", ID(1))).status, 404);
+  assert.equal((await go("PUT", ID(2), { body: "neu", ...kill })).status, 200);
+  assert.equal(readdirSync(join(data, "shares")).length, 1, "Abgelaufenes bleibt liegen");
+  const closed = await start({ DATA_DIR: data, APP_CODE: "kurz" });
+  assert.equal((await fetch(`${closed.url}/api/share/${ID(2)}`)).status, 503);
+  const full = await shareServer({ KEEP_FREE_MB: "1e9" });
+  assert.equal((await full.go("PUT", ID(1), { body: "x", ...kill })).status, 507);
+});
+
+test("Senden: Gäste füllen den Speicher nicht, große Hefte bleiben sparsam", async () => {
+  const { s, go } = await shareServer({ SHARE_GUEST_MB: "120" });
+  const kill = { "x-kill": HASH("a") };
+  const body = Buffer.alloc(50 * 1024 * 1024, 7);
+  assert.equal((await go("PUT", ID(1), { body, ...kill })).status, 200);
+  const got = await go("GET", ID(1), { cookie: "" });
+  assert.ok(Buffer.from(await got.arrayBuffer()).equals(body));
+  const pass = got.headers.get("set-cookie").split(";")[0];
+  const codes = [];
+  for (let i = 0; i < 3; i++) codes.push((await go("PUT", ID(10 + i), { cookie: pass, body, ...kill })).status);
+  assert.deepEqual(codes, [200, 200, 507]);
+  assert.equal((await go("PUT", ID(99), { body, ...kill })).status, 200, "kein Platz mehr für den Besitzer");
+  const peak = +/VmHWM:\s+(\d+)/.exec(readFileSync(`/proc/${s.c.pid}/status`, "utf8"))[1] / 1024;
+  console.log(`# Senden Spitze ${Math.round(peak)} MB`);
+  assert.ok(peak < 170, `zu viel Speicher: ${Math.round(peak)} MB`);
+});
+
 test("gibt als root gestartet alle Rechte ab", { skip: process.getuid?.() !== 0 }, async () => {
-  const data = mkdtempSync(join(tmpdir(), "mega-root-"));
+  const data = temp("mega-root-");
   const s = await start({ DATA_DIR: data, RUN_AS: "1000" });
   const status = readFileSync(`/proc/${s.c.pid}/status`, "utf8");
   assert.match(status, /Uid:\s+1000\s+1000\s+1000\s+1000/);

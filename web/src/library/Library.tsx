@@ -17,6 +17,10 @@ import { problemText, useSync } from "../sync/sync";
 import { readPages, searchPages, unreadPages, type Hit } from "../model/search";
 import { getSettings } from "../model/settings";
 import { errorText, hasKey } from "../tutor/ai";
+import { readHeft } from "../model/heft";
+import { useAccount } from "../tutor/account";
+import type { Arrival } from "../ui/ReceiveDialog";
+import { SendDialog } from "../ui/SendDialog";
 import { listCards } from "../model/cards";
 import { CardsDialog } from "../ui/Cards";
 import { lastBackup } from "../model/backup";
@@ -38,7 +42,17 @@ const SNOOZE_KEY = "meganotes.backupSnooze";
 const DAY = 86400000;
 const natural = new Intl.Collator("de", { numeric: true });
 
-export function Library({ onOpen, onOpenSettings }: { onOpen: (id: string, page?: number) => void; onOpenSettings: () => void }) {
+export function Library({
+  onOpen,
+  onOpenSettings,
+  onReceive,
+}: {
+  onOpen: (id: string, page?: number) => void;
+  onOpenSettings: () => void;
+  onReceive: (a: Arrival) => void;
+}) {
+  const account = useAccount();
+  const [sending, setSending] = useState<string | null>(null);
   const [notebooks, setNotebooks] = useState<Notebook[] | null>(null);
   const [folders, setFolders] = useState<Folder[]>([]);
   const sync = useSync();
@@ -139,6 +153,15 @@ export function Library({ onOpen, onOpenSettings }: { onOpen: (id: string, page?
     if (path.length > 20) break;
   }
 
+  /** If the notebook inside a PDF can't be read, its pages still can. */
+  const tryHeft = (bytes: Uint8Array<ArrayBuffer>) => {
+    try {
+      return readHeft(bytes);
+    } catch {
+      return null;
+    }
+  };
+
   /** Import one or many PDFs into the current folder; a broken file doesn't stop the rest. */
   const onPdfs = async (list: File[]) => {
     const files = list
@@ -154,7 +177,12 @@ export function Library({ onOpen, onOpenSettings }: { onOpen: (id: string, page?
     for (const [i, f] of files.entries()) {
       setBusy(files.length > 1 ? `PDF ${i + 1} von ${files.length} wird importiert …` : "PDF wird importiert …");
       try {
-        const { file, pages } = await importPdf(f);
+        const { file, pages, heft } = await importPdf(f);
+        const sent = heft && files.length === 1 ? tryHeft(heft) : null;
+        if (sent) {
+          setBusy(null);
+          return onReceive({ heft: sent, folderId });
+        }
         const nb = await createNotebook({
           title: f.name.replace(/\.pdf$/i, ""),
           cover: folder?.color ?? "#3a3a3a",
@@ -283,9 +311,11 @@ export function Library({ onOpen, onOpenSettings }: { onOpen: (id: string, page?
     { label: "Notizbuch", icon: <Icon.plus />, onClick: () => setCreating(true) },
     { label: "Ordner", icon: <Icon.folder />, onClick: () => setCreatingFolder(true) },
     { label: "PDFs importieren", icon: <Icon.file />, onClick: () => fileRef.current?.click() },
+    ...(account.share ? [{ label: "Heft empfangen", icon: <Icon.inbox />, onClick: () => onReceive({ folderId }) }] : []),
   ];
 
   const cardItems = (nb: Notebook, rect: DOMRect): MenuItem[] => [
+    { label: "Senden", icon: <Icon.plane />, onClick: () => setSending(nb.id) },
     {
       label: "Umbenennen",
       onClick: async () => {
@@ -567,6 +597,11 @@ export function Library({ onOpen, onOpenSettings }: { onOpen: (id: string, page?
           <button className="btn" onClick={() => fileRef.current?.click()}>
             <Icon.file /> PDFs importieren
           </button>
+          {account.share && (
+            <button className="btn" onClick={() => onReceive({ folderId })}>
+              <Icon.inbox /> Empfangen
+            </button>
+          )}
           <button
             className="btn"
             onClick={(e) =>
@@ -627,7 +662,7 @@ export function Library({ onOpen, onOpenSettings }: { onOpen: (id: string, page?
             <div className="empty-art" />
             <h2>Willkommen bei Meganotes</h2>
             <p>
-              Leg für jedes Fach einen <b>Ordner</b> an und sammle darin deine Hefte. Oder starte einfach mit einem Notizbuch.
+              Ein <b>Ordner</b> für jedes Fach, darin deine Hefte.
             </p>
             <div className="row">
               <button className="btn primary" onClick={() => setCreatingFolder(true)}>
@@ -639,6 +674,11 @@ export function Library({ onOpen, onOpenSettings }: { onOpen: (id: string, page?
               <button className="btn" onClick={() => fileRef.current?.click()}>
                 PDF importieren
               </button>
+              {account.share && (
+                <button className="btn" onClick={() => onReceive({})}>
+                  Heft empfangen
+                </button>
+              )}
             </div>
           </div>
         ) : (
@@ -697,7 +737,7 @@ export function Library({ onOpen, onOpenSettings }: { onOpen: (id: string, page?
             {hits && !hits.done && <p className="hint">Seiten werden durchsucht …</p>}
             {q && items.length === 0 && shownFolders.length === 0 && (!hits || (hits.done && !hits.list.length)) && (
               <p className="hint">
-                Nichts gefunden. Durchsucht werden Titel, PDF-Text, getippter Text und Handschrift, die die KI schon gelesen hat.
+                Nichts gefunden.
               </p>
             )}
             {q && hits?.done && unread.length > 0 && !busy && (
@@ -712,7 +752,7 @@ export function Library({ onOpen, onOpenSettings }: { onOpen: (id: string, page?
               </div>
             )}
             {!q && folder && items.length === 0 && shownFolders.length === 0 && (
-              <p className="hint">Dieser Ordner ist noch leer. Leg oben ein Notizbuch an oder importiere ein PDF (z. B. Vorlesungsfolien).</p>
+              <p className="hint">Dieser Ordner ist noch leer.</p>
             )}
           </>
         )}
@@ -739,6 +779,7 @@ export function Library({ onOpen, onOpenSettings }: { onOpen: (id: string, page?
           }}
         />
       )}
+      {sending && <SendDialog notebookId={sending} onClose={() => setSending(null)} />}
       {creating && (
         <NewNotebookDialog
           initialCover={folder?.color}

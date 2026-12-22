@@ -8,7 +8,7 @@
 //   ANTHROPIC_API_KEY   key used for all requests          } without both, the built-in
 //   APP_CODE            access code, at least 12 characters } AI is simply switched off
 //   DATA_DIR            where synced data goes (a volume). Without it or without APP_CODE
-//                       there is no syncing between devices.
+//                       there is no syncing between devices and no sending by link.
 //   AI_DAILY_LIMIT_USD  spending brake per day (default 3). It is kept in memory and starts
 //                       again when the machine restarts, so the hard limit belongs in the
 //                       Claude Console (monthly spend limit).
@@ -18,6 +18,7 @@ import { createServer } from "node:http";
 import { extname, join, relative, sep } from "node:path";
 import { Readable } from "node:stream";
 import { gzipSync } from "node:zlib";
+import { openShares } from "./share.mjs";
 import { openStore } from "./sync.mjs";
 
 const env = process.env;
@@ -50,10 +51,13 @@ if (ROOT_USER && env.RUN_AS) {
   process.setuid(id);
 }
 
-let store = null;
+let store = null,
+  shares = null;
 if (env.DATA_DIR) {
   try {
-    store = await openStore(env.DATA_DIR, env.KEEP_FREE_MB ? { keepFree: Number(env.KEEP_FREE_MB) * 1024 * 1024 } : {});
+    const options = env.KEEP_FREE_MB ? { keepFree: Number(env.KEEP_FREE_MB) * 1024 * 1024 } : {};
+    store = await openStore(env.DATA_DIR, options);
+    shares = await openShares(env.DATA_DIR, env.SHARE_GUEST_MB ? { ...options, guestMax: Number(env.SHARE_GUEST_MB) * 1024 * 1024 } : options);
   } catch (e) {
     // the app itself has to work without it
     console.error("Syncing is off:", e?.message);
@@ -224,17 +228,30 @@ function newSession() {
   return `${payload}.${sign(payload)}`;
 }
 
-function session(req) {
+/** `purpose` is part of the signature, so one kind of cookie never passes for another. */
+function readCookie(req, name, purpose = "") {
   if (!LOGIN) return null;
-  const raw = (req.headers.cookie ?? "").split(/;\s*/).find((c) => c.startsWith(COOKIE + "="));
-  const [id, exp, mac] = (raw?.slice(COOKIE.length + 1) ?? "").split(".");
-  if (!id || !exp || !mac) return null;
-  if (!timingSafeEqual(digest(mac), digest(sign(`${id}.${exp}`)))) return null;
+  const raw = (req.headers.cookie ?? "").split(/;\s*/).find((c) => c.startsWith(name + "="));
+  const [id, exp, mac] = (raw?.slice(name.length + 1) ?? "").split(".");
+  // without "|" in it, an id can never contain a purpose itself
+  if (!/^[\w-]+$/.test(id ?? "") || !exp || !mac) return null;
+  if (!timingSafeEqual(digest(mac), digest(sign(`${purpose}${id}.${exp}`)))) return null;
   return Number(exp) > Date.now() ? id : null;
 }
+const session = (req) => readCookie(req, COOKIE);
 
-function setCookie(res, value, maxAge) {
-  res.setHeader("set-cookie", `${COOKIE}=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${SECURE ? "; Secure" : ""}`);
+function setCookie(res, value, maxAge, name = COOKIE) {
+  res.setHeader("set-cookie", `${name}=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${SECURE ? "; Secure" : ""}`);
+}
+
+// Whoever was sent a notebook may send some, too (and nothing else): that way it can go
+// from hand to hand without everybody needing the access code.
+const PASS = COOKIE + "-pass";
+const FOR_PASS = "pass|";
+const pass = (req) => readCookie(req, PASS, FOR_PASS);
+function newPass() {
+  const payload = `${randomBytes(12).toString("base64url")}.${Date.now() + SESSION_DAYS * DAY}`;
+  return `${payload}.${sign(FOR_PASS + payload)}`;
 }
 
 const loginPerIp = limiter(8, 15 * MINUTE);
@@ -411,6 +428,31 @@ async function sync(req, res, url) {
   }
 }
 
+// ------------------------------------------------------------------ sending notebooks
+
+let sharing = 0;
+// a whole school may have the same address
+const sharesPerIp = limiter(2000, 60 * MINUTE);
+const sendsPerIp = limiter(300, 60 * MINUTE);
+
+async function share(req, res, url) {
+  if (!shares || !LOGIN) return send(res, 503, { error: "Links sind auf dem Server nicht eingerichtet." });
+  const ip = req.headers["fly-client-ip"] ?? req.socket.remoteAddress;
+  if (sharing >= 12) return res.setHeader("retry-after", "2"), send(res, 429, { error: "Der Server ist gerade beschäftigt." });
+  if (!sharesPerIp(ip) || (req.method === "PUT" && !sendsPerIp(ip))) return send(res, 429, { error: "Das waren sehr viele Hefte. Bitte versuch es später noch einmal." });
+  const signedIn = !!session(req);
+  const known = signedIn || !!pass(req);
+  sharing++;
+  try {
+    await shares.handle(req, res, url, send, {
+      sender: known ? { guest: !signedIn } : null,
+      fetched: () => known || setCookie(res, newPass(), SESSION_DAYS * 86400, PASS),
+    });
+  } finally {
+    sharing--;
+  }
+}
+
 // ------------------------------------------------------------------ routes
 
 /** Requests that change something must come from our own page. */
@@ -435,11 +477,15 @@ const server = createServer(async (req, res) => {
     }
     if (req.method === "GET" && path === "/api/status") {
       const signedIn = !!session(req);
-      return send(res, 200, { ai: AI, sync: LOGIN && !!store, disk: !!store, signedIn, app: APP, ...(CODE && !LOGIN ? { codeShort: true } : {}), ...(store && signedIn ? { vaults: store.count() } : {}) });
+      return send(res, 200, { ai: AI, sync: LOGIN && !!store, disk: !!store, signedIn, share: LOGIN && !!shares, maySend: signedIn || !!pass(req), app: APP, ...(CODE && !LOGIN ? { codeShort: true } : {}), ...(store && signedIn ? { vaults: store.count() } : {}) });
     }
     if (path.startsWith("/api/sync/")) {
       if (req.method !== "GET" && !sameOrigin(req)) return send(res, 403, { error: "Nicht erlaubt" });
       return await sync(req, res, url);
+    }
+    if (path.startsWith("/api/share/")) {
+      if (req.method !== "GET" && !sameOrigin(req)) return send(res, 403, { error: "Nicht erlaubt" });
+      return await share(req, res, url);
     }
     if (req.method !== "POST") return send(res, 405, { error: "Nicht erlaubt" });
     if (!sameOrigin(req)) return send(res, 403, { error: "Nicht erlaubt" });
@@ -460,4 +506,4 @@ server.requestTimeout = 5 * MINUTE;
 server.headersTimeout = 20_000;
 server.keepAliveTimeout = 65_000; // longer than the browser waits, so no request hits a closing connection
 server.listen(Number(env.PORT ?? 8080), () => console.log(`Meganotes on port ${server.address().port}, AI ${AI ? "on" : "off"}, syncing ${store ? "on" : "off"}`));
-for (const s of ["SIGTERM", "SIGINT"]) process.on(s, () => (server.close(() => (store?.close(), process.exit(0))), setTimeout(() => process.exit(0), 8000).unref()));
+for (const s of ["SIGTERM", "SIGINT"]) process.on(s, () => (server.close(() => (store?.close(), shares?.close(), process.exit(0))), setTimeout(() => process.exit(0), 8000).unref()));

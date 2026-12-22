@@ -6,6 +6,8 @@ import { getNotebook, saveNotebook } from "./model/db";
 import { refreshAccount } from "./tutor/account";
 import { RecordingPill } from "./editor/Audio";
 import { startSync } from "./sync/sync";
+import { readLink } from "./model/links";
+import { ReceiveDialog, type Arrival } from "./ui/ReceiveDialog";
 import { SettingsDialog } from "./ui/SettingsDialog";
 import { applyUpdate, dismissUpdate, startUpdates, useUpdate } from "./update";
 
@@ -14,12 +16,26 @@ function readHash(): string | null {
   return m ? decodeURIComponent(m[1]) : null;
 }
 
+/** …#heft=CODE. Taken out of the address at once, so it doesn't stay in the history. */
+function arrivedLink(): Arrival | null {
+  if (!/^#heft=/i.test(location.hash)) return null;
+  const code = readLink(location.hash);
+  history.replaceState(null, "", location.pathname + location.search);
+  return code ? { code } : {};
+}
+
 export function App() {
   const [openId, setOpenId] = useState<string | null>(readHash);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [arrival, setArrival] = useState<Arrival | null>(null);
 
   useEffect(() => {
-    const on = () => setOpenId(readHash());
+    const on = () => {
+      const a = arrivedLink();
+      if (a) setArrival(a);
+      setOpenId(readHash());
+    };
+    on();
     window.addEventListener("hashchange", on);
     return () => window.removeEventListener("hashchange", on);
   }, []);
@@ -60,7 +76,18 @@ export function App() {
       {openId ? (
         <Editor key={openId} notebookId={openId} onClose={close} onSwitch={switchTo} onOpenSettings={() => setSettingsOpen(true)} />
       ) : (
-        <Library onOpen={open} onOpenSettings={() => setSettingsOpen(true)} />
+        <Library onOpen={open} onOpenSettings={() => setSettingsOpen(true)} onReceive={setArrival} />
+      )}
+      {arrival && (
+        <ReceiveDialog
+          key={arrival.code ?? "neu"}
+          arrival={arrival}
+          onClose={() => setArrival(null)}
+          onOpen={(id, page) => {
+            setArrival(null);
+            void open(id, page);
+          }}
+        />
       )}
       <RecordingPill />
       {ready && (

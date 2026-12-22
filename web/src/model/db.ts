@@ -27,6 +27,18 @@ interface MegaDB extends DBSchema {
   outbox: { key: string; value: { key: string; v: string } };
   bases: { key: string; value: { key: string; base: Rec | null } };
   syncState: { key: string; value: SyncState };
+  /** what a notebook looked like when it was last sent or received, see heft.ts */
+  versions: { key: string; value: Version; indexes: { byNotebook: string } };
+}
+
+export interface Version {
+  id: string;
+  notebookId: string;
+  at: number;
+  title: string;
+  pageIds: string[];
+  /** packed */
+  pages: Page[];
 }
 
 /** What this device knows about a packet on the server. */
@@ -80,7 +92,7 @@ let dbp: Promise<IDBPDatabase<MegaDB>> | null = null;
 
 export function db() {
   if (!dbp) {
-    dbp = openDB<MegaDB>("meganotes", 5, {
+    dbp = openDB<MegaDB>("meganotes", 6, {
       upgrade(d, oldVersion) {
         if (oldVersion < 1) {
           d.createObjectStore("notebooks", { keyPath: "id" });
@@ -105,6 +117,7 @@ export function db() {
           d.createObjectStore("bases", { keyPath: "key" });
           d.createObjectStore("syncState", { keyPath: "name" });
         }
+        if (oldVersion < 6) d.createObjectStore("versions", { keyPath: "id" }).createIndex("byNotebook", "notebookId");
       },
       // a newer version of the app wants to upgrade in another tab: let it
       blocking(_cur, _next, ev) {
@@ -211,7 +224,7 @@ export async function deletePage(id: string) {
 /** Permanently removes a notebook with everything that belongs only to it. */
 export async function deleteNotebook(nb: Notebook) {
   const d = await db();
-  const tx = d.transaction(["notebooks", "pages", "files", "thumbs", "texts", "ink", "audio", "audioChunks", "cards"], "readwrite");
+  const tx = d.transaction(["notebooks", "pages", "files", "thumbs", "texts", "ink", "audio", "audioChunks", "cards", "versions"], "readwrite");
   const mine = new Set(nb.pageIds);
   const fileIds = new Set<string>();
   const stillUsed = new Set<string>();
@@ -233,6 +246,7 @@ export async function deleteNotebook(nb: Notebook) {
     void tx.objectStore("audioChunks").delete(IDBKeyRange.bound([id, 0], [id, Infinity]));
   }
   for (const id of await tx.objectStore("cards").index("byNotebook").getAllKeys(nb.id)) void tx.objectStore("cards").delete(id);
+  for (const id of await tx.objectStore("versions").index("byNotebook").getAllKeys(nb.id)) void tx.objectStore("versions").delete(id);
   void tx.objectStore("notebooks").delete(nb.id);
   await tx.done;
 }
