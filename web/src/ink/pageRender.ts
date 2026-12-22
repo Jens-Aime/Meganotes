@@ -16,7 +16,7 @@ export async function renderBase(page: Page, scale: number): Promise<HTMLCanvasE
   drawTemplate(ctx, page);
   if (page.pdf) {
     try {
-      const pdf = await renderPdfPage(page.pdf.fileId, page.pdf.pageIndex, scale);
+      const pdf = await renderPdfPage(page.pdf.fileId, page.pdf.pageIndex, scale, page.pdf.turn);
       ctx.setTransform(1, 0, 0, 1, 0, 0);
       ctx.drawImage(pdf, 0, 0, w, h);
     } catch (e) {

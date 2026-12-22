@@ -21,6 +21,7 @@ import { strokeBBox, unionBBox, type BBox } from "../ink/geometry";
 import type { TutorHost } from "../tutor/tools";
 import { getFile, saveFile } from "../model/db";
 import { copyPaper, paperFromPage } from "../model/papers";
+import { turnPage } from "../ink/turn";
 import { PageSidebar } from "./PageSidebar";
 import { PageGrid } from "./PageGrid";
 import { closeTab, openTab, useTabs } from "../model/tabs";
@@ -272,7 +273,7 @@ export function Editor({
       onDragging: setDragging,
       onTap: async (page, x, y) => {
         if (!page.pdf) return engine.followCalendar(page, x, y);
-        const link = await pdfLinkAt(page.pdf.fileId, page.pdf.pageIndex, x, y);
+        const link = await pdfLinkAt(page.pdf.fileId, page.pdf.pageIndex, x, y, page.pdf.turn);
         if (!link || !alive) return;
         if ("url" in link) {
           const host = hostRef.current!.getBoundingClientRect();
@@ -541,6 +542,20 @@ export function Editor({
     await addPages(nn, copies);
     setAllPages(ps, nn);
     setTimeout(() => e.scrollToPage(at), 30);
+  };
+  /** Pages of a PDF that lie on their side; paper has portrait and landscape instead. */
+  const turnPages = (idx: number[]) => {
+    const e = engineRef.current!;
+    for (const i of idx) {
+      const p = e.pages[i];
+      if (!p?.pdf) continue;
+      const np = turnPage(p);
+      e.pageUpdated(np);
+      queueSave(np);
+    }
+    e.resetHistory(); // what is in there still lies the other way
+    e.setPages([...e.pages]);
+    setPages([...e.pages]);
   };
   const duplicatePage = (i = current) => duplicatePages([i]);
 
@@ -1188,6 +1203,7 @@ export function Editor({
       ? []
       : [
           { label: "Seite duplizieren", icon: <Icon.copy />, onClick: () => void duplicatePage(current) },
+          ...(pages[current]?.pdf ? [{ label: "Seite drehen", icon: <Icon.turn />, onClick: () => turnPages([current]) }] : []),
           curPageMarked === undefined
             ? { label: "Lesezeichen setzen", icon: <Icon.bookmark />, onClick: () => askBookmark(current) }
             : { label: "Lesezeichen entfernen", icon: <Icon.bookmark />, onClick: () => setBookmark(current, undefined) },
@@ -1722,6 +1738,7 @@ export function Editor({
             sharePdf: (idx) => void doExport(idx),
             shareImages: (idx) => void doExport(idx, "images"),
             duplicate: duplicatePages,
+            turn: turnPages,
             remove: removePages,
             move: movePages,
             copyTo: copyPagesTo,

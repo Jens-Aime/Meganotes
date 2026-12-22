@@ -1345,6 +1345,71 @@ const tests = {
     await middle(0);
   },
 
+  async "PDF-Seiten drehen: Schrift, Text und Hintergrund drehen mit, auch im PDF"(p, b) {
+    await importPdfs(p, "gedreht.pdf");
+    await inEditor(p);
+    await p.evaluate(() => {
+      const e = window.__engine;
+      for (const pg of [...e.pages])
+        e.change(pg.id, {
+          strokes: [{ id: crypto.randomUUID(), kind: "pen", pen: "ballpoint", color: "#ff0000", size: 12, points: Array.from({ length: 30 }, (_, i) => [40 + i * 4, 40, 0.5]) }],
+          items: [{ id: crypto.randomUUID(), type: "text", x: 40, y: 100, w: 200, text: "Quer?", size: 30, color: "#0000ff", bg: "#ffe9a8" }],
+        });
+    });
+    await exportAll(p, "vorher.pdf");
+    const sizes = () => p.evaluate(() => window.__engine.pages.map((x) => [Math.round(x.width), Math.round(x.height), x.pdf.turn ?? 0]));
+    const was = await sizes();
+    await p.click("[aria-label='Mehr']");
+    await p.click("text=Seite drehen");
+    // the others at once through the overview
+    await p.click("[aria-label=Exportieren]");
+    await p.click("text=Seiten auswählen …");
+    for (const i of [2, 3, 4, 5]) await p.click(`.grid-page[aria-label='Seite ${i}']`);
+    await p.click(".grid-bar >> text=Drehen");
+    await p.click(".grid-head >> text=Fertig").catch(() => {});
+    await p.keyboard.press("Escape");
+    eq(await sizes(), was.map(([w, h]) => [h, w, 90]), "gedreht");
+    await p.waitForSelector(".grid-view", { state: "detached" });
+    await exportAll(p, "nachher.pdf");
+    const read = (name, turned) =>
+      onPdf(b, name, async (turned) => {
+        const out = [];
+        for (let n = 1; n <= window.doc.numPages; n++) {
+          let c = await window.draw(n, 1);
+          if (turned) {
+            const k = document.createElement("canvas");
+            k.width = c.height;
+            k.height = c.width;
+            const x = k.getContext("2d");
+            x.setTransform(0, 1, -1, 0, c.height, 0);
+            x.drawImage(c, 0, 0);
+            c = k;
+          }
+          // coarse, because letters are drawn slightly differently on their side
+          const s = document.createElement("canvas");
+          s.width = Math.round(c.width / 8);
+          s.height = Math.round(c.height / 8);
+          s.getContext("2d").drawImage(c, 0, 0, s.width, s.height);
+          out.push([s.width, s.height, ...s.getContext("2d").getImageData(0, 0, s.width, s.height).data]);
+        }
+        return out;
+      }, turned);
+    const [then, now] = [await read("vorher.pdf", true), await read("nachher.pdf", false)];
+    for (const [i, a] of then.entries()) {
+      eq(now[i].slice(0, 2), a.slice(0, 2), `Seite ${i + 1}: Format`);
+      const off = a.filter((v, k) => Math.abs(v - now[i][k]) > 70).length;
+      ok(off < a.length * 0.004, `Seite ${i + 1} sieht anders aus: ${off} von ${a.length}`);
+    }
+    // three more times, and all is as it was
+    for (let i = 0; i < 3; i++) {
+      await p.click("[aria-label='Mehr']");
+      await p.click("text=Seite drehen");
+    }
+    eq((await sizes())[0], was[0], "einmal herum");
+    const s = (await page0(p)).s[0].points[0], it = (await page0(p)).i[0];
+    ok(Math.hypot(s[0] - 40, s[1] - 40) < 0.01 && Math.hypot(it.x - 40, it.y - 100) < 0.01 && Math.abs(it.rot) < 1e-6, "nicht zurück: " + s + " " + JSON.stringify(it));
+  },
+
   async "Tabelle einfügen: Größe ziehen, Linien bleiben einzeln"(p) {
     await newNotebook(p, "Tabelle");
     await p.click("[aria-label=Einfügen]");

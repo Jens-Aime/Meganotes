@@ -4,7 +4,7 @@ import { useSyncExternalStore } from "react";
 import { getRecording } from "./model/audio";
 import { flushAll } from "./model/saver";
 
-export const VERSION = "0.26";
+export const VERSION = "0.27";
 
 const running = document.querySelector<HTMLScriptElement>("script[type=module][src*='/assets/']")?.src.split("/").pop() ?? "";
 const TRIED = "meganotes.updated";

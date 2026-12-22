@@ -9,6 +9,7 @@ export interface PageGridActions {
   sharePdf: (idx: number[]) => void;
   shareImages: (idx: number[]) => void;
   duplicate: (idx: number[]) => Promise<void>;
+  turn: (idx: number[]) => void;
   remove: (idx: number[]) => Promise<void>;
   /** put the pages in front of page `before` (pages.length = at the end) */
   move: (idx: number[], before: number) => void;
@@ -142,6 +143,11 @@ export function PageGrid({
           <button disabled={none || idx.length === pages.length} onClick={() => setMoving(true)}>
             <Icon.pages /> Verschieben
           </button>
+          {pages.some((p) => p.pdf) && (
+            <button disabled={!idx.some((i) => pages[i]?.pdf)} onClick={() => actions.turn(idx)}>
+              <Icon.turn /> Drehen
+            </button>
+          )}
           <button disabled={none} onClick={() => void actions.duplicate(idx).then(done)}>
             <Icon.copy /> Duplizieren
           </button>

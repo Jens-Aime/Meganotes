@@ -5,6 +5,7 @@ import {
   StandardFonts,
   LineCapStyle,
   concatTransformationMatrix,
+  degrees,
   lineTo,
   moveTo,
   popGraphicsState,
@@ -162,7 +163,7 @@ export async function exportPdf(nb: Notebook, pages: Page[], heft?: Uint8Array):
     let target: PDFPage;
     let mapped = false;
     if (page.pdf) {
-      const { fileId, pageIndex } = page.pdf;
+      const { fileId, pageIndex, turn: by = 0 } = page.pdf;
       if (!sources.has(fileId)) {
         const f = await getFile(fileId);
         if (!f) throw new Error(`Das Original-PDF zu Seite ${index + 1} fehlt.`);
@@ -174,15 +175,16 @@ export async function exportPdf(nb: Notebook, pages: Page[], heft?: Uint8Array):
       const copied = src ? await out.copyPages(src, [pageIndex]).catch(() => null) : null;
       if (copied) {
         target = out.addPage(copied[0]);
+        if (by) target.setRotation(degrees((target.getRotation().angle + by) % 360));
         // our drawing space (origin bottom-left, page.height tall) → the page's own
         // coordinates, which may be rotated, cropped or scaled
-        const [a, b, c, d, e, f] = invert(await pdfPageTransform(fileId, pageIndex));
+        const [a, b, c, d, e, f] = invert(await pdfPageTransform(fileId, pageIndex, by));
         const h = page.height;
         target.pushOperators(pushGraphicsState(), concatTransformationMatrix(a, b, -c, -d, c * h + e, d * h + f));
         mapped = true;
       } else {
         target = out.addPage([page.width, page.height]);
-        const img = await out.embedJpg(await canvasBytes(await renderPdfPage(fileId, pageIndex, 2.5), "image/jpeg"));
+        const img = await out.embedJpg(await canvasBytes(await renderPdfPage(fileId, pageIndex, 2.5, by), "image/jpeg"));
         target.drawImage(img, { x: 0, y: 0, width: page.width, height: page.height });
       }
     } else {

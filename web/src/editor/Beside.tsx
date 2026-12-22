@@ -80,7 +80,7 @@ export function Beside({ notebookId, livePages, onClose, onSwap }: { notebookId:
       onEditText: () => {},
       onTap: async (page, x, y) => {
         if (!page.pdf) return e.followCalendar(page, x, y);
-        const link = await pdfLinkAt(page.pdf.fileId, page.pdf.pageIndex, x, y);
+        const link = await pdfLinkAt(page.pdf.fileId, page.pdf.pageIndex, x, y, page.pdf.turn);
         if (!alive || !link || "url" in link) return;
         const to = e.pages.findIndex((p) => p.pdf?.fileId === page.pdf!.fileId && p.pdf.pageIndex === link.pageIndex);
         if (to >= 0) e.scrollToPage(to);

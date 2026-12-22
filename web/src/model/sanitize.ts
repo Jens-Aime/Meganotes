@@ -76,7 +76,7 @@ export function cleanPage(v: unknown): Page | null {
     height: num(p.height, 20, 20000, 841.89),
     template: text(p.template, 60, "blank"),
     paper: color(p.paper, "#ffffff"),
-    ...(fileId ? { pdf: { fileId, pageIndex: Math.round(num(pdf.pageIndex, 0, 1e5, 0)), ...(pdf.repeat ? { repeat: true } : {}) } } : {}),
+    ...(fileId ? { pdf: { fileId, pageIndex: Math.round(num(pdf.pageIndex, 0, 1e5, 0)), ...(pdf.repeat ? { repeat: true } : {}), ...(pdf.turn ? { turn: Math.round(num(pdf.turn, 0, 270, 0) / 90) * 90 } : {}) } } : {}),
     strokes: compact(list(p.strokes).map(cleanStroke)),
     items: compact(list(p.items).map(cleanItem)),
     marks: compact(list(p.marks).map(cleanMark)),

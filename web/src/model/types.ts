@@ -34,6 +34,8 @@ export interface PdfBackground {
   pageIndex: number; // 0-based
   /** it is one of the person's own templates: the next page gets the same one */
   repeat?: boolean;
+  /** turned clockwise by hand, on top of what the PDF says */
+  turn?: number;
 }
 
 /** A note the tutor left on the page (normalized 0..1 region). */

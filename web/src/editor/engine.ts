@@ -255,7 +255,7 @@ export class NoteEngine {
   private zoomHint = document.createElement("div");
   private multi: null | { fingers: number; t: number } = null;
   /** sharp rendering of the visible part of a PDF page while zoomed in */
-  private detail: null | { pageId: string; zoom: number; region: BBox; canvas: HTMLCanvasElement } = null;
+  private detail: null | { pageId: string; turn?: number; zoom: number; region: BBox; canvas: HTMLCanvasElement } = null;
   private detailJob = "";
   /** teacher mode: laser trails and disappearing ink (never saved) */
   private ephemeral: { pageId: string; kind: "laser" | "fade"; color: string; size: number; pts: [number, number, number][]; end: number }[] = [];
@@ -842,19 +842,19 @@ export class NoteEngine {
   private pdfDetail(page: Page) {
     const v = this.visibleRegion(page);
     const d = this.detail;
-    if (d && d.pageId === page.id && d.zoom === this.zoom) {
+    if (d && d.pageId === page.id && d.turn === page.pdf?.turn && d.zoom === this.zoom) {
       const r = d.region;
       if (v.x >= r.x - 0.5 && v.y >= r.y - 0.5 && v.x + v.w <= r.x + r.w + 0.5 && v.y + v.h <= r.y + r.h + 0.5) return d;
     }
     const zoom = this.zoom;
-    const job = [page.id, zoom, v.x, v.y, v.w, v.h].join();
+    const job = [page.id, page.pdf?.turn, zoom, v.x, v.y, v.w, v.h].join();
     if (job !== this.detailJob) {
       this.detailJob = job;
       const scale = zoom * this.dpr;
-      renderPdfRegion(page.pdf!.fileId, page.pdf!.pageIndex, scale, v)
+      renderPdfRegion(page.pdf!.fileId, page.pdf!.pageIndex, scale, v, page.pdf!.turn)
         .then((canvas) => {
           if (this.detailJob !== job) return;
-          this.detail = { pageId: page.id, zoom, region: { x: v.x, y: v.y, w: canvas.width / scale, h: canvas.height / scale }, canvas };
+          this.detail = { pageId: page.id, turn: page.pdf?.turn, zoom, region: { x: v.x, y: v.y, w: canvas.width / scale, h: canvas.height / scale }, canvas };
           this.requestRender();
         })
         .catch(() => {});

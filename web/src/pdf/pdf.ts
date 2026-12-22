@@ -1,6 +1,6 @@
 import * as pdfjs from "pdfjs-dist";
 import workerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
-import type { PDFDocumentProxy } from "pdfjs-dist";
+import type { PDFDocumentProxy, PDFPageProxy } from "pdfjs-dist";
 import { db, getFile } from "../model/db";
 import { uid } from "../model/ids";
 import type { Page, StoredFile } from "../model/types";
@@ -105,11 +105,13 @@ export async function importPdf(file: File): Promise<{ file: StoredFile; pages: 
   }
 }
 
+const view = (pg: PDFPageProxy, turn = 0, o: { scale: number; offsetX?: number; offsetY?: number } = { scale: 1 }) => pg.getViewport({ ...o, rotation: (pg.rotate + turn) % 360 });
+
 /** Render one PDF page into a fresh canvas at `scale` device pixels per point. */
-export function renderPdfPage(fileId: string, pageIndex: number, scale: number): Promise<HTMLCanvasElement> {
+export function renderPdfPage(fileId: string, pageIndex: number, scale: number, turn?: number): Promise<HTMLCanvasElement> {
   return withDoc(fileId, async (doc) => {
     const pg = await doc.getPage(pageIndex + 1);
-    const vp = pg.getViewport({ scale });
+    const vp = view(pg, turn, { scale });
     const canvas = document.createElement("canvas");
     canvas.width = Math.max(1, Math.round(vp.width));
     canvas.height = Math.max(1, Math.round(vp.height));
@@ -125,13 +127,14 @@ export function renderPdfRegion(
   pageIndex: number,
   scale: number,
   r: { x: number; y: number; w: number; h: number },
+  turn?: number,
 ): Promise<HTMLCanvasElement> {
   return withDoc(fileId, async (doc) => {
     const pg = await doc.getPage(pageIndex + 1);
     const canvas = document.createElement("canvas");
     canvas.width = Math.max(1, Math.ceil(r.w * scale));
     canvas.height = Math.max(1, Math.ceil(r.h * scale));
-    await pg.render({ canvas, viewport: pg.getViewport({ scale, offsetX: -r.x * scale, offsetY: -r.y * scale }) }).promise;
+    await pg.render({ canvas, viewport: view(pg, turn, { scale, offsetX: -r.x * scale, offsetY: -r.y * scale }) }).promise;
     return canvas;
   });
 }
@@ -166,8 +169,8 @@ export async function pdfTexts(fileId: string): Promise<string[]> {
 }
 
 /** PDF user space → page coordinates (top-left origin), incl. rotation, crop box and user unit. */
-export function pdfPageTransform(fileId: string, pageIndex: number): Promise<number[]> {
-  return withDoc(fileId, async (doc) => (await doc.getPage(pageIndex + 1)).getViewport({ scale: 1 }).transform);
+export function pdfPageTransform(fileId: string, pageIndex: number, turn?: number): Promise<number[]> {
+  return withDoc(fileId, async (doc) => view(await doc.getPage(pageIndex + 1), turn).transform);
 }
 
 export interface OutlineEntry {
@@ -213,10 +216,10 @@ export function pdfOutline(fileId: string): Promise<OutlineEntry[]> {
 export type PdfLink = { url: string } | { pageIndex: number };
 
 /** The link at a point of a PDF page, if there is one. */
-export function pdfLinkAt(fileId: string, pageIndex: number, x: number, y: number): Promise<PdfLink | null> {
+export function pdfLinkAt(fileId: string, pageIndex: number, x: number, y: number, turn?: number): Promise<PdfLink | null> {
   return withDoc(fileId, async (doc) => {
     const pg = await doc.getPage(pageIndex + 1);
-    const [a, b, c, d, e, f] = pg.getViewport({ scale: 1 }).transform;
+    const [a, b, c, d, e, f] = view(pg, turn).transform;
     for (const an of await pg.getAnnotations()) {
       if (an.subtype !== "Link" || !Array.isArray(an.rect)) continue;
       const [x1, y1, x2, y2] = an.rect;
