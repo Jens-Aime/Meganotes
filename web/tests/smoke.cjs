@@ -1410,6 +1410,71 @@ const tests = {
     ok(Math.hypot(s[0] - 40, s[1] - 40) < 0.01 && Math.hypot(it.x - 40, it.y - 100) < 0.01 && Math.abs(it.rot) < 1e-6, "nicht zurück: " + s + " " + JSON.stringify(it));
   },
 
+  async "Zoomfenster: groß schreiben, rückt weiter, neue Zeile, nächste Seite"(p) {
+    await newNotebook(p, "Zoom", "Liniert");
+    await p.click("[aria-label='Mehr']");
+    await p.click("text=Zoomfenster");
+    await p.waitForFunction(() => window.__zoom?.pages.length);
+    await p.waitForTimeout(200);
+    const pen = (pts, type = "pen") =>
+      p.evaluate(({ pts, type }) => {
+        const el = document.querySelectorAll(".zoomwin canvas")[1];
+        const r = el.getBoundingClientRect();
+        const f = (t, [x, y]) => el.dispatchEvent(new PointerEvent("pointer" + t, { pointerId: 5, pointerType: type, pressure: t === "up" ? 0 : 0.5, buttons: t === "up" ? 0 : 1, clientX: r.x + x, clientY: r.y + y, bubbles: true, cancelable: true }));
+        f("down", pts[0]);
+        pts.slice(1).forEach((q) => f("move", q));
+        f("up", pts.at(-1));
+      }, { pts, type });
+    const state = () => p.evaluate(() => { const e = window.__engine, z = window.__zoom, r = z.visibleRegion(z.pages[0]); return { x: r.x, y: r.y, w: r.w, h: r.h, here: e.page(z.pages[0].id).strokes.length, there: z.pages[0].strokes.length, i: e.pages.findIndex((q) => q.id === z.pages[0].id), n: e.pages.length }; });
+    const wide = await p.evaluate(() => document.querySelector(".zoomwin-view").clientWidth);
+    const a = await state();
+    await pen(line(100, 60, 200, 60));
+    let s = await state();
+    eq([s.here, s.there, s.x], [1, 1, a.x], "erster Strich");
+    const pt = await p.evaluate(() => window.__engine.pages[0].strokes[0].points[0]);
+    ok(Math.abs(pt[0] - (a.x + 100 / 3)) < 1 && Math.abs(pt[1] - (a.y + 20)) < 1, "falsche Stelle: " + pt);
+    // written into the last part: goes on by itself, and at the edge to the next line
+    await pen(line(wide - 150, 60, wide - 60, 60));
+    await p.waitForFunction((x) => { const z = window.__zoom; return z.visibleRegion(z.pages[0]).x > x + 60; }, a.x);
+    ok((await p.evaluate(() => { const q = window.__engine.pages[0].strokes.at(-1).points; return Math.max(...q.slice(1).map((v, i) => Math.abs(v[0] - q[i][0]))); })) < 6, "Sprung im Strich");
+    for (let i = 0; i < 4 && (await state()).y === a.y; i++) {
+      await pen(line(wide - 150, 60, wide - 60, 60));
+      await p.waitForTimeout(900);
+    }
+    s = await state();
+    ok(s.y > a.y + 15 && s.y < a.y + 40 && Math.abs(s.x - a.x) < 1, "neue Zeile: " + JSON.stringify([a, s]));
+    // rubbing out over several strokes is one step to undo
+    for (const x of [60, 120, 180]) await pen(line(x, 100, x + 30, 100));
+    const n = (await state()).here;
+    await p.click("[aria-label=Radierer]");
+    await p.evaluate(() => (window.__zoom.tools = { ...window.__zoom.tools, eraserMode: "stroke" }));
+    await pen(line(50, 100, 220, 100, 40));
+    await p.waitForTimeout(250);
+    s = await state();
+    ok(s.here < n && s.here === s.there, "radiert: " + n + " " + JSON.stringify(s));
+    await p.click("[aria-label=Rückgängig]");
+    s = await state();
+    eq([s.here, s.there], [n, n], "ein Schritt zurück");
+    // what is done on the page shows in the window
+    await p.evaluate(() => { const e = window.__engine; e.change(e.pages[0].id, { strokes: [] }); });
+    eq((await state()).there, 0, "Seite geleert");
+    // the end of the page leads to the next one, which becomes real by writing
+    for (let i = 0; i < 60 && (await state()).i === 0; i++) await p.click("[aria-label='Nächste Zeile']"), await p.waitForTimeout(200);
+    await p.click("[aria-label=Stift]");
+    await pen(line(100, 60, 200, 60));
+    s = await state();
+    eq([s.i, s.n, s.here, s.there], [1, 2, 1, 1], "nächste Seite");
+    // that page goes away
+    await p.waitForTimeout(300);
+    await p.evaluate(() => { const e = window.__engine; e.setPages([e.pages[0]]); });
+    await p.waitForFunction(() => { const e = window.__engine, z = window.__zoom; return !!e.page(z.pages[0].id); });
+    await pen(line(100, 60, 200, 60));
+    s = await state();
+    eq([s.here, s.there], [1, 1], "nach dem Löschen");
+    await p.click("[aria-label='Zoomfenster schließen']");
+    ok(!(await p.locator(".zoom-frame").count()), "Rahmen bleibt");
+  },
+
   async "Tabelle einfügen: Größe ziehen, Linien bleiben einzeln"(p) {
     await newNotebook(p, "Tabelle");
     await p.click("[aria-label=Einfügen]");

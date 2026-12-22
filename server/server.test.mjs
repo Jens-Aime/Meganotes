@@ -2,8 +2,8 @@
 //   node --test server/server.test.mjs
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { createHash } from "node:crypto";
-import { chmodSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { createHash, createHmac } from "node:crypto";
+import { chmodSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer, request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -532,4 +532,24 @@ test("gibt als root gestartet alle Rechte ab", { skip: process.getuid?.() !== 0 
   assert.match(status, /Gid:\s+1000\s+1000\s+1000\s+1000/);
   assert.match(status, /CapEff:\s+0+\n/);
   assert.equal((await (await fetch(s.url + "/api/status")).json()).sync, true);
+});
+
+test("what guests hold says nothing about the access code", async () => {
+  const { s, data, go } = await shareServer();
+  await go("PUT", ID(7), { body: "heft", "x-kill": HASH("a") });
+  const pass = (await go("GET", ID(7), { cookie: "" })).headers.get("set-cookie").split(";")[0];
+  const [id, exp, mac] = pass.slice(pass.indexOf("=") + 1).split(".");
+  const guess = createHash("sha256").update(`meganotes-session|${CODE}`).digest();
+  assert.notEqual(createHmac("sha256", guess).update(`pass|${id}.${exp}`).digest("base64url"), mac);
+  const key = statSync(join(data, "session.key"));
+  assert.equal(key.size, 32);
+  assert.equal(key.mode & 0o077, 0);
+  // signed in once, signed in after a restart and from before there was the secret; not with another code
+  const cookie = await login(s);
+  const old = `x.${Date.now() + 1e6}`;
+  const before = `mega=${old}.${createHmac("sha256", guess).update(old).digest("base64url")}`;
+  const again = await start({ DATA_DIR: data });
+  const other = await start({ DATA_DIR: data, APP_CODE: "ein ganz anderer Code" });
+  const signedIn = async (at, cookie) => (await (await fetch(at.url + "/api/status", { headers: { cookie } })).json()).signedIn;
+  assert.deepEqual([await signedIn(again, cookie), await signedIn(again, before), await signedIn(other, cookie), await signedIn(other, before)], [true, true, false, false]);
 });

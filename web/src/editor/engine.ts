@@ -155,6 +155,10 @@ export class NoteEngine {
   offY = 0;
   /** called after every frame (used to position DOM overlays) */
   frameListeners = new Set<() => void>();
+  /** the zoom window writes on the same page */
+  helper: NoteEngine | null = null;
+  /** called with every new version of a page */
+  pageListeners = new Set<(p: Page) => void>();
 
   private host: HTMLElement;
   private main: HTMLCanvasElement;
@@ -304,6 +308,7 @@ export class NoteEngine {
     this.over.remove();
     this.cache.clear();
     this.frameListeners.clear();
+    this.pageListeners.clear();
   }
 
   // ---------------------------------------------------------------- pages
@@ -349,10 +354,46 @@ export class NoteEngine {
       this.refreshSheets();
       this.clampView();
       this.requestRender();
-      return;
+    } else {
+      const i = this.pages.findIndex((p) => p.id === page.id);
+      if (i >= 0) this.pages[i] = this.sheets[i] = page;
     }
-    const i = this.pages.findIndex((p) => p.id === page.id);
-    if (i >= 0) this.pages[i] = this.sheets[i] = page;
+    this.pageListeners.forEach((f) => f(page));
+  }
+
+  /** The page behind this one, maybe the spare one. */
+  pageAfter(id: string): Page | undefined {
+    return this.sheets[this.sheets.findIndex((p) => p.id === id) + 1];
+  }
+
+  strokeDone(page: Page, s: Stroke) {
+    this.cb.onStrokeDone?.(page, s);
+  }
+
+  /** Put this place of a page into the upper left corner. */
+  lookAt(pageId: string, x: number, y: number, zoom: number) {
+    const l = this.layout[this.sheets.findIndex((p) => p.id === pageId)];
+    if (!l) return;
+    this.fitted = true;
+    this.zoom = zoom;
+    this.offX = -(l.x + x) * zoom;
+    this.offY = -(l.y + y) * zoom;
+    this.clampView();
+    this.requestRender();
+    this.requestOverlay();
+    this.scheduleIdle();
+  }
+
+  /** screen px per point */
+  get scale() {
+    return this.zoom;
+  }
+  get height() {
+    return this.vh;
+  }
+  /** what lies over the page and moves with it goes in here */
+  get frameHost() {
+    return this.host.parentElement!;
   }
 
   /** The page someone is looking at (maybe the spare one). */

@@ -13,7 +13,7 @@
 //                       again when the machine restarts, so the hard limit belongs in the
 //                       Claude Console (monthly spend limit).
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { chownSync, mkdirSync, readFileSync, readdirSync } from "node:fs";
+import { chownSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { extname, join, relative, sep } from "node:path";
 import { Readable } from "node:stream";
@@ -245,9 +245,29 @@ async function readBody(req, max) {
 
 // ------------------------------------------------------------------ sign-in
 
-// derived from the code: changing it signs every device out
-const signKey = createHash("sha256").update(`meganotes-session|${CODE}`).digest();
-const sign = (s) => createHmac("sha256", signKey).update(s).digest("base64url");
+// Guests hold something signed with this key, too. Made from the code alone, it would let
+// them try out codes at home, as fast as they like; so a secret of the server goes into it.
+function serverSecret() {
+  if (!env.DATA_DIR) return ""; // no storage, no guests
+  const file = join(env.DATA_DIR, "session.key");
+  try {
+    writeFileSync(file, randomBytes(32), { flag: "wx", mode: 0o600 });
+  } catch (e) {
+    if (e.code !== "EEXIST") console.error("session.key:", e.code);
+  }
+  try {
+    const secret = readFileSync(file);
+    if (secret.length === 32) return secret;
+  } catch {
+    /* below */
+  }
+  return randomBytes(32); // then devices have to sign in again after a restart
+}
+// changing the code signs every device out
+const codeKey = createHash("sha256").update(`meganotes-session|${CODE}`).digest();
+const signKey = createHmac("sha256", codeKey).update(serverSecret()).digest();
+const signWith = (key, s) => createHmac("sha256", key).update(s).digest("base64url");
+const sign = (s) => signWith(signKey, s);
 const digest = (s) => createHash("sha256").update(String(s)).digest();
 const COOKIE = SECURE ? "__Host-mega" : "mega";
 
@@ -263,7 +283,8 @@ function readCookie(req, name, purpose = "") {
   const [id, exp, mac] = (raw?.slice(name.length + 1) ?? "").split(".");
   // without "|" in it, an id can never contain a purpose itself
   if (!/^[\w-]+$/.test(id ?? "") || !exp || !mac) return null;
-  if (!timingSafeEqual(digest(mac), digest(sign(`${purpose}${id}.${exp}`)))) return null;
+  // cookies from before there was the secret run out by July 2027; no new ones are made like that
+  if (![signKey, codeKey].some((k) => timingSafeEqual(digest(mac), digest(signWith(k, `${purpose}${id}.${exp}`))))) return null;
   return Number(exp) > Date.now() ? id : null;
 }
 const session = (req) => readCookie(req, COOKIE);

@@ -21,6 +21,7 @@ import { strokeBBox, unionBBox, type BBox } from "../ink/geometry";
 import type { TutorHost } from "../tutor/tools";
 import { getFile, saveFile } from "../model/db";
 import { copyPaper, paperFromPage } from "../model/papers";
+import { ZoomWindow } from "./ZoomWindow";
 import { turnPage } from "../ink/turn";
 import { PageSidebar } from "./PageSidebar";
 import { PageGrid } from "./PageGrid";
@@ -231,7 +232,7 @@ export function Editor({
     clearTimeout(thumbTimer.current);
     const refresh = () => {
       const e = engineRef.current;
-      if (e?.active) thumbTimer.current = window.setTimeout(refresh, 800);
+      if (e?.active || e?.helper?.active) thumbTimer.current = window.setTimeout(refresh, 800);
       else if (e) setPages([...e.pages]);
     };
     thumbTimer.current = window.setTimeout(refresh, 2500);
@@ -305,8 +306,8 @@ export function Editor({
       },
     });
     engineRef.current = engine;
-    pencil.down = () => engine.active;
-    pencil.busy = () => engine.occupied;
+    pencil.down = () => engine.active || !!engine.helper?.active;
+    pencil.busy = () => engine.occupied || !!engine.helper?.occupied;
     (window as unknown as { __engine?: NoteEngine }).__engine = engine; // for debugging/tests
     engine.setDarkDesk(getSettings().darkDesk);
     // the next page is always there already, with the same paper (after a PDF: its size)
@@ -1129,6 +1130,7 @@ export function Editor({
   };
 
   const [teaching, setTeaching] = useState(false);
+  const [zoomWin, setZoomWin] = useState(false);
   const toolBeforeTeaching = useRef<ToolState["tool"]>("pen");
   const enterTeaching = () => {
     if (reading) toggleReading();
@@ -1195,6 +1197,7 @@ export function Editor({
         ]
       : []),
     { label: beside ? "Heft daneben schließen" : "Heft daneben legen", icon: <Icon.split />, onClick: toggleBeside },
+    ...(reading ? [] : [{ label: zoomWin ? "Zoomfenster schließen" : "Zoomfenster", icon: <Icon.magnify />, onClick: () => setZoomWin(!zoomWin) }]),
     { label: "Seite danach einfügen", icon: <Icon.plus />, onClick: () => void addPage() },
     { label: "PDF-Seiten einfügen", icon: <Icon.file />, onClick: () => pdfRef.current?.click() },
     { label: "Aufnahmen", icon: <Icon.mic />, onClick: () => setDialog("audio") },
@@ -1420,6 +1423,7 @@ export function Editor({
             }}
           />
         )}
+        <div className="stack">
         <div className="panes">
         {beside && !teaching && (
           <Beside
@@ -1536,6 +1540,17 @@ export function Editor({
             </button>
           </div>
         </div>
+        </div>
+        {zoomWin && !reading && !teaching && engineRef.current && (
+          <ZoomWindow
+            main={engineRef.current}
+            tools={tools}
+            dark={settings.darkDesk}
+            onStroke={(p, s) => engineRef.current?.strokeDone(p, s)}
+            onEraserDone={() => setTools((t) => ({ ...t, tool: lastPen.current }))}
+            onClose={() => setZoomWin(false)}
+          />
+        )}
         </div>
         {showTutor && nb && !teaching && (
           <TutorPanel

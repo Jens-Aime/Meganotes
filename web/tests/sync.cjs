@@ -301,6 +301,35 @@ const tests = {
     eq(await drawn(guest), [true, true, 400, true], "gesendetes Heft");
   },
 
+  async "Zoomfenster im gemeinsamen Heft: Striche gehen hin und her"(b, s) {
+    const [a, c] = await Promise.all([device(b, s), device(b, s, null, true)]);
+    await create(a, "Referat");
+    await write(a, 200, 200);
+    await saved(a);
+    const link = await together(a, "Jens");
+    await c.goto("about:blank");
+    await visit(c, link);
+    await c.fill("[aria-label='Dein Name']", "Peter");
+    await c.click(".dialog button:has-text('Weiter')");
+    await c.click("text=Mitmachen");
+    await c.waitForFunction(() => window.__engine?.pages[0]?.strokes.length === 1);
+    await c.click("[aria-label='Mehr']");
+    await c.click("text=Zoomfenster");
+    await c.waitForFunction(() => window.__zoom?.pages[0]?.strokes.length === 1);
+    await c.evaluate(() => {
+      const el = document.querySelectorAll(".zoomwin canvas")[1];
+      const r = el.getBoundingClientRect();
+      const f = (t, x) => el.dispatchEvent(new PointerEvent("pointer" + t, { pointerId: 5, pointerType: "pen", pressure: t === "up" ? 0 : 0.5, buttons: t === "up" ? 0 : 1, clientX: r.x + x, clientY: r.y + 60, bubbles: true, cancelable: true }));
+      f("down", 60);
+      for (let x = 65; x < 160; x += 5) f("move", x);
+      f("up", 160);
+    });
+    await count(a, 2);
+    await write(a, 200, 300);
+    await c.waitForFunction(() => window.__zoom.pages[0].strokes.length === 3 && window.__engine.pages[0].strokes.length === 3);
+    await roomSettle(a, c);
+  },
+
   async "Beide schreiben offline auf dieselbe Seite, beide Hefte offen"(b, s) {
     const [a, c] = await pair(b, s);
     await create(a, "Analysis");
