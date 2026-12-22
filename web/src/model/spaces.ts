@@ -142,15 +142,16 @@ class One {
       show();
     }
   }
-  async say(m: Record<string, unknown>, stay = false) {
+  /** `last`: said while leaving, when the own line is already closed */
+  async say(m: Record<string, unknown>, stay = false, last = false) {
     await this.ready;
-    if (!this.on || this.ended) return;
+    if ((!this.on && !last) || this.ended) return;
     const body = await seal(this.keys, LIVE, await pack({ p: this.space.member, c: clientId, n: getMe()?.name ?? "Jemand", ...m }));
     await sayTo(this.keys.vault, body, stay);
   }
-  hello(extra: Record<string, unknown> = {}) {
+  hello(extra: Record<string, unknown> = {}, last = false) {
     this.said = Date.now();
-    return this.say({ w: state(), j: subject, t: today, ...extra }, true);
+    return this.say({ w: state(), j: subject, t: today, ...extra }, true, last);
   }
 
   async hear(data: string) {
@@ -288,7 +289,7 @@ export function startSpaces() {
     const t = getTimer();
     // learning with a book beside the locked iPad is learning, too
     const left = t && !t.held && planned(t) ? planned(t) - elapsed(t) : 0;
-    if (o) void (left > 0 ? o.hello({ u: Math.round(left) }) : o.say({ bye: true }));
+    if (o) void (left > 0 ? o.hello({ u: Math.round(left) }, true) : o.say({ bye: true }, false, true));
   });
   setInterval(() => all.forEach((o) => o.beat()), 5000);
 }
@@ -301,7 +302,7 @@ export function enter(id: string) {
 export function goOut() {
   const o = inside ? all.get(inside) : null;
   keep(() => sessionStorage, INSIDE, (inside = null));
-  if (o) void o.say({ bye: true });
+  if (o) void o.say({ bye: true }, false, true);
   show();
 }
 
@@ -363,3 +364,6 @@ export async function leaveSpace(id: string) {
   await (await db()).delete("people", id);
   await reload();
 }
+
+// for tests
+Object.assign(window, { __spaces: () => [...views.values()] });

@@ -12,7 +12,7 @@ import { refreshAccount, setAccount } from "../tutor/account";
 import { db, onRemoteChanges } from "./db";
 import { readLink, sha, SignInNeeded, type SentLink } from "./links";
 import { cleanHandle, openFor, newKeyPair, sealFor } from "./names";
-import type { Person } from "./types";
+import type { Person, Said } from "./types";
 
 /** Shared notebooks have longer codes, so both can be typed into the same field. */
 export const ROOM_CODE = 20;
@@ -53,8 +53,12 @@ interface State {
   asked: { token: string; handle: string }[];
   /** what friends (and one self) are showing, newest first */
   posts: Post[];
-  /** who liked an own post, by its id */
-  hearts: Map<string, string[]>;
+  /** what friends said to an own post, by its id */
+  hearts: Map<string, { name: string; said: Said; about?: number }[]>;
+  /** this week of the friends who show it */
+  weeks: { address: string; name: string; week: string; ms: number; days: number }[];
+  /** the own week is shown to friends */
+  showsWeek: boolean;
   inbox: Note[];
 }
 
@@ -70,7 +74,7 @@ const cleanFriend = (v: unknown): Friend[] => {
 // ------------------------------------------------------------------ what is known
 
 let people = new Map<string, Person>();
-let state: State = { me: null, friends: [], asked: [], posts: [], hearts: new Map(), inbox: [] };
+let state: State = { me: null, friends: [], asked: [], posts: [], hearts: new Map(), weeks: [], showsWeek: false, inbox: [] };
 const listeners = new Set<() => void>();
 
 const owns = () => [...people.values()].filter((p): p is Own => "kind" in p && p.kind === "own").sort((a, b) => Number(!!b.handle) - Number(!!a.handle) || a.since - b.since || (a.address < b.address ? -1 : 1));
@@ -83,8 +87,8 @@ function show(inbox = state.inbox) {
   const mine = new Set(owns().map((o) => o.address));
   const name = (people.get("me") as { name?: string } | undefined)?.name;
   const friendly = new Map(knows().map((f) => [f.address, f.name]));
-  const hearts = new Map<string, string[]>();
-  for (const p of entries()) if ("kind" in p && p.kind === "heart") hearts.set(p.post, [...(hearts.get(p.post) ?? []), p.name]);
+  const hearts: State["hearts"] = new Map();
+  for (const p of entries()) if ("kind" in p && p.kind === "heart") hearts.set(p.post, [...(hearts.get(p.post) ?? []), { name: p.name, said: p.said ?? "heart", about: p.about }]);
   state = {
     me: main && name ? { address: main.address, name, ...(main.handle ? { handle: main.handle } : {}) } : null,
     friends: knows()
@@ -100,6 +104,8 @@ function show(inbox = state.inbox) {
       .map((p) => (p.from === null ? { ...p, name: name ?? "" } : { ...p, name: friendly.get(p.from)! }))
       .sort((a, b) => b.at - a.at),
     hearts,
+    weeks: entries().flatMap((p) => ("kind" in p && p.kind === "week" && friendly.has(p.from) ? [{ address: p.from, name: friendly.get(p.from)!, week: p.week, ms: p.ms, days: p.days }] : [])).sort((a, b) => a.name.localeCompare(b.name, "de")),
+    showsWeek: !!(people.get("me") as { week?: boolean } | undefined)?.week,
     inbox,
   };
   listeners.forEach((l) => l());
@@ -164,6 +170,7 @@ export async function change(put: Person[], remove: string[] = []) {
 }
 
 export const getMe = () => state.me;
+export const getFriends = () => state;
 export const useFriends = () =>
   useSyncExternalStore(
     (l) => {
@@ -199,22 +206,28 @@ const setUp = async (o: Own) => void (await call(await boxOf(o.address), { metho
 const binary = { "content-type": "application/octet-stream" };
 
 /** `as`: the own address the other one knows */
-async function drop(address: string, note: Record<string, unknown>, as = (people.get(`friend:${address}`) as Known | undefined)?.as) {
+async function drop(address: string, note: Record<string, unknown>, as = (people.get(`friend:${address}`) as Known | undefined)?.as, once = "") {
   const keys = await keysOf(address);
   const from = (owns().find((o) => o.address === as) ?? owns()[0]).address;
   const body = await seal(keys, NOTE, new TextEncoder().encode(JSON.stringify({ ...note, from, name: state.me!.name })));
-  await call(`box/${keys.vault}`, { method: "POST", body, headers: binary });
+  // the same number every time for the same friend and purpose; it means nothing to the server
+  const slot: Record<string, string> = once ? { "x-slot": (await sha(`${once}|${address}|${owns()[0].secret}`)).slice(0, 32) } : {};
+  await call(`box/${keys.vault}`, { method: "POST", body, headers: { ...binary, ...slot } });
 }
 
 /** A note about something in the feed. */
-export const dropNote = (address: string, note: Record<string, unknown>) => drop(address, note);
+export const dropNote = (address: string, note: Record<string, unknown>, once = "") => drop(address, note, undefined, once);
+export const showWeek = (week: boolean) => {
+  const me: Person = { id: "me", name: state.me!.name, week };
+  return change([me]);
+};
 
 /** Sets up the own letterbox (once) under a name others will see. */
 export async function introduce(name: string) {
   await ready;
   const clean = cleanName(name);
   if (!clean) return;
-  if (owns().length) return change([{ id: "me", name: clean }]);
+  if (owns().length) return change([{ id: "me", name: clean, ...(state.showsWeek ? { week: true } : {}) } satisfies Person]);
   const address = newCode(LENGTH);
   const o: Own = { id: `own:${address}`, kind: "own", address, secret: newCode(), since: Date.now(), key: await newKeyPair() };
   await setUp(o);
@@ -355,7 +368,7 @@ async function understand(o: Own, n: number, plain: string, byName: boolean): Pr
     await knock(f).catch(() => {});
     return null;
   }
-  if (["post", "unpost", "heart"].includes(v.kind)) {
+  if (["post", "unpost", "heart", "week"].includes(v.kind)) {
     if (isFriend(f.address)) await feedNote(f.address, v);
     return null;
   }
@@ -372,6 +385,13 @@ async function understand(o: Own, n: number, plain: string, byName: boolean): Pr
 /** At most so many of one friend; the oldest make room. */
 const POSTS_EACH = 40;
 async function feedNote(from: string, v: Record<string, unknown>) {
+  const num = (x: unknown, max: number) => (typeof x === "number" && x > 0 ? Math.min(max, Math.round(x)) : 0);
+  if (v.kind === "week") {
+    const id = `week:${from}`;
+    if (v.off) return change([], [id]);
+    if (typeof v.week !== "string" || !/^\d{4}-\d\d-\d\d$/.test(v.week)) return;
+    return change([{ id, kind: "week", from, week: v.week, ms: num(v.ms, 7 * 86_400_000), days: num(v.days, 7), at: Date.now() }]);
+  }
   const key = typeof v.id === "string" && /^[\w-]{6,40}$/.test(v.id) ? v.id : null;
   if (!key) return;
   // the address is part of the name: nobody can replace or remove what somebody else shows
@@ -379,7 +399,7 @@ async function feedNote(from: string, v: Record<string, unknown>) {
   if (v.kind === "unpost") return change([], [id]);
   if (v.kind === "heart") {
     const mine = people.get(`post:${key}`);
-    if (mine && "kind" in mine && mine.kind === "post" && mine.from === null) await change([{ id: `heart:${key}:${from}`, kind: "heart", post: mine.id, name: state.friends.find((x) => x.address === from)!.name }]);
+    if (mine && "kind" in mine && mine.kind === "post" && mine.from === null) await change([{ id: `heart:${key}:${from}`, kind: "heart", post: mine.id, name: state.friends.find((x) => x.address === from)!.name, said: v.said === "help" || v.said === "stuck" ? v.said : "heart", about: num(v.about, 5000) || undefined }]);
     return;
   }
   const [code, preview] = [v.code, v.preview].map((c) => (typeof c === "string" ? readCode(c, LENGTH) : null));
@@ -389,7 +409,7 @@ async function feedNote(from: string, v: Record<string, unknown>) {
   if (until <= now) return;
   const old = entries().filter((p): p is Post => "kind" in p && p.kind === "post" && p.from === from && p.id !== id).sort((a, b) => b.at - a.at).slice(POSTS_EACH - 1);
   const at = Math.min(now, typeof v.at === "number" && v.at > now - 31 * 86_400_000 ? v.at : now);
-  await change([{ id, kind: "post", from, name: "", title: text(v.title, 200) || "Heft", pages: Math.max(1, Math.min(5000, Math.round(Number(v.pages)) || 1)), code, preview, at, until, came: now }], old.map((p) => p.id));
+  await change([{ id, kind: "post", from, name: "", title: text(v.title, 200) || "Heft", pages: Math.max(1, Math.min(5000, Math.round(Number(v.pages)) || 1)), code, preview, at, until, came: now, cards: num(v.cards, 200) || undefined }], old.map((p) => p.id));
 }
 
 async function empty(o: Own): Promise<Note[]> {

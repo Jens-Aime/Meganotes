@@ -432,6 +432,12 @@ test("Freunde: Zettel einwerfen darf, wer den Briefkasten kennt, lesen nur der B
   assert.equal((await go("DELETE", ID(1) + "/1", read)).status, 200);
   const s2 = await start({ DATA_DIR: data });
   assert.equal((await list(s2)).length, 1);
+  // news that only count once take the place of the earlier ones
+  for (const body of ["Woche 1", "Woche 2"]) assert.equal((await go("POST", ID(1), { cookie: pass, body, "x-slot": ID(4) })).status, 200);
+  assert.equal((await go("POST", ID(1), { cookie: pass, body: "x", "x-slot": "kurz" })).status, 400);
+  const news = await list();
+  assert.deepEqual(news.map((x) => Buffer.from(x.body, "base64").toString()), ["zwei", "Woche 2"]);
+  assert.equal((await go("DELETE", `${ID(1)}/${news[1].n}`, read)).status, 200);
   const codes = [];
   for (let i = 0; i < 100; i++) codes.push((await go("POST", ID(1), { cookie: pass, body: "voll" })).status);
   assert.deepEqual([codes[98], codes[99]], [200, 507]);

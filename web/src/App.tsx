@@ -11,6 +11,7 @@ import { ReceiveDialog, type Arrival } from "./ui/ReceiveDialog";
 import { RoomNews } from "./ui/Together";
 import { startRooms } from "./model/rooms";
 import { startSpaces } from "./model/spaces";
+import { startWeek } from "./model/feed";
 import { Cheers } from "./ui/Spaces";
 import { ClockOverlay } from "./ui/Clock";
 import { useTimerEngine } from "./model/timer";
@@ -90,6 +91,7 @@ export function App() {
     startSync();
     startRooms();
     startSpaces();
+    startWeek();
     startUpdates();
     return startPost();
   }, []);

@@ -1,19 +1,24 @@
 import { useEffect, useRef, useState } from "react";
-import { like, look, looked, publish, takeBack } from "../model/feed";
+import { Plant } from "../library/Garden";
+import { look, looked, ownWeek, publish, say, shareWeek, takeBack, thisWeek, type Inside } from "../model/feed";
 import { useFriends, type Post } from "../model/friends";
 import { SignInNeeded } from "../model/links";
-import type { Notebook } from "../model/types";
+import { onRemoteChanges } from "../model/db";
+import { onSaved } from "../model/log";
+import { duration, MIN } from "../model/study";
+import type { Notebook, Said, Session } from "../model/types";
 import { SignIn } from "../tutor/SignIn";
 import { useAccount } from "../tutor/account";
 import { errorOf, sure, tell } from "./ask";
 import { Avatar } from "./Friends";
 import { Icon } from "./icons";
 import { Dialog } from "./Menu";
+import { Reels } from "./Reels";
 import { Spaces } from "./Spaces";
 import { ago } from "./Together";
 
 /** Friends, their rooms and what they are showing. */
-export function Social({ notebooks, space, onSpace, onAdd, onTake }: { notebooks: Notebook[]; space: string | null; onSpace: (id: string) => void; onAdd: (tab: "scan" | "me") => void; onTake: (code: string) => void }) {
+export function Social({ notebooks, space, onSpace, onAdd, onTake }: { notebooks: Notebook[]; space: string | null; onSpace: (id: string) => void; onAdd: (tab: "scan" | "me") => void; onTake: (code: string, cards: Inside["cards"]) => void }) {
   const { me, friends, posts } = useFriends();
   const [picking, setPicking] = useState(false);
   useEffect(looked, [posts.length]);
@@ -44,6 +49,7 @@ export function Social({ notebooks, space, onSpace, onAdd, onTake }: { notebooks
         </div>
       </section>
       <Spaces openId={space} onOpen={onSpace} />
+      {friends.length > 0 && <SharedGarden />}
       {posts.length > 0 ? (
         <>
           <button className="btn primary wide" onClick={() => setPicking(true)}>
@@ -72,6 +78,74 @@ export function Social({ notebooks, space, onSpace, onAdd, onTake }: { notebooks
       {picking && <PickBook notebooks={notebooks} onClose={() => setPicking(false)} />}
     </div>
   );
+}
+
+/** One plant for everybody; it grows with the time learned this week. Nobody is first or last. */
+function SharedGarden() {
+  const { me, friends, weeks, showsWeek } = useFriends();
+  const [mine, setMine] = useState(0);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    let on = true;
+    const count = () => void ownWeek().then((w) => on && setMine(w.ms));
+    count();
+    const offs = [onSaved((store) => store === "sessions" && count()), onRemoteChanges((c) => c.some((x) => x.store === "sessions") && count())];
+    return () => {
+      on = false;
+      offs.forEach((off) => off());
+    };
+  }, [showsWeek]);
+  const flip = async (on: boolean) => {
+    setBusy(true);
+    await shareWeek(on).catch((e) => tell("Das hat nicht geklappt", errorOf(e)));
+    setBusy(false);
+  };
+  const now = thisWeek();
+  const all = [{ address: "ich", name: me?.name ?? "Du", ms: mine }, ...weeks.filter((w) => friends.some((f) => f.address === w.address)).map((w) => ({ ...w, ms: w.week === now ? w.ms : 0 }))];
+  const sum = all.reduce((n, w) => n + w.ms, 0);
+  return (
+    <section className="panel shared-garden" aria-label="Gemeinsamer Garten">
+      <header>
+        <h3>Gemeinsamer Garten</h3>
+        <small>diese Woche</small>
+        <span className="spacer" />
+        {showsWeek && sum >= MIN && <b>{duration(sum)}</b>}
+      </header>
+      {showsWeek ? (
+        <>
+          <ul>
+            {all.map((w) => (
+              <li key={w.address} aria-label={`${w.name}: ${duration(w.ms)}`}>
+                <svg viewBox="-30 -72 60 80" aria-hidden="true">
+                  <ellipse cx="0" cy="1" rx="22" ry="5" className="soil" />
+                  {w.ms >= MIN && (
+                    <g transform={`scale(${grown(w.ms).size})`}>
+                      <Plant s={grown(w.ms).plant(w.address)} />
+                    </g>
+                  )}
+                </svg>
+                <b>{w.name}</b>
+                <small>{duration(w.ms)}</small>
+              </li>
+            ))}
+          </ul>
+          <button className="link" disabled={busy} onClick={() => void flip(false)}>
+            Nicht mehr mitmachen
+          </button>
+        </>
+      ) : (
+        <button className="btn primary" disabled={busy} onClick={() => void flip(true)}>
+          <Icon.leaf /> Mitmachen
+        </button>
+      )}
+    </section>
+  );
+}
+/** From a flower to a big fir. */
+function grown(ms: number) {
+  const h = ms / 3_600_000;
+  const [min, from, to, big] = h < 1 ? [15, 0, 1, 1.9] : h < 3 ? [30, 1, 3, 1.6] : h < 6 ? [50, 3, 6, 1.25] : [90, 6, 20, 0.9];
+  return { size: big * (0.7 + 0.4 * Math.min(1, (h - from) / (to - from))), plant: (id: string): Session => ({ id, kind: "focus", at: 0, ms: min * MIN }) };
 }
 
 function PickBook({ notebooks, onClose }: { notebooks: Notebook[]; onClose: () => void }) {
@@ -127,9 +201,11 @@ export function usePublish(onDone: () => void) {
   return { show, busy, error, signIn: !!waiting && !account.maySend };
 }
 
-function Shown({ post: p, onTake }: { post: Post; onTake: (code: string) => void }) {
+function Shown({ post: p, onTake }: { post: Post; onTake: (code: string, cards: Inside["cards"]) => void }) {
   const { friends, hearts } = useFriends();
-  const [images, setImages] = useState<string[] | null | undefined>(undefined);
+  const [inside, setInside] = useState<Inside | null | undefined>(undefined);
+  const [quiz, setQuiz] = useState(false);
+  const images = inside && inside.images;
   const [at, setAt] = useState(0);
   const [busy, setBusy] = useState(false);
   const box = useRef<HTMLLIElement>(null);
@@ -140,7 +216,7 @@ function Shown({ post: p, onTake }: { post: Post; onTake: (code: string) => void
       ([e]) => {
         if (!e.isIntersecting) return;
         o.disconnect();
-        look(p).then((x) => on && setImages(x), () => on && setImages([]));
+        look(p).then((x) => on && setInside(x), () => on && setInside({ images: [], numbers: [], cards: [] }));
       },
       { rootMargin: "600px" },
     );
@@ -149,6 +225,7 @@ function Shown({ post: p, onTake }: { post: Post; onTake: (code: string) => void
   }, [p.preview]);
   const mine = p.from === null;
   const loved = hearts.get(p.id) ?? [];
+  const said = p.said ?? (p.liked ? "heart" : undefined);
   const back = async () => {
     if (!(await sure("Nicht mehr zeigen?", "Entfernen", "Wer das Heft schon übernommen hat, behält es."))) return;
     setBusy(true);
@@ -162,7 +239,7 @@ function Shown({ post: p, onTake }: { post: Post; onTake: (code: string) => void
         <span>
           <b>{p.title}</b>
           <small>
-            {mine ? "Du" : p.name} · {ago(p.at)}
+            {mine ? "Du" : p.name} · {ago(p.at)} · {p.pages} {p.pages === 1 ? "Seite" : "Seiten"}
           </small>
         </span>
         {mine && (
@@ -183,33 +260,50 @@ function Shown({ post: p, onTake }: { post: Post; onTake: (code: string) => void
           ))}
         </div>
       )}
+      {mine
+        ? loved.length > 0 && (
+            <ul className="said" aria-label="Was Freunde dazu sagen">
+              {loved.map((l, i) => (
+                <li key={i} className={l.said}>
+                  <i aria-hidden="true">{SIGN[l.said].sign}</i> {l.name}
+                  {l.said === "stuck" && l.about ? ` · Seite ${l.about}` : ""}
+                </li>
+              ))}
+            </ul>
+          )
+        : images !== null && (
+            <div className="say" role="group" aria-label="Dazu sagen">
+              {(Object.keys(SIGN) as Said[]).map((k) => (
+                <button key={k} className={said === k ? "on" : ""} aria-pressed={said === k} onClick={() => void say(p, k, k === "stuck" ? (inside?.numbers[at] ?? at + 1) : undefined).catch((e) => tell("Das hat nicht geklappt", errorOf(e)))}>
+                  <i aria-hidden="true">{SIGN[k].sign}</i>
+                  <span>
+                    {SIGN[k].text}
+                    {k === "stuck" && said === k && p.about ? ` · S. ${p.about}` : ""}
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
       <div className="feed-foot">
-        {mine ? (
-          <span className={"heart" + (loved.length ? " on" : "")} aria-label={loved.length ? `Gefällt ${loved.join(", ")}` : "Noch kein Herz"}>
-            <Heart /> {loved.slice(0, 3).join(", ")}
-            {loved.length > 3 && ` +${loved.length - 3}`}
-          </span>
-        ) : (
-          <button className={"heart" + (p.liked ? " on" : "")} aria-pressed={!!p.liked} aria-label="Gefällt mir" onClick={() => void like(p).catch((e) => tell("Das hat nicht geklappt", errorOf(e)))}>
-            <Heart />
+        <span className="spacer" />
+        {!!inside?.cards.length && (
+          <button className="btn" onClick={() => setQuiz(true)}>
+            <Icon.cards /> {inside.cards.length} {inside.cards.length === 1 ? "Karte" : "Karten"}
           </button>
         )}
-        <span className="spacer" />
-        <small>
-          {p.pages} {p.pages === 1 ? "Seite" : "Seiten"}
-        </small>
         {!mine && images !== null && (
-          <button className="btn primary" onClick={() => onTake(p.code)}>
+          <button className="btn primary" onClick={() => onTake(p.code, inside?.cards ?? [])}>
             <Icon.inbox /> Übernehmen
           </button>
         )}
       </div>
+      {quiz && inside && <Reels own={[]} quizzes={inside.cards.map((c) => ({ ...c, from: p.name, address: p.from ?? "ich", title: p.title }))} onClose={() => setQuiz(false)} />}
     </li>
   );
 }
 
-const Heart = () => (
-  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" aria-hidden="true">
-    <path d="M12 20C6 15.600 3.500 12.500 3.500 9A4.500 4.500 0 0 1 12 7a4.500 4.500 0 0 1 8.500 2c0 3.500-2.500 6.600-8.500 11Z" />
-  </svg>
-);
+const SIGN: Record<Said, { sign: string; text: string }> = {
+  heart: { sign: "❤️", text: "Gefällt mir" },
+  help: { sign: "💡", text: "Hat geholfen" },
+  stuck: { sign: "🤔", text: "Verstehe ich nicht" },
+};

@@ -319,10 +319,13 @@ export interface Card {
   reps: number;
 }
 
+/** "heart": I like it, "help": it helped me, "stuck": I don't understand this page */
+export type Said = "heart" | "help" | "stuck";
+
 /** Who this person is for others and whom they know. All own devices share these entries. */
 export type Person =
   /** the name others see */
-  | { id: "me"; name: string }
+  | { id: "me"; name: string; /** friends may see how much was learned this week */ week?: boolean }
   /** an own letterbox; devices that were used before they were kept in step have one each */
   | {
       id: string;
@@ -362,12 +365,19 @@ export type Person =
       until: number;
       /** when it arrived here */
       came?: number;
+      /** flashcards that come with it */
+      cards?: number;
       liked?: boolean;
+      /** what was said to it, and about which page */
+      said?: Said;
+      about?: number;
       /** own ones only */
       notebookId?: string;
       secrets?: { code: string; secret: string }[];
     }
   /** a friend liked an own post */
-  | { id: string; kind: "heart"; post: string; name: string }
+  | { id: string; kind: "heart"; post: string; name: string; said?: Said; about?: number }
+  /** how much a friend has learned this week */
+  | { id: string; kind: "week"; from: string; week: string; ms: number; days: number; at: number }
   /** asked by user name, no answer yet */
   | { id: string; kind: "asked"; handle: string; token: string; at: number };

@@ -3,28 +3,34 @@
 // days. There is no public feed; see PLANUNG.md for what that would need.
 import { pack, unpack } from "../sync/codec";
 import { renderPageImage } from "../ink/pageRender";
-import { getNotebook, getPages } from "./db";
-import { change, dropNote, type Friend, type Post } from "./friends";
+import { listCards } from "./cards";
+import { db, getNotebook, getPages } from "./db";
+import { change, dropNote, getFriends, showWeek, type Friend, type Post } from "./friends";
 import { uid } from "./ids";
 import { deleteLink, fetchLeft, leave, sendLink } from "./links";
+import { onSaved } from "./log";
 import { flushAll } from "./saver";
-import type { Page } from "./types";
+import { addDays, byDay, dayOf, parseDay } from "./study";
+import type { Card, Page, Said } from "./types";
 
 const PREVIEW = "preview";
 /** pictures of the first pages; the notebook itself comes when somebody takes it */
 const SHOWN = 10;
+const MOST_CARDS = 60;
 const MAX = 12 * 1024 * 1024;
 
 const written = (p: Page) => !!(p.strokes.length || p.items?.length || p.pdf);
 
-async function pictures(pages: Page[]): Promise<Blob[]> {
+/** … and which page each of them is */
+async function pictures(pages: Page[]) {
   const out: Blob[] = [];
-  for (const p of pages.filter(written).slice(0, SHOWN)) {
+  const list = pages.map((p, i) => ({ p, n: i + 1 })).filter((x) => written(x.p)).slice(0, SHOWN);
+  for (const { p } of list) {
     const c = await renderPageImage(p, 1300);
     out.push(await new Promise<Blob>((ok, no) => c.toBlob((b) => (b ? ok(b) : no(new Error("Das Heft lässt sich nicht zeigen."))), "image/jpeg", 0.75)));
     c.width = c.height = 0;
   }
-  return out;
+  return { images: out, numbers: list.map((x) => x.n) };
 }
 
 /** Shows a notebook to all friends. What was shown of it before is replaced. */
@@ -32,9 +38,11 @@ export async function publish(notebookId: string, friends: Friend[], before: Pos
   await flushAll();
   const nb = await getNotebook(notebookId);
   if (!nb) throw new Error("Das Heft gibt es nicht mehr.");
-  const images = await pictures(await getPages(nb));
+  const { images, numbers } = await pictures(await getPages(nb));
   if (!images.length) throw new Error("In diesem Heft steht noch nichts.");
-  const preview = await leave(PREVIEW, await pack({ images }));
+  // questions friends can try right away; the ones with pictures of handwriting stay here
+  const cards = (await listCards(notebookId)).filter((c) => c.front && c.back && !c.image).slice(0, MOST_CARDS).map(({ front, back, hint }) => ({ front, back, ...(hint ? { hint } : {}) }));
+  const preview = await leave(PREVIEW, await pack({ images, numbers, cards }));
   const link = await sendLink(notebookId);
   const key = uid();
   const post: Post = {
@@ -44,6 +52,7 @@ export async function publish(notebookId: string, friends: Friend[], before: Pos
     name: "",
     title: nb.title,
     pages: nb.pageIds.length,
+    ...(cards.length ? { cards: cards.length } : {}),
     code: link.code,
     preview: preview.code,
     at: Date.now(),
@@ -52,7 +61,7 @@ export async function publish(notebookId: string, friends: Friend[], before: Pos
     secrets: [link, preview].map(({ code, secret }) => ({ code, secret })),
   };
   const { title, pages, code, at, until } = post;
-  const told = await Promise.allSettled(friends.map((f) => dropNote(f.address, { kind: "post", id: key, title: title.slice(0, 200), pages, code, preview: preview.code, at, until })));
+  const told = await Promise.allSettled(friends.map((f) => dropNote(f.address, { kind: "post", id: key, title: title.slice(0, 200), pages, code, preview: preview.code, at, until, cards: cards.length })));
   if (friends.length && told.every((t) => t.status === "rejected")) {
     await Promise.allSettled(post.secrets!.map(deleteLink));
     throw (told[0] as PromiseRejectedResult).reason;
@@ -68,30 +77,106 @@ export async function takeBack(p: Post, friends: Friend[]) {
   await Promise.allSettled(friends.map((f) => dropNote(f.address, { kind: "unpost", id: p.id.slice(5) })));
 }
 
-export async function like(p: Post) {
-  if (!p.from || p.liked) return;
-  await change([{ ...p, liked: true }]);
-  await dropNote(p.from, { kind: "heart", id: p.id.split(":")[2] }).catch(async (e) => {
-    await change([{ ...p, liked: false }]);
+/** `about`: the page it is about. Saying something else replaces it. */
+export async function say(p: Post, said: Said, about?: number) {
+  if (!p.from) return;
+  await change([{ ...p, liked: undefined, said, about }]);
+  const id = p.id.split(":")[2];
+  await dropNote(p.from, { kind: "heart", id, said, about }, `said:${id}`).catch(async (e) => {
+    await change([p]);
     throw e;
   });
 }
 
-const seen = new Map<string, Promise<string[] | null>>();
-/** Addresses of the pictures; null if they were taken back. */
-export function look(p: Post): Promise<string[] | null> {
+export type Quiz = Pick<Card, "front" | "back" | "hint">;
+export interface Inside {
+  images: string[];
+  /** which page each picture shows */
+  numbers: number[];
+  cards: Quiz[];
+}
+const seen = new Map<string, Promise<Inside | null>>();
+const words = (v: unknown, max: number) => (typeof v === "string" ? v.slice(0, max) : "");
+/** The pictures (as addresses) and questions; null if they were taken back. */
+export function look(p: Post): Promise<Inside | null> {
   let got = seen.get(p.preview);
   if (!got) {
     got = fetchLeft(PREVIEW, p.preview, MAX).then((b) => {
       if (!b) return null;
-      const { images } = unpack(b) as { images?: unknown };
-      // from somebody else: nothing but pictures
-      return (Array.isArray(images) ? images : []).filter((x): x is Blob => x instanceof Blob).slice(0, SHOWN).map((x) => URL.createObjectURL(new Blob([x], { type: "image/jpeg" })));
+      const { images, numbers, cards } = unpack(b) as { images?: unknown; numbers?: unknown; cards?: unknown };
+      // from somebody else: nothing but pictures and text
+      return {
+        images: (Array.isArray(images) ? images : []).filter((x): x is Blob => x instanceof Blob).slice(0, SHOWN).map((x) => URL.createObjectURL(new Blob([x], { type: "image/jpeg" }))),
+        numbers: Array.from({ length: SHOWN }, (_, i) => (Array.isArray(numbers) && Number.isInteger(numbers[i]) ? numbers[i] : i + 1)),
+        cards: (Array.isArray(cards) ? cards : []).slice(0, MOST_CARDS).flatMap((c): Quiz[] => {
+          const [front, back, hint] = [words(c?.front, 5000), words(c?.back, 5000), words(c?.hint, 500)];
+          return front && back ? [{ front, back, ...(hint ? { hint } : {}) }] : [];
+        }),
+      };
     });
     seen.set(p.preview, got);
     got.catch(() => seen.delete(p.preview));
   }
   return got;
+}
+
+// ------------------------------------------------------------------ the garden friends share
+
+export const thisWeek = () => {
+  const today = dayOf(Date.now());
+  return addDays(today, -((parseDay(today).getDay() + 6) % 7));
+};
+export async function ownWeek() {
+  const week = thisWeek();
+  const days = byDay(await (await db()).getAll("sessions"));
+  const list = Array.from({ length: 7 }, (_, i) => days.get(addDays(week, i))?.ms ?? 0);
+  return { week, ms: list.reduce((a, b) => a + b, 0), days: list.filter((x) => x >= 10 * 60_000).length };
+}
+let told = "";
+/** Friends still have a number from here: they have to hear it when one stops, even if that has to wait for a connection. */
+const SHOWN_WEEK = "meganotes.week.v1";
+const shownWeek = (v?: boolean) => {
+  try {
+    if (v === undefined) return !!localStorage.getItem(SHOWN_WEEK);
+    if (v) localStorage.setItem(SHOWN_WEEK, "1");
+    else localStorage.removeItem(SHOWN_WEEK);
+  } catch {
+    /* ignore */
+  }
+  return !!v;
+};
+/** Friends hear how much was learned this week, but only if one wants them to. */
+async function tellWeek() {
+  const { friends, showsWeek } = getFriends();
+  if (!showsWeek) {
+    if (!shownWeek()) return;
+    const r = await Promise.allSettled(friends.map((f) => dropNote(f.address, { kind: "week", off: true }, "week")));
+    if (r.every((x) => x.status === "fulfilled")) shownWeek(false);
+    return;
+  }
+  if (!friends.length) return;
+  const w = await ownWeek();
+  const news = JSON.stringify([w, friends.map((f) => f.address)]);
+  if (news === told) return;
+  told = news;
+  shownWeek(true);
+  const r = await Promise.allSettled(friends.map((f) => dropNote(f.address, { kind: "week", ...w }, "week")));
+  if (r.some((x) => x.status === "rejected")) told = ""; // again next time
+}
+let soon = 0;
+export function startWeek() {
+  const later = (ms: number) => {
+    clearTimeout(soon);
+    soon = window.setTimeout(() => void tellWeek().catch(() => {}), ms);
+  };
+  onSaved((store) => store === "sessions" && later(4000));
+  later(8000);
+  document.addEventListener("visibilitychange", () => document.visibilityState === "visible" && later(4000));
+}
+export async function shareWeek(on: boolean) {
+  await showWeek(on);
+  told = "";
+  await tellWeek();
 }
 
 const LAST = "meganotes.feed.seen.v1";

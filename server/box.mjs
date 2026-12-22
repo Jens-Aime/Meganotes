@@ -6,7 +6,8 @@
 //   GET    /api/box/{id}      without X-Read: is there one? (knocking)
 //                             with X-Read: its notes
 //   PUT    /api/box/{id}      set it up. X-Read: SHA-256 of the reading secret
-//   POST   /api/box/{id}      drop a note in
+//   POST   /api/box/{id}      drop a note in. X-Slot: takes the place of the earlier note with
+//                             the same number, so news that only count once don't pile up
 //   DELETE /api/box/{id}/{n}  throw a note away (X-Read)
 //   DELETE /api/box/{id}      give the box up (X-Read)
 //
@@ -40,6 +41,7 @@ const KEY_LENGTH = 65;
 /** A name that was given up stays empty for a while, so nobody can pose as its old owner. */
 const REST = 180;
 const ID = /^[0-9a-f]{32}$/;
+const SLOT = /^[0-9a-f]{32}$/;
 const HEX = /^[0-9a-f]{64}$/;
 const error = (status, message) => Object.assign(new Error(message), { status, shown: message });
 
@@ -59,6 +61,7 @@ export async function openBoxes(dir, { days = 30, idle = 400, guestIdle = 90 } =
   add("boxes", "guest");
   add("notes", "guest");
   add("notes", "asking");
+  if (!db.prepare("SELECT count(*) AS n FROM pragma_table_info('notes') WHERE name = 'slot'").get().n) db.exec("ALTER TABLE notes ADD COLUMN slot TEXT");
   const q = {
     box: db.prepare("SELECT read, day, guest FROM boxes WHERE id = ?"),
     boxes: db.prepare("SELECT count(*) AS n, coalesce(sum(guest), 0) AS guests FROM boxes"),
@@ -69,7 +72,8 @@ export async function openBoxes(dir, { days = 30, idle = 400, guestIdle = 90 } =
     notes: db.prepare("SELECT n, body FROM notes WHERE box = ? ORDER BY n"),
     all: db.prepare("SELECT count(*) AS n, coalesce(sum(guest), 0) AS guests FROM notes"),
     count: db.prepare("SELECT count(*) AS n, coalesce(sum(asking), 0) AS asking FROM notes WHERE box = ?"),
-    put: db.prepare("INSERT INTO notes (box, body, at, guest, asking) VALUES (?, ?, ?, ?, ?)"),
+    put: db.prepare("INSERT INTO notes (box, body, at, guest, asking, slot) VALUES (?, ?, ?, ?, ?, ?)"),
+    replaced: db.prepare("DELETE FROM notes WHERE box = ? AND slot = ?"),
     take: db.prepare("DELETE FROM notes WHERE box = ? AND n = ?"),
     empty: db.prepare("DELETE FROM notes WHERE box = ?"),
     old: db.prepare("DELETE FROM notes WHERE at <= ?"),
@@ -93,13 +97,14 @@ export async function openBoxes(dir, { days = 30, idle = 400, guestIdle = 90 } =
 
   const owns = (box, key) => !!box && timingSafeEqual(createHash("sha256").update(key).digest(), Buffer.from(box.read, "hex"));
   /** Puts a note into a box, if there is room for it. */
-  const drop = (id, body, known, asking = false) => {
-    if (!body.length) throw error(400, "Ungültige Anfrage.");
+  const drop = (id, body, known, asking = false, slot = null) => {
+    if (!body.length || (slot && !SLOT.test(slot))) throw error(400, "Ungültige Anfrage.");
+    if (slot) q.replaced.run(id, slot);
     const here = q.count.get(id),
       all = q.all.get();
     if (here.n >= MAX_NOTES || (asking && here.asking >= MAX_ASKING)) throw error(507, asking ? "Diese Person hat gerade zu viele Anfragen." : "Dort liegen schon zu viele Hefte.");
     if (all.n >= MAX_ALL || (!known && all.guests >= GUEST_NOTES)) throw error(507, "Der Speicher auf dem Server ist voll.");
-    q.put.run(id, body, Date.now(), known ? 0 : 1, asking ? 1 : 0);
+    q.put.run(id, body, Date.now(), known ? 0 : 1, asking ? 1 : 0, slot);
   };
 
   /** /api/name/…, see above */
@@ -171,7 +176,7 @@ export async function openBoxes(dir, { days = 30, idle = 400, guestIdle = 90 } =
         }
         if (!n && req.method === "POST") {
           if (!mayDrop()) throw error(429, "Bitte versuch es später noch einmal.");
-          drop(id, await readBytes(req, MAX_NOTE), known);
+          drop(id, await readBytes(req, MAX_NOTE), known, false, req.headers["x-slot"] ?? null);
           return send(res, 200, { ok: true });
         }
         if (!["GET", "DELETE"].includes(req.method) || (n && req.method === "GET")) return send(res, 405, { error: "Nicht erlaubt" });

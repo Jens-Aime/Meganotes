@@ -1956,6 +1956,70 @@ z.close()`;
     ok(pen === colors[0], pen);
   },
 
+  async "Lern-Feed: hochwischen, Antwort, Nochmal kommt wieder, ein Ende"(p) {
+    await newNotebook(p, "Vokabeln");
+    await p.evaluate(async () => {
+      const d = await window.__sync.db();
+      const nb = (await d.getAll("notebooks"))[0];
+      for (const [i, [front, back]] of [["dog", "Hund"], ["cat", "Katze"], ["horse", "Pferd"]].entries()) await d.put("cards", { id: "c" + i, notebookId: nb.id, front, back, hint: i ? undefined : "🐶\nwuff", createdAt: i, due: i + 1, interval: 0, ease: 2.5, reps: 0 });
+    });
+    await library(p);
+    await p.click("text=/^Lernen$/");
+    await p.click("text=Lern-Feed");
+    await p.waitForSelector(".reel >> text=dog");
+    const at = async (i) => p.waitForFunction((i) => { const l = document.querySelector(".reels-list"); return Math.abs(l.scrollTop - i * l.clientHeight) < 3; }, i);
+    ok(!(await p.locator(".card-hint, .card-back").count()), "Antwort verraten");
+    await p.click(".reel >> nth=0 >> text=dog");
+    await p.waitForSelector(".reel >> text=Hund");
+    await p.waitForSelector(".reel .card-hint:has-text('wuff')");
+    await p.click(".reel >> nth=0 >> text=Gewusst");
+    await at(1);
+    // passed over without an answer: stays due
+    await p.keyboard.press("ArrowDown");
+    await at(2);
+    await p.keyboard.press("Enter");
+    await p.click(".reel >> nth=2 >> text=Nochmal");
+    await at(3);
+    await p.waitForSelector(".reel >> nth=3 >> text=horse");
+    await p.keyboard.press(" ");
+    await p.click(".reel >> nth=3 >> text=Gewusst");
+    await p.waitForSelector(".reel.end:has-text('1'):has-text('/ 2')");
+    await at(4);
+    await p.click(".reels >> text=Fertig");
+    const cards = await p.evaluate(async () => (await (await window.__sync.db()).getAll("cards")).map((c) => [c.front, c.reps, c.due > Date.now()].join()));
+    ok(cards.join(" ") === "dog,1,true cat,0,false horse,0,false", cards.join(" "));
+    const log = await p.evaluate(async () => (await (await window.__sync.db()).getAll("sessions")).map((x) => x.kind + x.n).join());
+    ok(log === "cards3", "Sitzung: " + log);
+    ok(!(await p.locator(".reels").count()), "bleibt offen");
+  },
+
+  async "Heftnamen: groß auf dem Umschlag, ganze Wörter, nichts abgeschnitten"(p) {
+    await newNotebook(p, "Bio");
+    await library(p);
+    const long = ["Quadratische Funktionen und Parabeln Übungsblatt", "Geschichte: Die Französische Revolution und ihre Folgen für Europa", "Donaudampfschifffahrtsgesellschaftskapitän", "x".repeat(60), "Mathe"];
+    await p.evaluate(async (long) => {
+      const d = await window.__sync.db();
+      const n = (await d.getAll("notebooks"))[0];
+      for (const [i, title] of long.entries()) await d.put("notebooks", { ...n, id: "n" + i, title, updatedAt: Date.now() + i });
+    }, long);
+    await p.reload();
+    await p.waitForSelector(".nb-name >> text=Mathe");
+    for (const width of [1180, 390]) {
+      await p.setViewportSize({ width, height: 820 });
+      const bad = await p.evaluate(() =>
+        [...document.querySelectorAll(".nb-name")].flatMap((e) => {
+          const cut = e.scrollHeight > e.clientHeight + 2 || e.scrollWidth > e.clientWidth + 1;
+          // a word in two lines has two boxes
+          const text = e.firstChild;
+          const split = [...text.data.matchAll(/\p{L}{2,14}(?!\p{L})/gu)].filter((m) => !/\p{L}/u.test(text.data[m.index - 1] ?? "")).some((m) => { const r = document.createRange(); r.setStart(text, m.index); r.setEnd(text, m.index + m[0].length); return r.getClientRects().length > 1; });
+          return cut || split ? [`${text.data.slice(0, 30)} ${cut ? "abgeschnitten" : "getrennt"} ${getComputedStyle(e).fontSize}`] : [];
+        }),
+      );
+      ok(!bad.length, `${width}: ${bad.join("; ")}`);
+    }
+    ok((await titles(p)).includes(long[1]), "Name für Vorlesehilfen fehlt");
+  },
+
   async "Garten: laufende Zeit zählt sofort, am Ende steht eine Pflanze"(p) {
     await p.click("text=/^Lernen$/");
     const garden = p.locator("[aria-label=Garten]");

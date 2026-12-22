@@ -11,7 +11,10 @@ interface Stores {
   grades: Grade;
 }
 const listeners = new Set<(store: string) => void>();
-export const onSaved = (l: (store: string) => void) => void listeners.add(l);
+export const onSaved = (l: (store: string) => void) => {
+  listeners.add(l);
+  return () => void listeners.delete(l);
+};
 const changed = (store: string) => listeners.forEach((l) => l(store));
 
 /** All entries of one kind, always up to date (also when another device changes them). */

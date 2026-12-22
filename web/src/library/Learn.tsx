@@ -7,7 +7,9 @@ import { elapsed, planned, setGoal, start, underWay, useClock } from "../model/t
 import type { Folder, Notebook } from "../model/types";
 import { CardsDialog } from "../ui/Cards";
 import { ClockButton, Ring, StartClock } from "../ui/Clock";
+import { useFriends } from "../model/friends";
 import { Icon } from "../ui/icons";
+import { Reels, reelsOf } from "../ui/Reels";
 import { Exams } from "./Exams";
 import { Garden } from "./Garden";
 import { Grades } from "./Grades";
@@ -28,6 +30,8 @@ export function Learn({ folders, notebooks, onOpen, onFriends }: { folders: Fold
   }, [timer]);
   const [due, setDue] = useState<{ all: number; due: number } | null>(null);
   const [cards, setCards] = useState(false);
+  const { posts } = useFriends();
+  const [reels, setReels] = useState<Awaited<ReturnType<typeof reelsOf>> | null>(null);
   const [week, setWeek] = useState(0);
   const count = () => void listCards().then((c) => setDue({ all: c.length, due: c.filter((x) => x.due <= Date.now()).length }));
   useEffect(() => {
@@ -102,16 +106,21 @@ export function Learn({ folders, notebooks, onOpen, onFriends }: { folders: Fold
       </section>
 
 
-      {!!due?.all && (
-        <button className="panel cards-tile" onClick={() => setCards(true)}>
-          <Icon.cards />
-          <b>{due.due || due.all}</b>
-          <span>{due.due ? (due.due === 1 ? "Karte fällig" : "Karten fällig") : "Karteikarten"}</span>
-          <Icon.chevronRight />
-        </button>
-      )}
-
       <Timetable folders={folders} notebooks={notebooks} onOpen={onOpen} />
+
+      {!!due?.all && (
+        <div className="cards-row">
+          <button className="panel cards-tile" onClick={() => setCards(true)}>
+            <Icon.cards />
+            <b>{due.due || due.all}</b>
+            <span>{due.due ? (due.due === 1 ? "Karte fällig" : "Karten fällig") : "Karteikarten"}</span>
+            <Icon.chevronRight />
+          </button>
+          <button className="panel reels-tile" onClick={() => void listCards().then((c) => reelsOf(c, posts)).then(setReels)}>
+            <Icon.play /> Lern-Feed
+          </button>
+        </div>
+      )}
 
       <Exams folders={folders} notebooks={notebooks} onOpen={onOpen} onFriends={onFriends} />
 
@@ -182,6 +191,7 @@ export function Learn({ folders, notebooks, onOpen, onFriends }: { folders: Fold
         </div>
       </section>
 
+      {reels && <Reels {...reels} notebooks={notebooks} onClose={() => (setReels(null), count())} />}
       {cards && (
         <CardsDialog
           title="Karteikarten"

@@ -14,7 +14,7 @@ function dice(seed: string) {
 const PETALS = ["#e8697d", "#f0a63c", "#8a78e0", "#4d9de0", "#e07fb8"];
 
 /** Drawn upwards from (0, 0). The longer the session, the bigger the plant. */
-function Plant({ s }: { s: Session }) {
+export function Plant({ s }: { s: Session }) {
   const r = dice(s.id);
   const min = s.ms / MIN;
   const petal = PETALS[Math.floor(r() * PETALS.length)];

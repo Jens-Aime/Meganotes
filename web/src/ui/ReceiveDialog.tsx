@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { askHandle, befriend, dismiss, findHandle, knock, readInvitation, useFriends, type Friend, type Note } from "../model/friends";
+import { addCards, listCards } from "../model/cards";
+import type { Quiz } from "../model/feed";
 import { cleanHandle } from "../model/names";
 import { ownHeft, takeHeft, type Heft } from "../model/heft";
 import { fetchLink, linkFor } from "../model/links";
@@ -17,6 +19,8 @@ export interface Arrival {
   code?: string;
   /** invitation to a shared notebook */
   room?: string;
+  /** flashcards that come with a notebook from the feed */
+  cards?: Quiz[];
   heft?: Heft;
   friend?: Friend;
   /** the note it came with */
@@ -97,6 +101,11 @@ export function ReceiveDialog({ arrival, onOpen, onClose }: { arrival: Arrival; 
     run(async () => {
       const { id, page } = await takeHeft(heft!, { separate, folderId: arrival.folderId ?? null });
       if (arrival.note) dismiss(arrival.note);
+      if (arrival.cards?.length) {
+        // only those that aren't there yet, should it be taken twice
+        const have = new Set((await listCards(id)).map((c) => `${c.front}\n${c.back}`));
+        await addCards(id, arrival.cards.filter((c) => !have.has(`${c.front}\n${c.back}`)));
+      }
       onOpen(id, page);
     });
   const paste = async () => {

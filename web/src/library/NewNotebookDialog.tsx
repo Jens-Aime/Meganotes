@@ -1,3 +1,4 @@
+import { CoverTitle } from "../ui/Title";
 import { useState } from "react";
 import { calendarName, isCalendar } from "../ink/calendar";
 import { COVER_COLORS, PAPER_COLORS, type OwnPaper } from "../model/types";
@@ -39,7 +40,7 @@ export function NewNotebookDialog({
         <div className="new-nb-preview">
           <div className="nb-cover big" style={{ background: cover }}>
             <div className="nb-spine" />
-            <div className="nb-label">{title || name}</div>
+            <CoverTitle title={title || name} />
           </div>
         </div>
         <div className="new-nb-form">

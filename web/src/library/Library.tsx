@@ -26,6 +26,7 @@ import { errorText, hasKey } from "../tutor/ai";
 import { joinSpace } from "../model/spaces";
 import { lastLook } from "../model/feed";
 import { Social } from "../ui/Feed";
+import { CoverTitle } from "../ui/Title";
 import { SpaceDialog } from "../ui/Spaces";
 import { accept, dismiss, useFriends, type Note } from "../model/friends";
 import { readHeft } from "../model/heft";
@@ -635,13 +636,13 @@ export function Library({
         ) : (
           <div className="nb-cover" style={{ background: nb.cover }}>
             <div className="nb-spine" />
-            <div className="nb-label">{nb.title}</div>
+            <CoverTitle title={nb.title} />
           </div>
         )}
         {picked && <i className="grid-check">{picked.has(nb.id) ? "✓" : ""}</i>}
       </button>
-      <div className="nb-meta">
-        <div className="nb-title">{nb.title}</div>
+      <div className={"nb-meta" + (faces.of.has(nb.id) ? "" : " low")}>
+        <div className={"nb-title" + (faces.of.has(nb.id) ? "" : " on-cover")}>{nb.title}</div>
         <button
           className="icon-btn small"
           disabled={!!picked}
@@ -661,7 +662,7 @@ export function Library({
           <span className="nb-folder">{folders.find((f) => f.id === nb.folderId)?.name ?? ""}</span>
         ) : (
           <>
-            {new Date(nb.updatedAt).toLocaleDateString("de-DE", { day: "numeric", month: "short", year: "numeric" })} ·{" "}
+            {new Date(nb.updatedAt).toLocaleDateString("de-DE", { day: "numeric", month: "short", ...(new Date(nb.updatedAt).getFullYear() === new Date().getFullYear() ? {} : { year: "numeric" }) })} ·{" "}
             {nb.pageIds.length} {nb.pageIds.length === 1 ? "Seite" : "Seiten"}
           </>
         )}
@@ -931,7 +932,7 @@ export function Library({
         )}
         {space && <SpaceDialog id={space} onClose={() => setSpace(null)} onFriends={() => onReceive({ tab: "scan" })} />}
         {notebooks === null ? null : social ? (
-          <Social notebooks={all} space={space} onSpace={setSpace} onAdd={(tab) => onReceive({ tab })} onTake={(code) => onReceive({ code, folderId: null })} />
+          <Social notebooks={all} space={space} onSpace={setSpace} onAdd={(tab) => onReceive({ tab })} onTake={(code, cards) => onReceive({ code, cards, folderId: null })} />
         ) : studying ? (
           <Learn folders={folders} notebooks={all} onOpen={onOpen} onFriends={() => onReceive({ tab: "me" })} />
         ) : trash ? (

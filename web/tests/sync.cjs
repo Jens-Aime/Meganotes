@@ -1975,6 +1975,13 @@ const tests = {
     ok(Math.abs((await left(c, "Du")) - (await left(a, "Du"))) < 4, "Uhren laufen auseinander");
     const head = await c.evaluate(() => JSON.parse(localStorage.getItem("meganotes.timer.v1")).timer.head);
     ok(head > 9.9 * 60_000 && head < 10.5 * 60_000, "vorher Gelerntes zählt mit: " + head);
+    // puts the iPad away while the clock is running: still there until the round is over
+    const hide = (p, on) => p.evaluate((on) => { Object.defineProperty(document, "visibilityState", { configurable: true, get: () => (on ? "hidden" : "visible") }); document.dispatchEvent(new Event("visibilitychange")); }, on);
+    await hide(c, true);
+    await a.waitForFunction(() => window.__spaces()[0].seats.some((x) => x.name === "Mia" && x.until > Date.now() + 5 * 60_000));
+    await hide(c, false);
+    await a.waitForFunction(() => window.__spaces()[0].seats.some((x) => x.name === "Mia" && x.until <= Date.now()));
+    await c.waitForSelector(".seat[aria-label='Lena lernt']");
     // a sign: on the desk, or as a message while writing
     await c.click(".seat[aria-label='Lena lernt'] button");
     await c.click(".signs-row button:has-text('🔥')");
@@ -2058,6 +2065,14 @@ const tests = {
     await write(a, 200, 250);
     await a.waitForFunction(() => window.__engine.pages[1].strokes.length === 1);
     await saved(a);
+    await a.click("[aria-label=Mehr]");
+    await a.click(".menu >> text=Karteikarten");
+    await a.click("text=Neue Karte");
+    await a.fill("[placeholder='Frage oder Begriff']", "Was ist f?");
+    await a.fill("[placeholder=Antwort]", "Eine Funktion");
+    await a.click("text=Sichern");
+    await a.waitForSelector(".card-list >> text=Was ist f?");
+    await a.click(".dialog >> text=Fertig");
     await a.click("[aria-label=Exportieren]");
     await a.click(".menu >> text=Heft senden");
     await a.click("text=Allen Freunden zeigen");
@@ -2070,12 +2085,25 @@ const tests = {
     await c.click("text=/^Freunde$/ >> nth=0");
     await c.waitForSelector(".feed li:has-text('Ableitungen'):has-text('Lena')");
     await c.waitForFunction(() => { const l = [...document.querySelectorAll(".feed-pages img")]; return l.length === 2 && l.every((i) => i.complete && i.naturalWidth > 500); });
-    await c.click("[aria-label='Gefällt mir']");
-    await c.waitForSelector(".heart.on");
+    // liked first, then rather: this page I don't understand
+    await c.click(".say >> text=Gefällt mir");
+    await c.waitForSelector(".say .on:has-text('Gefällt mir')");
+    await c.evaluate(() => { const b = document.querySelector(".feed-pages"); b.scrollLeft = b.clientWidth; });
+    await c.waitForFunction(() => document.querySelectorAll(".feed-dots i")[1].className === "on");
+    await c.click(".say >> text=Verstehe ich nicht");
+    await c.waitForSelector(".say .on:has-text('S. 2')");
     await library(a);
     await a.click("text=/^Freunde$/ >> nth=0");
     await post(a);
-    await a.waitForSelector(".feed li .heart.on:has-text('Mia')");
+    await a.waitForSelector(".said .stuck:has-text('Mia · Seite 2')");
+    eq(await a.locator(".said li").count(), 1, "alte Reaktion bleibt stehen");
+    // the cards of the notebook come as a small quiz
+    await c.click(".feed-foot >> text=1 Karte");
+    await c.waitForSelector(".reel:has-text('Was ist f?')");
+    await c.keyboard.press(" ");
+    await c.click(".reel >> text=Gewusst");
+    await c.waitForSelector(".reel.end:has-text('/ 1')");
+    await c.click(".reels >> text=Fertig");
     // the other own device shows the same
     await settle(a, a2);
     await a2.click("text=/^Freunde$/ >> nth=0");
@@ -2084,6 +2112,7 @@ const tests = {
     await c.click(".feed >> text=Übernehmen");
     await c.click(".dialog button:has-text('Öffnen')");
     await c.waitForFunction(() => window.__engine?.pages.length === 2 && window.__engine.pages[0].strokes.length === 1);
+    eq(await c.evaluate(async () => (await (await window.__sync.db()).getAll("cards")).map((x) => x.front + x.back).join()), "Was ist f?Eine Funktion", "Karten nicht mit übernommen");
     await library(c);
     await c.click("text=/^Freunde$/ >> nth=0");
     // shown once more: the new one takes the place of the old one
@@ -2091,7 +2120,25 @@ const tests = {
     await a.click(".pick-books >> text=Ableitungen");
     await a.waitForSelector(".dialog", { state: "detached" });
     await post(c);
-    await c.waitForFunction(() => document.querySelectorAll(".feed > li").length === 1 && !document.querySelector(".heart.on"));
+    await c.waitForFunction(() => document.querySelectorAll(".feed > li").length === 1 && !document.querySelector(".say .on"));
+    // the garden: only who takes part sees and is seen
+    const learn = (p, min) => p.evaluate(async (ms) => (await window.__sync.db()).put("sessions", { id: "s" + ms, kind: "focus", at: Date.now(), ms }), min * 60_000);
+    await learn(a, 90);
+    await learn(c, 30);
+    await a.click(".shared-garden >> text=Mitmachen");
+    await a.waitForSelector(".shared-garden li:has-text('1 Std. 30 Min.')");
+    eq(await a.locator(".shared-garden li").count(), 1, "Mia macht noch gar nicht mit");
+    await c.click(".shared-garden >> text=Mitmachen");
+    await post(c);
+    await c.waitForSelector(".shared-garden li:has-text('Lena'):has-text('1 Std. 30 Min.')");
+    await c.waitForSelector(".shared-garden header:has-text('2 Std.')");
+    await post(a);
+    await a.waitForSelector(".shared-garden li:has-text('Mia'):has-text('30 Min.')");
+    await c.click(".shared-garden >> text=Nicht mehr mitmachen");
+    await c.waitForSelector(".shared-garden >> text=Mitmachen");
+    await c.waitForTimeout(400);
+    await post(a);
+    await a.waitForFunction(() => document.querySelectorAll(".shared-garden li").length === 1);
     // somebody who isn't a friend sees nothing, whatever they send is thrown away
     await post(x);
     eq(await x.locator(".feed > li").count(), 0, "Fremde sehen das Heft");
