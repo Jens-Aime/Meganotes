@@ -903,7 +903,9 @@ const tests = {
     await a.click("[aria-label=Rückgängig]");
     await Promise.all([count(a, 3), count(c, 3)]);
     const ys = (p) => p.evaluate(() => window.__engine.pages[0].strokes.map((x) => Math.round(x.points[0][1])).sort((x, y) => x - y));
-    eq(await ys(c), await ys(a), "verschiedene Striche");
+    // a packet from before may still bring it back for a moment; the next one takes it away for good
+    await roomSettle(a, c);
+    eq([(await ys(a)).length, await ys(c)], [3, await ys(a)], "verschiedene Striche");
     await a.click("[aria-label=Wiederholen]");
     await Promise.all([count(a, 4), count(c, 4)]);
     // written and taken back before it was saved: no ghost stays

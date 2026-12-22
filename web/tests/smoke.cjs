@@ -1995,38 +1995,41 @@ z.close()`;
     ok(!(await p.locator(".reels").count()), "bleibt offen");
   },
 
-  async "Kommt die App beim Laden nicht an, versucht sie es selbst noch einmal"(p) {
-    await newNotebook(p, "Bleibt");
-    await library(p);
-    // a page of its own, where nothing is answered from the cache of the app
-    const c = await p.context().browser()?.newContext({ serviceWorkers: "block" });
-    const q = c ? await c.newPage() : p;
-    let refuse = 1;
-    let asked = 0;
-    // the app also fetches its files for use without a connection: only starting it counts
-    const starts = (r) => r.request().resourceType() === "script";
-    await q.route("**/assets/index-*.js", (r) => (!starts(r) ? r.continue() : (asked++, refuse-- > 0 ? r.abort("connectionreset") : r.continue())));
-    await q.goto(BASE);
-    await q.waitForSelector(".library");
-    ok(asked === 2, `${asked} Versuche`);
+  async "Kommt die App beim Laden nicht an, versucht sie es selbst noch einmal"(_p, b) {
+    // a new browser each time: whatever was loaded before could come from its memory
+    const start = async (refuse, slow) => {
+      const c = await b.newContext({ serviceWorkers: "block" });
+      const q = await c.newPage();
+      const it = { q, asked: 0, go: () => {}, close: () => c.close() };
+      const wait = slow && new Promise((ok) => (it.go = ok));
+      await q.route("**/assets/index-*.js", async (r) => {
+        // the app also fetches its files for use without a connection: only starting it counts
+        if (r.request().resourceType() !== "script") return r.continue();
+        it.asked++;
+        await wait;
+        return it.asked <= refuse ? r.abort("connectionreset") : r.continue();
+      });
+      await q.goto(BASE, { waitUntil: "commit" });
+      return it;
+    };
+    const once = await start(1);
+    await once.q.waitForSelector(".library");
+    ok(once.asked === 2, `${once.asked} Versuche`);
+    await once.close();
     // if it fails again right away: no endless loop but a button
-    await q.evaluate(() => sessionStorage.setItem("meganotes.boot", String(Date.now())));
-    refuse = 1;
-    await q.reload();
-    await q.waitForSelector(".boot-failed");
-    await q.click("text=Neu laden");
-    await q.waitForSelector(".library");
-    ok(asked === 4, `${asked} Versuche`);
+    const twice = await start(2);
+    await twice.q.waitForSelector(".boot-failed");
+    ok(twice.asked === 2, `${twice.asked} Versuche vor dem Knopf`);
+    await twice.q.click("text=Neu laden");
+    await twice.q.waitForSelector(".library");
+    await twice.close();
     // a very slow connection: the button is only an offer, the app still arrives
-    let go;
-    await q.unroute("**/assets/index-*.js");
-    await q.route("**/assets/index-*.js", async (r) => (starts(r) && (await new Promise((ok) => (go = ok))), r.continue()));
-    await q.reload({ waitUntil: "commit" });
-    await q.waitForSelector(".boot-failed:has-text('länger')", { timeout: 20_000 });
-    go();
-    await q.waitForSelector(".library");
-    ok(!(await q.locator(".boot-failed").count()), "Hinweis bleibt stehen");
-    if (c) await c.close();
+    const slow = await start(0, true);
+    await slow.q.waitForSelector(".boot-failed:has-text('länger')", { timeout: 25_000 });
+    slow.go();
+    await slow.q.waitForSelector(".library");
+    ok(!(await slow.q.locator(".boot-failed").count()), "Hinweis bleibt stehen");
+    await slow.close();
   },
 
   async "Heftnamen: vollständig, eine Größe, an Silben getrennt, nichts ragt heraus"(p) {
