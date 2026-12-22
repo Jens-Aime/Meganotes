@@ -8,6 +8,8 @@ export interface Account {
   signedIn: boolean;
   /** the server can keep devices in step */
   sync: boolean;
+  /** a code is set on the server, but it is too short to count */
+  codeShort?: boolean;
   /** how many syncs exist there already (known once signed in) */
   vaults?: number;
 }
@@ -51,7 +53,7 @@ export async function refreshAccount() {
     const r = await fetch("./api/status", { cache: "no-store" });
     if (!r.ok || !r.headers.get("content-type")?.includes("json")) return;
     const s = await r.json();
-    setAccount({ available: !!s.ai, signedIn: !!s.signedIn, sync: !!s.sync, vaults: s.vaults });
+    setAccount({ available: !!s.ai, signedIn: !!s.signedIn, sync: !!s.sync, codeShort: !!s.codeShort, vaults: s.vaults });
   } catch {
     /* offline: keep what we know */
   }

@@ -283,6 +283,12 @@ export const Icon = {
       <path d="M12 11v6M9.5 14.5L12 17l2.5-2.5" />
     </I>
   ),
+  lock: () => (
+    <I>
+      <rect x="5" y="11" width="14" height="9" rx="2" />
+      <path d="M8 11V8a4 4 0 0 1 8 0v3" />
+    </I>
+  ),
   zoomFit: () => (
     <I>
       <path d="M4 9V5a1 1 0 011-1h4M15 4h4a1 1 0 011 1v4M20 15v4a1 1 0 01-1 1h-4M9 20H5a1 1 0 01-1-1v-4" />

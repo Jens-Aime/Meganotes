@@ -322,7 +322,8 @@ export function Editor({
         : { ...t, fingerDraw: settings.fingerDraw, shapeHold: settings.shapeHold },
     );
     engineRef.current?.setDarkDesk(settings.darkDesk);
-  }, [settings.fingerDraw, settings.darkDesk, settings.shapeHold]);
+    if (engineRef.current) engineRef.current.zoomLocked = settings.zoomLock;
+  }, [settings.fingerDraw, settings.darkDesk, settings.shapeHold, settings.zoomLock]);
 
   // changes from another device while the notebook is open
   useEffect(
@@ -1022,6 +1023,14 @@ export function Editor({
       onClick: () => setTplPopover(new DOMRect(window.innerWidth - 300, 60, 280, 0)),
     },
     { label: "An Breite anpassen", icon: <Icon.zoomFit />, onClick: () => engineRef.current?.fitWidth() },
+    {
+      label: settings.zoomLock ? "Zoom freigeben" : "Zoom festhalten",
+      icon: <Icon.lock />,
+      onClick: () => {
+        updateSettings({ zoomLock: !settings.zoomLock });
+        flash(settings.zoomLock ? "Zoomen geht wieder mit zwei Fingern." : "Der Zoom bleibt jetzt, wie er ist.");
+      },
+    },
     { label: "Einstellungen", icon: <Icon.settings />, onClick: onOpenSettings },
     ...(onSpare ? [] : [{ label: "Seite löschen", icon: <Icon.trash />, danger: true, onClick: () => void removePage(current) }]),
   ];

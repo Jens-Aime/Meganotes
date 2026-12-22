@@ -5,6 +5,7 @@
 
 import type { Page, PageItem, PenKind, Point, Stroke, TapeItem, TextItem, TutorMark } from "../model/types";
 import { uid } from "../model/ids";
+import { HAND_SLOP, HAND_TAPS, logInput, nearHand, PALM, PEN_BUSY, PEN_RECENT, PINCH_SLOP, restZoom, type Sample, SLOP, speed } from "./gestures";
 import { drawLiveStroke, drawStrokes, drawTemplate, isDark } from "../ink/render";
 import { drawPageContent, renderBase, renderInk } from "../ink/pageRender";
 import { connected, hitStroke, strokeBBox, strokeCrossed, strokeInLasso, unionBBox, pointInPolygon, type BBox } from "../ink/geometry";
@@ -100,6 +101,9 @@ const PAD = 28; // px around the document
 const MAX_CACHE = 6;
 const DESK = "#e8e6e1";
 const DESK_DARK = "#1c1d20";
+/** pointer id for a pencil taken over from the touch events */
+const RESCUED = -77;
+const DRAWING = new Set(["pen", "highlighter", "eraser", "laser", "fade"]);
 const HANDLE = 16; // px, scale handle radius
 
 function snap(p: Page): Snap {
@@ -174,17 +178,21 @@ export class NoteEngine {
   private editingId: string | null = null;
 
   // input state
-  private touches = new Map<number, { x: number; y: number }>();
+  private touches = new Map<number, { x: number; y: number; slop: number; hand: boolean }>();
   private gesture: null | {
     kind: "pan" | "pinch";
+    /** the page follows only after a clear movement; until then nothing happens */
+    panning: boolean;
+    zooming: boolean;
+    slop: number;
+    /** a mostly straight movement stays straight */
+    axis: "x" | "y" | null;
     zoom0: number;
     offX0: number;
     offY0: number;
     d0: number;
     m0: { x: number; y: number };
-    last: { x: number; y: number; t: number };
-    vx: number;
-    vy: number;
+    samples: Sample[];
     moved: number;
   } = null;
   private inertiaRaf = 0;
@@ -229,8 +237,18 @@ export class NoteEngine {
   private cursor: null | { x: number; y: number; r: number } = null;
   private lastLiveDraw = 0;
   private taping: null | { pointerId: number; pageId: string; x: number; y: number; x2: number; y2: number } = null;
-  /** time of the last pencil contact, to tell a resting palm from a gesture */
+  /** time and place of the last pencil contact, to tell the writing hand from a gesture */
   private penAt = -1e9;
+  private penPos = { x: 0, y: 0 };
+  /** the pencil touches the screen */
+  private penDown = false;
+  /** the pencil is on the screen but nothing is drawn (system cancelled it, or it started beside the page) */
+  private penLost = false;
+  /** the page can be moved, but not zoomed */
+  zoomLocked = false;
+  private zoomAnim = 0;
+  private zoomTimer = 0;
+  private zoomHint = document.createElement("div");
   private multi: null | { fingers: number; t: number } = null;
   /** sharp rendering of the visible part of a PDF page while zoomed in */
   private detail: null | { pageId: string; zoom: number; region: BBox; canvas: HTMLCanvasElement } = null;
@@ -256,6 +274,8 @@ export class NoteEngine {
       host.appendChild(c);
     }
     this.over.style.touchAction = "none";
+    this.zoomHint.className = "zoom-hint";
+    host.appendChild(this.zoomHint);
     this.mctx = this.main.getContext("2d")!;
     // desynchronized: lower latency where supported (ignored elsewhere)
     this.octx = (this.over.getContext("2d", { desynchronized: true }) ?? this.over.getContext("2d"))!;
@@ -271,7 +291,10 @@ export class NoteEngine {
     cancelAnimationFrame(this.raf);
     cancelAnimationFrame(this.overlayRaf);
     cancelAnimationFrame(this.inertiaRaf);
+    cancelAnimationFrame(this.zoomAnim);
+    clearTimeout(this.zoomTimer);
     this.unbind?.();
+    this.zoomHint.remove();
     this.main.remove();
     this.over.remove();
     this.cache.clear();
@@ -430,6 +453,8 @@ export class NoteEngine {
 
   private resize() {
     const r = this.host.getBoundingClientRect();
+    const atFit = this.fitted && r.width > 0 && r.width !== this.vw && Math.abs(this.zoom / this.fitZoom() - 1) < 0.01;
+    const top = -this.offY / this.zoom;
     this.dpr = Math.min(window.devicePixelRatio || 1, 3);
     this.vw = r.width;
     this.vh = r.height;
@@ -438,15 +463,63 @@ export class NoteEngine {
       c.height = Math.max(1, Math.round(r.height * this.dpr));
     }
     if (!this.fitted && this.pages.length) this.fitWidth();
+    else if (atFit) {
+      // turned the iPad or opened a side panel: still fits, still the same place
+      this.zoom = this.fitZoom();
+      this.offY = -top * this.zoom;
+      this.scheduleIdle();
+    }
     this.clampView();
     this.requestRender();
     this.drawOverlay();
   }
 
+  /** the zoom at which the page fills the width: 100 % */
+  private fitZoom() {
+    return Math.max(0.2, Math.min((this.vw - PAD * 2) / this.docW, 2.2));
+  }
+
+  /** Limits, and rest at 100 %, 150 % … */
+  private calmZoom(z: number) {
+    const fit = this.fitZoom();
+    return restZoom(Math.max(fit * 0.5, Math.min(Math.max(6, fit * 3), z)), fit);
+  }
+
+  private showZoom(at: number | null) {
+    const h = this.zoomHint;
+    h.textContent = `${Math.round((this.zoom / this.fitZoom()) * 100)} %`;
+    // the iPad cannot tap back, so coming to rest is something to see
+    h.className = "zoom-hint on" + (at ? " rest" : "");
+    clearTimeout(this.zoomTimer);
+    this.zoomTimer = window.setTimeout(() => (h.className = "zoom-hint"), 900);
+  }
+
+  /** Glide to a zoom, keeping the given screen point where it is. */
+  private glideTo(zoom: number, cx: number, cy: number) {
+    const from = this.zoom;
+    const px = (cx - this.offX) / from;
+    const py = (cy - this.offY) / from;
+    const t0 = performance.now();
+    cancelAnimationFrame(this.zoomAnim);
+    const step = () => {
+      const k = Math.min(1, (performance.now() - t0) / 180);
+      this.zoom = from + (zoom - from) * (1 - (1 - k) ** 3);
+      this.offX = cx - px * this.zoom;
+      this.offY = cy - py * this.zoom;
+      this.clampView();
+      this.requestRender();
+      this.requestOverlay();
+      this.showZoom(k === 1 ? 1 : null);
+      if (k < 1) this.zoomAnim = requestAnimationFrame(step);
+      else this.scheduleIdle();
+    };
+    this.interacting = true;
+    step();
+  }
+
   fitWidth() {
     if (!this.vw) return;
-    const z = (this.vw - PAD * 2) / this.docW;
-    this.zoom = Math.max(0.2, Math.min(z, 2.2));
+    this.zoom = this.fitZoom();
     const ci = this.fitted ? this.currentIndex() : 0;
     this.fitted = true;
     this.offY = PAD - (this.layout[ci]?.y ?? 0) * this.zoom;
@@ -1311,6 +1384,7 @@ export class NoteEngine {
     };
     const wheel = (e: WheelEvent) => this.onWheel(e);
     const prevent = (e: Event) => e.preventDefault();
+    const touch = (e: TouchEvent) => (e.preventDefault(), this.rescuePen(e));
     el.addEventListener("pointerdown", down, opts);
     el.addEventListener("pointermove", move, opts);
     el.addEventListener("pointerup", up, opts);
@@ -1318,7 +1392,14 @@ export class NoteEngine {
     el.addEventListener("pointerleave", leave);
     el.addEventListener("wheel", wheel, opts);
     el.addEventListener("touchstart", prevent, opts);
-    el.addEventListener("touchmove", prevent, opts);
+    el.addEventListener("touchmove", touch, opts);
+    el.addEventListener("touchend", touch, opts);
+    el.addEventListener("touchcancel", touch, opts);
+    // the hand may also lie on the toolbar or the page list while writing
+    const guard = (e: TouchEvent) => {
+      if (this.writing && !el.contains(e.target as Node) && (e.changedTouches[0] as Touch & { touchType?: string })?.touchType !== "stylus") e.preventDefault();
+    };
+    document.addEventListener("touchstart", guard, { capture: true, passive: false });
     el.addEventListener("gesturestart", prevent, opts);
     el.addEventListener("contextmenu", prevent, opts);
     this.unbind = () => {
@@ -1329,7 +1410,10 @@ export class NoteEngine {
       el.removeEventListener("pointerleave", leave);
       el.removeEventListener("wheel", wheel);
       el.removeEventListener("touchstart", prevent);
-      el.removeEventListener("touchmove", prevent);
+      el.removeEventListener("touchmove", touch);
+      el.removeEventListener("touchend", touch);
+      el.removeEventListener("touchcancel", touch);
+      document.removeEventListener("touchstart", guard, { capture: true });
       el.removeEventListener("gesturestart", prevent);
       el.removeEventListener("contextmenu", prevent);
     };
@@ -1350,28 +1434,96 @@ export class NoteEngine {
 
   private isDrawPointer(e: PointerEvent) {
     if (e.pointerType === "pen" || e.pointerType === "mouse") return true;
-    return this.tools.fingerDraw && this.touches.size === 0 && !this.gesture;
+    // with "draw with the finger" on, the hand holding a pencil must not draw either
+    return this.tools.fingerDraw && this.touches.size === 0 && !this.gesture && performance.now() - this.penAt > PEN_RECENT * 2;
+  }
+
+  private note(what: string, e: { pointerType: string; pointerId: number; width?: number }) {
+    logInput(`${(performance.now() / 1000).toFixed(2)} ${what} ${e.pointerType} #${e.pointerId} ${Math.round(e.width ?? 0)}px${this.touches.size ? ` t${this.touches.size}` : ""}`);
+  }
+
+  /**
+   * Safari sometimes cancels the pencil because of the hand, although it is still writing.
+   * The plain touch events go on, so take it up from there instead of losing the rest.
+   */
+  private rescuePen(e: TouchEvent) {
+    if (!this.penLost && !this.busyWith(RESCUED)) return;
+    const pen = [...e.changedTouches].find((t) => (t as Touch & { touchType?: string }).touchType === "stylus");
+    if (!pen) return;
+    const ends = e.type !== "touchmove";
+    const like = {
+      pointerId: RESCUED,
+      pointerType: "pen",
+      button: 0,
+      buttons: ends ? 0 : 1,
+      pressure: pen.force || 0.4,
+      width: 1,
+      height: 1,
+      clientX: pen.clientX,
+      clientY: pen.clientY,
+      timeStamp: e.timeStamp,
+      preventDefault() {},
+    } as unknown as PointerEvent;
+    if (this.busyWith(RESCUED)) {
+      if (ends) this.onUp(like, e.type === "touchcancel");
+      else this.onMove(like);
+    } else if (!ends && this.canTakeUp(this.local(pen))) {
+      this.note("weiter", like);
+      this.onDown(like);
+    }
+    // stays "lost" for the pointer events until the pencil really comes down again
+    this.penLost = !ends;
+  }
+
+  /** A pencil already on the screen may start here (it slid onto the page, or was cancelled). */
+  private canTakeUp(p: { x: number; y: number }) {
+    return !this.active && !this.reading && DRAWING.has(this.tools.tool) && !!this.hitPage(p.x, p.y);
+  }
+
+  /** The pencil is on the screen right now (and we did not just miss that it left). */
+  private get writing() {
+    return this.penDown && performance.now() - this.penAt < 3000;
+  }
+
+  /** pointers that are drawing, erasing, dragging … */
+  private get busy() {
+    return [this.live, this.erasing, this.lasso, this.dragSel, this.taping, this.ephLive, this.shaping?.drag].flatMap((x) => (x ? [x.pointerId] : []));
+  }
+  private busyWith(id: number) {
+    return this.busy.includes(id);
   }
 
   private onDown(e: PointerEvent) {
     e.preventDefault();
     cancelAnimationFrame(this.inertiaRaf);
+    cancelAnimationFrame(this.zoomAnim);
+    this.note("ab", e);
     const p = this.local(e);
     const now = performance.now();
     if (e.pointerType === "pen") {
+      // The pencil always wins. If something is still open (its end never arrived, or a finger
+      // is dragging), finish that first and keep what was written.
+      for (const id of this.busy) this.onUp({ pointerId: id, pointerType: this.touches.has(id) ? "touch" : "pen", clientX: e.clientX, clientY: e.clientY } as PointerEvent, true);
       this.cb.onPenDetected();
       this.penAt = now;
+      this.penPos = p;
+      this.penDown = true;
+      this.penLost = false;
       // a palm that was already resting must not move the page while writing
       this.touches.clear();
       this.gesture = this.multi = null;
       this.interacting = false;
     }
+    let hand = false;
     if (e.pointerType === "touch") {
-      // palm: pencil in use, or a contact much larger than a fingertip
-      if (this.active && !this.tools.fingerDraw) return;
-      if (now - this.penAt < 250 || Math.max(e.width, e.height) > 80) return;
+      // the hand: pencil in use, or a contact much larger than a fingertip
+      if (this.writing || (this.active && !this.tools.fingerDraw)) return;
+      if (now - this.penAt < PEN_BUSY || Math.max(e.width, e.height) > PALM) return;
+      hand = now - this.penAt < PEN_RECENT && nearHand(this.penPos, p.x, p.y);
       if (!this.touches.size || !this.multi) this.multi = { fingers: 1, t: now };
       else this.multi.fingers = Math.max(this.multi.fingers, this.touches.size + 1);
+      // right after writing, beside the pencil: only a big movement counts, and nothing is grabbed
+      if (hand) return this.startGesture(e, p, true);
     }
 
     if (this.reading || (e.pointerType === "mouse" && e.button !== 0)) {
@@ -1399,13 +1551,13 @@ export class NoteEngine {
       this.capture(e.pointerId);
       this.tap = { pointerId: e.pointerId, x: p.x, y: p.y, t: performance.now() };
       this.startTool(e, p);
-      if (e.pointerType === "touch") this.touches.set(e.pointerId, p);
+      if (e.pointerType === "touch") this.touches.set(e.pointerId, { ...p, slop: SLOP, hand });
       return;
     }
     this.startGesture(e, p);
   }
 
-  private startGesture(e: PointerEvent, p: { x: number; y: number }) {
+  private startGesture(e: PointerEvent, p: { x: number; y: number }, hand = false) {
     // a second finger arrived while finger-drawing: abandon the stroke, start pinch
     if (this.live && e.pointerType === "touch") {
       clearTimeout(this.live.holdTimer);
@@ -1413,8 +1565,8 @@ export class NoteEngine {
       this.requestOverlay();
     }
     this.capture(e.pointerId);
-    this.touches.set(e.pointerId, p);
-    this.tap = this.touches.size === 1 ? { pointerId: e.pointerId, x: p.x, y: p.y, t: performance.now() } : null;
+    this.touches.set(e.pointerId, { ...p, slop: e.pointerType === "mouse" ? 3 : hand ? HAND_SLOP : SLOP, hand });
+    this.tap = this.touches.size === 1 && !(hand && performance.now() - this.penAt < HAND_TAPS) ? { pointerId: e.pointerId, x: p.x, y: p.y, t: performance.now() } : null;
     this.beginGesture();
   }
 
@@ -1424,21 +1576,73 @@ export class NoteEngine {
       this.gesture = null;
       return;
     }
-    const m = pts.length > 1 ? { x: (pts[0].x + pts[1].x) / 2, y: (pts[0].y + pts[1].y) / 2 } : pts[0];
+    const m = pts.length > 1 ? { x: (pts[0].x + pts[1].x) / 2, y: (pts[0].y + pts[1].y) / 2 } : { x: pts[0].x, y: pts[0].y };
     const d = pts.length > 1 ? Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y) : 1;
     this.gesture = {
       kind: pts.length > 1 ? "pinch" : "pan",
+      panning: false,
+      zooming: false,
+      slop: Math.max(...pts.slice(0, 2).map((t) => t.slop)),
+      axis: null,
       zoom0: this.zoom,
       offX0: this.offX,
       offY0: this.offY,
       d0: d,
       m0: m,
-      last: { x: m.x, y: m.y, t: performance.now() },
-      vx: 0,
-      vy: 0,
+      samples: [],
       moved: this.gesture?.moved ?? 0,
     };
+  }
+
+  /** Two fingers or one: move the page, but only for movements that are meant. */
+  private moveGesture() {
+    const pts = [...this.touches.values()];
+    const g = this.gesture!;
+    const two = g.kind === "pinch" && pts.length > 1;
+    const m = two ? { x: (pts[0].x + pts[1].x) / 2, y: (pts[0].y + pts[1].y) / 2 } : { x: pts[0].x, y: pts[0].y };
+    const d = two ? Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y) : 1;
+    const dx = m.x - g.m0.x;
+    const dy = m.y - g.m0.y;
+    if (!g.panning) g.moved = Math.max(g.moved, Math.hypot(dx, dy), two ? Math.abs(d - g.d0) : 0);
+    // whichever starts, starts from here: no jump by the distance it took to notice
+    const restart = () => Object.assign(g, { zoom0: this.zoom, offX0: this.offX, offY0: this.offY, m0: m });
+    if (two && !g.zooming && !this.zoomLocked) {
+      // someone who is already scrolling with two fingers has to spread them further
+      const need = Math.max(PINCH_SLOP, g.slop) * (g.panning ? 1.8 : 1);
+      if (Math.abs(d - g.d0) > need) {
+        restart();
+        g.d0 = d;
+        g.zooming = g.panning = true;
+        g.axis = null;
+        return;
+      }
+    }
+    if (!g.panning) {
+      if (Math.hypot(dx, dy) <= g.slop) return;
+      if (!two) g.axis = Math.abs(dx) < Math.abs(dy) * 0.45 ? "y" : Math.abs(dy) < Math.abs(dx) * 0.3 ? "x" : null;
+      restart();
+      g.panning = true;
+      g.moved = Math.max(g.moved, 20);
+      return;
+    }
+    if (g.zooming) {
+      const { zoom, at } = this.calmZoom((g.zoom0 * d) / g.d0);
+      const px = (g.m0.x - g.offX0) / g.zoom0;
+      const py = (g.m0.y - g.offY0) / g.zoom0;
+      this.zoom = zoom;
+      this.offX = m.x - px * zoom;
+      this.offY = m.y - py * zoom;
+      this.showZoom(at);
+    } else {
+      if (g.axis !== "y") this.offX = g.offX0 + dx;
+      if (g.axis !== "x") this.offY = g.offY0 + dy;
+    }
+    g.samples.push({ x: m.x, y: m.y, t: performance.now() });
+    if (g.samples.length > 40) g.samples.splice(0, 20);
+    this.clampView();
     this.interacting = true;
+    this.requestRender();
+    this.requestOverlay();
   }
 
   /** Is the screen point on the selection ("move") or on its scale handle ("scale")? */
@@ -1477,7 +1681,10 @@ export class NoteEngine {
       this.lasso = { pointerId: e.pointerId, page: hit.page, poly: [[hit.x, hit.y]] };
       return;
     }
-    if (!hit) return;
+    if (!hit) {
+      this.penLost = e.pointerType === "pen"; // begins as soon as it reaches the page
+      return;
+    }
     if (t === "text") return; // handled on pointer up (tap)
     if (t === "tape") {
       this.taping = { pointerId: e.pointerId, pageId: hit.page.id, x: hit.x, y: hit.y, x2: hit.x, y2: hit.y };
@@ -1615,7 +1822,12 @@ export class NoteEngine {
   private onMove(e: PointerEvent) {
     const p = this.local(e);
     if (this.shaping?.drag?.pointerId === e.pointerId) return this.dragHandle(p);
-    if (e.pointerType === "pen" && e.buttons) this.penAt = performance.now();
+    if (e.pointerType === "pen") {
+      // (also when it only hovers above the screen: the hand is about to land)
+      this.penAt = performance.now();
+      this.penPos = p;
+      if (e.buttons && this.penLost && this.canTakeUp(p)) return this.onDown(e);
+    }
     if (this.taping?.pointerId === e.pointerId) {
       const page = this.page(this.taping.pageId);
       if (page) {
@@ -1730,33 +1942,19 @@ export class NoteEngine {
       this.requestOverlay();
       return;
     }
-    if (this.touches.has(e.pointerId) && this.gesture) {
-      this.touches.set(e.pointerId, p);
-      const pts = [...this.touches.values()];
-      const g = this.gesture;
-      const m = pts.length > 1 ? { x: (pts[0].x + pts[1].x) / 2, y: (pts[0].y + pts[1].y) / 2 } : pts[0];
-      if (g.kind === "pinch" && pts.length > 1) {
-        const d = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
-        const z = Math.max(0.25, Math.min(6, (g.zoom0 * d) / g.d0));
-        const px = (g.m0.x - g.offX0) / g.zoom0;
-        const py = (g.m0.y - g.offY0) / g.zoom0;
-        this.zoom = z;
-        this.offX = m.x - px * z;
-        this.offY = m.y - py * z;
-      } else {
-        this.offX = g.offX0 + (m.x - g.m0.x);
-        this.offY = g.offY0 + (m.y - g.m0.y);
+    const touch = this.touches.get(e.pointerId);
+    if (touch && this.gesture) {
+      // a contact that grows is a hand being put down, not a finger
+      if (e.pointerType === "touch" && Math.max(e.width, e.height) > PALM) {
+        this.note("Hand", e);
+        this.touches.delete(e.pointerId);
+        this.tap = this.multi = null;
+        this.beginGesture();
+        if (!this.gesture) this.scheduleIdle();
+        return;
       }
-      const now = performance.now();
-      const dt = Math.max(1, now - g.last.t);
-      g.vx = 0.8 * ((m.x - g.last.x) / dt) + 0.2 * g.vx;
-      g.vy = 0.8 * ((m.y - g.last.y) / dt) + 0.2 * g.vy;
-      g.moved += Math.abs(m.x - g.last.x) + Math.abs(m.y - g.last.y);
-      g.last = { x: m.x, y: m.y, t: now };
-      this.clampView();
-      this.interacting = true;
-      this.requestRender();
-      this.requestOverlay();
+      Object.assign(touch, p);
+      this.moveGesture();
     }
   }
 
@@ -1765,7 +1963,13 @@ export class NoteEngine {
     const wasTap =
       !cancelled && !!this.tap && this.tap.pointerId === e.pointerId && performance.now() - this.tap.t < 400;
     this.tap = null;
-    if (e.pointerType === "pen") this.penAt = performance.now();
+    this.note(cancelled ? "ABBRUCH" : "auf", e);
+    if (e.pointerType === "pen") {
+      this.penAt = performance.now();
+      this.penPos = p;
+      this.penDown = false;
+      this.penLost = cancelled;
+    }
 
     if (this.shaping?.drag?.pointerId === e.pointerId) return this.dropHandle(cancelled);
     if (this.taping?.pointerId === e.pointerId) {
@@ -1906,7 +2110,9 @@ export class NoteEngine {
     }
     if (this.touches.has(e.pointerId)) {
       const g = this.gesture;
+      const hand = [...this.touches.values()].some((t) => t.hand);
       this.touches.delete(e.pointerId);
+      if (hand && this.multi && this.multi.t - this.penAt < HAND_TAPS) this.multi = null;
       if (wasTap && g && g.moved < 10) {
         const m = this.markAt(p.x, p.y);
         const tape = m ? null : this.tapeAt(p.x, p.y);
@@ -1938,11 +2144,16 @@ export class NoteEngine {
         return;
       }
       this.gesture = null;
-      if (g && g.kind === "pan" && Math.hypot(g.vx, g.vy) > 0.15 && performance.now() - g.last.t < 80) {
-        this.inertia(g.vx, g.vy);
-      } else {
-        this.scheduleIdle();
+      if (g?.zooming || this.zoom < this.fitZoom() * 0.99) {
+        // a little too small is never what someone wants: back to 100 %
+        const fit = this.fitZoom();
+        if (this.zoom < fit * 0.995 && this.zoom > fit * 0.8) return this.glideTo(fit, g?.m0.x ?? this.vw / 2, g?.m0.y ?? this.vh / 2);
       }
+      const v = g?.panning && !g.zooming && !cancelled ? speed(g.samples, performance.now()) : { x: 0, y: 0 };
+      if (g?.axis === "y") v.x = 0;
+      if (g?.axis === "x") v.y = 0;
+      if (Math.hypot(v.x, v.y) > 0.3) this.inertia(v.x, v.y);
+      else this.scheduleIdle();
     }
   }
 

@@ -303,12 +303,150 @@ const tests = {
     const taps = (n) => input(p, "touch", [...Array.from({ length: n }, (_, i) => ["down", 60 + i, 300 + i * 90, 400]), ...Array.from({ length: n }, (_, i) => ["up", 60 + i, 300 + i * 90, 400])]);
     await taps(2);
     ok((await page0(p)).s.length === 1, "Tipp direkt nach dem Schreiben (Handballen) darf nichts löschen");
-    await p.waitForTimeout(400);
+    await p.waitForTimeout(500);
     await taps(2);
     ok((await page0(p)).s.length === 0, "2 Finger: nicht rückgängig gemacht");
     await p.waitForTimeout(100);
     await taps(3);
     ok((await page0(p)).s.length === 1, "3 Finger: nicht wiederholt");
+  },
+
+  async "Scrollen und Zoomen: ruhig, erst bei deutlicher Bewegung, rastet ein"(p) {
+    await newNotebook(p);
+    await p.waitForTimeout(300);
+    const view = () => p.evaluate(() => ({ x: window.__engine.offX, y: window.__engine.offY, z: window.__engine.zoom }));
+    const still = async (msg, was) => eq(await view(), was, msg);
+    const hint = () => p.locator(".zoom-hint").evaluate((h) => [h.textContent, h.classList.contains("rest")]);
+    const fit = await view();
+    // one finger: trembling does nothing, a clear movement follows without a jump, and stays straight
+    await input(p, "touch", [["down", 1, 400, 500], ["move", 1, 405, 492], ["move", 1, 396, 508]]);
+    await still("Zittern scrollt", fit);
+    await input(p, "touch", [["move", 1, 402, 480]]);
+    await still("beim Loslaufen springt die Seite", fit);
+    await input(p, "touch", [["move", 1, 410, 400]]);
+    let v = await view();
+    ok(Math.abs(v.y - (fit.y - 80)) < 0.01 && v.x === fit.x, `Scrollweg ${fit.y - v.y}`);
+    await p.waitForTimeout(150); // resting before lifting: no gliding on
+    await input(p, "touch", [["up", 1, 410, 400]]);
+    v = await view();
+    await p.waitForTimeout(150);
+    await still("Seite gleitet nach ruhigem Loslassen weiter", v);
+    // two fingers
+    const pinch = async (from, to, lift = true) => {
+      const at = (d) => [["move", 1, 500 - d / 2, 400], ["move", 2, 500 + d / 2, 400]];
+      await input(p, "touch", [["down", 1, 500 - from / 2, 400], ["down", 2, 500 + from / 2, 400]]);
+      const step = (to - from) / 40;
+      await input(p, "touch", Array.from({ length: 40 }, (_, i) => at(from + step * (i + 1))).flat());
+      if (lift) await input(p, "touch", [["up", 1, 500 - to / 2, 400], ["up", 2, 500 + to / 2, 400]]);
+    };
+    await pinch(200, 216);
+    await still("kleine Fingerbewegung zoomt", v);
+    await p.waitForTimeout(400);
+    await pinch(200, 440, false);
+    v = await view();
+    ok(v.z > fit.z * 1.8, "deutliches Zoomen geht nicht");
+    eq(await hint(), ["200 %", true], "rastet nicht bei 200 % ein");
+    ok(Math.abs(v.z / fit.z - 2) < 1e-9, "Einrasten ungenau");
+    await input(p, "touch", [["up", 1, 280, 400], ["up", 2, 720, 400]]);
+    await p.waitForTimeout(400);
+    // a little too small goes back to 100 % by itself
+    await pinch(440, 200);
+    await p.waitForTimeout(500);
+    v = await view();
+    ok(Math.abs(v.z / fit.z - 1) < 1e-6, `Zoom ${v.z / fit.z} statt 1`);
+    eq(await hint(), ["100 %", true], "100 % nicht angezeigt");
+    // two fingers that only move do not zoom
+    await input(p, "touch", [["down", 1, 400, 600], ["down", 2, 600, 600], ...Array.from({ length: 20 }, (_, i) => [["move", 1, 400, 600 - i * 10], ["move", 2, 600 + (i % 3) * 8, 600 - i * 10]]).flat()]);
+    ok((await view()).z === v.z, "Scrollen mit zwei Fingern zoomt");
+    await input(p, "touch", [["up", 1, 400, 410], ["up", 2, 600, 410]]);
+    // locked zoom
+    await p.click("[aria-label='Mehr']");
+    await p.click("text=Zoom festhalten");
+    await p.waitForTimeout(400);
+    await pinch(200, 440);
+    ok((await view()).z === v.z, "festgehaltener Zoom ändert sich");
+  },
+
+  async "Handballen: schreibt, wer den Stift hat"(p) {
+    await newNotebook(p);
+    await p.waitForTimeout(300);
+    const view = () => p.evaluate(() => [window.__engine.offX, window.__engine.offY, window.__engine.zoom].join());
+    const count = async () => (await page0(p)).s.length;
+    const v = await view();
+    // palm first, then the pencil, several lines without ever lifting the hand
+    await input(p, "touch", [["down", 50, 600, 600], ["move", 50, 607, 592]], 45);
+    for (let i = 0; i < 4; i++) {
+      await input(p, "pen", [["down", 3, 200, 200 + i * 30]]);
+      await input(p, "touch", [["move", 50, 600 + i * 40, 600 + i * 30], ["down", 60 + i, 640, 660], ["move", 60 + i, 560, 560]], 45);
+      await input(p, "pen", [["move", 3, 300, 210 + i * 30], ["up", 3, 330, 200 + i * 30]]);
+      await input(p, "touch", [["move", 60 + i, 700, 760], ["up", 60 + i, 700, 760]], 45);
+    }
+    ok((await count()) === 4, `${await count()} statt 4 Striche`);
+    ok((await view()) === v, "Hand hat die Seite bewegt");
+    // between two words the hand shifts a little, and a finger lands that grows into a palm
+    await p.waitForTimeout(300);
+    await input(p, "touch", [["up", 50, 700, 700], ["down", 51, 420, 420], ["move", 51, 440, 395]], 45);
+    ok((await view()) === v, "Hand verschiebt beim Absetzen");
+    await input(p, "touch", [["move", 51, 420, 380]], 95);
+    await input(p, "touch", [["move", 51, 420, 200], ["up", 51, 420, 200]], 45);
+    ok((await view()) === v, "aufgelegter Handballen verschiebt");
+    // the system cancels the pencil: what is written stays, and it goes on without lifting
+    await input(p, "pen", [["down", 3, 200, 400], ["move", 3, 240, 400], ["move", 3, 260, 405], ["cancel", 3, 260, 405]]);
+    ok((await count()) === 5, "abgebrochener Strich verloren");
+    await p.evaluate(() => {
+      const el = document.querySelectorAll(".canvas-host canvas")[1];
+      const b = el.getBoundingClientRect();
+      const send = (type, x) => {
+        const t = { identifier: 1, target: el, clientX: b.left + x, clientY: b.top + 405, force: 0.4, touchType: "stylus" };
+        el.dispatchEvent(Object.assign(new Event(type, { bubbles: true, cancelable: true }), { changedTouches: [t] }));
+      };
+      for (let x = 270; x <= 400; x += 10) send("touchmove", x);
+      send("touchend", 400);
+    });
+    const s = (await page0(p)).s;
+    ok(s.length === 6 && s[5].points.length > 8, "nach dem Abbruch schreibt der Stift nicht weiter");
+    // an end that never arrives must not block the next stroke
+    await input(p, "pen", [["down", 3, 200, 500], ["move", 3, 240, 500], ["move", 3, 280, 500]]);
+    await input(p, "pen", [["down", 4, 200, 540], ["move", 4, 240, 540], ["up", 4, 280, 540]]);
+    ok((await count()) === 8, `hängender Strich: ${await count()} statt 8`);
+    // beside the page first, then onto it
+    const left = await p.evaluate(() => window.__engine.offX);
+    await input(p, "pen", [["down", 5, left - 12, 300], ["move", 5, left + 30, 300], ["move", 5, left + 80, 300], ["up", 5, left + 90, 300]]);
+    ok((await count()) === 9, "Strich vom Rand aus fehlt");
+    // finger scrolling works again afterwards
+    await p.waitForTimeout(1700);
+    await input(p, "touch", [["down", 70, 500, 600], ["move", 70, 500, 580], ["move", 70, 500, 500], ["up", 70, 500, 500]]);
+    ok((await view()) !== v, "Finger scrollt nicht mehr");
+  },
+
+  async "Neue Version kommt von selbst an"(p) {
+    let app = "";
+    await p.route("**/api/status", async (r) => {
+      const a = await r.fetch();
+      await r.fulfill({ response: a, json: { ...(await a.json()), ...(app && { app }) } });
+    });
+    const status = await p.evaluate(async () => (await (await fetch("./api/status")).json()).app);
+    ok((await p.content()).includes(status) && /^index-/.test(status), "Server nennt eine andere Version: " + status);
+    await newNotebook(p);
+    await drag(p, line(200, 300, 400, 300));
+    app = "index-neu1.js";
+    await p.waitForTimeout(10_200);
+    const back = () => p.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    let loads = 0;
+    p.on("domcontentloaded", () => loads++);
+    await back();
+    await p.waitForSelector(".toast.update");
+    await p.waitForTimeout(500);
+    ok(loads === 0, "im Heft darf nichts von selbst neu laden");
+    await library(p);
+    await p.waitForTimeout(1500);
+    ok(loads === 1, `${loads}× neu geladen statt einmal`);
+    await p.waitForSelector(".library");
+    await p.waitForTimeout(1500);
+    ok(loads === 1, "lädt in einer Schleife neu");
+    await p.click("[aria-label='Test öffnen']");
+    await inEditor(p);
+    ok((await page0(p)).s.length === 1, "Strich nach dem Aktualisieren weg");
   },
 
   async "Gerader Marker, Radierer nur für Marker, eigene Stärke und Farbe"(p) {

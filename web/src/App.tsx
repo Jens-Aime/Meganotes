@@ -7,6 +7,7 @@ import { refreshAccount } from "./tutor/account";
 import { RecordingPill } from "./editor/Audio";
 import { startSync } from "./sync/sync";
 import { SettingsDialog } from "./ui/SettingsDialog";
+import { applyUpdate, dismissUpdate, startUpdates, useUpdate } from "./update";
 
 function readHash(): string | null {
   const m = /^#\/nb\/(.+)$/.exec(location.hash);
@@ -39,7 +40,9 @@ export function App() {
   useEffect(() => {
     void refreshAccount();
     startSync();
+    startUpdates();
   }, []);
+  const update = useUpdate();
   const [ready, setReady] = useState<File[] | null>(null);
   useEffect(() => {
     const on = (e: Event) => setReady((e as CustomEvent<File[]>).detail);
@@ -65,6 +68,13 @@ export function App() {
           {ready.length === 1 ? "Die Datei ist fertig" : `${ready.length} Dateien sind fertig`}
           <button onClick={() => (shareFiles(ready), setReady(null))}>Teilen</button>
           <button onClick={() => setReady(null)}>Verwerfen</button>
+        </div>
+      )}
+      {update && !ready && (
+        <div className="toast action update">
+          Neue Version ist da
+          <button onClick={() => void applyUpdate()}>Aktualisieren</button>
+          <button onClick={dismissUpdate}>Später</button>
         </div>
       )}
       {settingsOpen && <SettingsDialog onClose={() => setSettingsOpen(false)} />}

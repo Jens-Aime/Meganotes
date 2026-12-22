@@ -2397,3 +2397,40 @@ body:has(.teacher-bar, .player, .grid-bar) .rec-pill {
 .page-item.spare:not(.active) {
   opacity: 0.55;
 }
+
+/* zoom level while pinching; "rest" = snapped to 100 %, 150 % … */
+.zoom-hint {
+  position: absolute;
+  left: 50%;
+  top: 18px;
+  transform: translateX(-50%) scale(0.96);
+  padding: 7px 15px;
+  border-radius: 999px;
+  background: rgba(32, 33, 38, 0.78);
+  color: #fff;
+  font-size: 14px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+  opacity: 0;
+  z-index: 3;
+  transition: opacity 0.2s, transform 0.16s cubic-bezier(0.3, 1.6, 0.6, 1), background 0.12s;
+}
+.zoom-hint.on {
+  opacity: 1;
+  transform: translateX(-50%);
+}
+.zoom-hint.rest {
+  background: var(--accent);
+  transform: translateX(-50%) scale(1.12);
+}
+
+.steps {
+  margin: 8px 0 12px;
+  padding-left: 22px;
+  font-size: 14px;
+  line-height: 1.5;
+}
+.steps li + li {
+  margin-top: 4px;
+}

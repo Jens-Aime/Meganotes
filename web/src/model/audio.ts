@@ -22,6 +22,8 @@ let shown: Recording | null = null;
 const listeners = new Set<() => void>();
 const notify = () => listeners.forEach((l) => l());
 
+export const getRecording = () => shown;
+
 /** The recording that is running right now. */
 export function useRecording() {
   return useSyncExternalStore(

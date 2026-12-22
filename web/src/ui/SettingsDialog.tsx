@@ -6,6 +6,8 @@ import { refreshAccount, signOut, useAccount } from "../tutor/account";
 import { SignIn } from "../tutor/SignIn";
 import { Dialog } from "./Menu";
 import { SyncSettings } from "./SyncSettings";
+import { inputLog } from "../editor/gestures";
+import { VERSION } from "../update";
 
 const size = (n: number) =>
   n > 1e9 ? `${(n / 1e9).toFixed(1).replace(".", ",")} GB` : n > 1e6 ? `${Math.round(n / 1e6)} MB` : `${Math.max(1, Math.round(n / 1e3))} KB`;
@@ -15,6 +17,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
   const [key, setKey] = useState(s.apiKey);
   const [orKey, setOrKey] = useState(s.openrouterKey);
   const [show, setShow] = useState(false);
+  const [copied, setCopied] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [backup, setBackup] = useState<Blob | null>(null);
   const [usage, setUsage] = useState<{ used: number; quota: number } | null>(null);
@@ -248,6 +251,13 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
           <input type="checkbox" checked={s.fingerTaps} onChange={(e) => updateSettings({ fingerTaps: e.target.checked })} />
         </label>
         <label className="toggle-row">
+          <span>
+            Zoom festhalten
+            <small>Zwei Finger verschieben die Seite dann nur noch, sie zoomen nicht.</small>
+          </span>
+          <input type="checkbox" checked={s.zoomLock} onChange={(e) => updateSettings({ zoomLock: e.target.checked })} />
+        </label>
+        <label className="toggle-row">
           <span>Dunkler Hintergrund im Editor</span>
           <input type="checkbox" checked={s.darkDesk} onChange={(e) => updateSettings({ darkDesk: e.target.checked })} />
         </label>
@@ -323,7 +333,26 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
           }}
         />
       </section>
-      <p className="version">Meganotes Web · Version 0.7</p>
+      <p className="version">
+        Meganotes Web · Version {VERSION}
+        {inputLog.length > 0 && (
+          <>
+            {" · "}
+            <button
+              className="link"
+              title="Nur Zeitpunkte und Art der Berührungen, nichts aus deinen Heften"
+              onClick={() =>
+                void navigator.clipboard.writeText(`Meganotes ${VERSION}\n${inputLog.join("\n")}`).then(
+                  () => setCopied(true),
+                  () => alert("Kopieren hat nicht geklappt."),
+                )
+              }
+            >
+              {copied ? "Kopiert" : "Stift-Protokoll kopieren"}
+            </button>
+          </>
+        )}
+      </p>
     </Dialog>
   );
 }

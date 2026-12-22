@@ -96,6 +96,9 @@ for (const f of readdirSync(ROOT, { recursive: true, withFileTypes: true })) {
   files.set(path, { body, zip, type, etag: `"${createHash("sha256").update(body).digest("base64url").slice(0, 20)}"` });
 }
 
+/** which build is served, so running apps notice a newer one */
+const APP = /assets\/(index-[\w-]+\.js)/.exec(files.get("/index.html")?.body.toString() ?? "")?.[1] ?? "";
+
 const SECURITY = {
   "content-security-policy": [
     "default-src 'none'",
@@ -432,7 +435,7 @@ const server = createServer(async (req, res) => {
     }
     if (req.method === "GET" && path === "/api/status") {
       const signedIn = !!session(req);
-      return send(res, 200, { ai: AI, sync: LOGIN && !!store, disk: !!store, signedIn, ...(store && signedIn ? { vaults: store.count() } : {}) });
+      return send(res, 200, { ai: AI, sync: LOGIN && !!store, disk: !!store, signedIn, app: APP, ...(CODE && !LOGIN ? { codeShort: true } : {}), ...(store && signedIn ? { vaults: store.count() } : {}) });
     }
     if (path.startsWith("/api/sync/")) {
       if (req.method !== "GET" && !sameOrigin(req)) return send(res, 403, { error: "Nicht erlaubt" });

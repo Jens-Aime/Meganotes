@@ -15,6 +15,8 @@ export interface Settings {
   hintLevel: HintLevel;
   fingerDraw: boolean;
   darkDesk: boolean;
+  /** two fingers only move the page, they do not zoom */
+  zoomLock: boolean;
   shapeHold: boolean;
   fingerTaps: boolean;
   liveTutor: boolean;
@@ -31,6 +33,7 @@ const defaults: Settings = {
   hintLevel: "hinweis",
   fingerDraw: false,
   darkDesk: false,
+  zoomLock: false,
   shapeHold: true,
   fingerTaps: true,
   liveTutor: false,
