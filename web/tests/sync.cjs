@@ -90,6 +90,22 @@ async function pair(b, s, n = 2) {
   await settle(...all);
   return all;
 }
+/** Looks for post like when the app is opened, until what was sent has arrived. */
+async function arrives(p, selector, state = "visible") {
+  for (let i = 0; i < 25; i++) {
+    await p.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    if (await p.waitForSelector(selector, { state, timeout: 1000 }).then(() => true, () => false)) return;
+  }
+  ok(false, `kommt nicht an: ${selector}`);
+}
+/** The same for conditions that aren't a selector: asks once a second for a while. */
+const keepAsking = (p) =>
+  p.evaluate(() => {
+    const ask = () => document.dispatchEvent(new Event("visibilitychange"));
+    ask();
+    const t = setInterval(ask, 1000);
+    setTimeout(() => clearInterval(t), 25_000);
+  });
 const settings = (p) => p.click(".lib-actions [aria-label=Einstellungen]");
 const sync = (p) =>
   p.evaluate(async () => {
@@ -1774,7 +1790,7 @@ const tests = {
     await a.waitForSelector(".send-friends i");
     await a.click(".dialog >> text=Fertig");
     const post = (p) => p.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
-    await post(c);
+    await arrives(c, ".post:has-text('Bio') >> text=Ansehen");
     await c.click(".post:has-text('Bio') >> text=Ansehen");
     await c.click(".dialog button:has-text('Öffnen')");
     await c.waitForFunction(() => window.__engine?.pages[0]?.strokes.length === 1);
@@ -1789,7 +1805,7 @@ const tests = {
     await c.waitForTimeout(300);
     eq(await c.locator(".post").count(), 0, "erledigte Post liegt noch da");
     await library(a);
-    await post(a);
+    await arrives(a, ".post:has-text('Mia') >> text=Ansehen");
     await a.click(".post:has-text('Mia') >> text=Ansehen");
     await a.click(".dialog button:has-text('zusammenführen')");
     await a.waitForFunction(() => window.__engine?.pages[0]?.strokes.length === 2);
@@ -1806,8 +1822,7 @@ const tests = {
     await x.click(".menu >> text=Heft senden");
     await x.click("[aria-label='An Lena <3 senden']");
     await x.waitForSelector(".send-friends i");
-    await post(a);
-    await a.waitForSelector(".post:has-text('Fremd')");
+    await arrives(a, ".post:has-text('Fremd')");
     eq(await a.locator(".post").allTextContents().then((l) => l.map((t) => t.includes("Spam"))), [false], "Fremde können Hefte schicken");
     await a.click(".post >> [aria-label=Ablehnen]");
     eq(await a.locator(".post").count(), 0, "abgelehnt");
@@ -1875,14 +1890,13 @@ const tests = {
     eq([p2.me, p2.address], ["Lena/lena.m", p1.address], "zweites Gerät ist jemand anderes");
     const post = (p) => p.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
     await a.click(".dialog >> text=Fertig");
-    await post(a2);
-    await a2.waitForSelector(".post:has-text('@mia')");
+    await arrives(a2, ".post:has-text('@mia')");
     await a2.click(".post:has-text('Fremd') >> [aria-label=Ablehnen]");
     await a2.click(".post:has-text('Mia') >> text=Annehmen");
     await a2.waitForSelector(".post", { state: "detached" });
     await settle(a2, a);
     eq((await people(a)).friends, ["Mia/mia"], "Freunde auf dem ersten Gerät");
-    await post(c);
+    await keepAsking(c);
     await until(c, () => JSON.parse(localStorage.getItem("meganotes.friends.v1")).friends.length === 1, "Antwort kommt nicht an");
     eq((await people(c)).friends, ["Lena/lena.m"], "Freunde nach der Antwort");
     await until(c, async () => (await (await fetch("./api/status")).json()).maySend, "angenommen, darf aber nichts senden");
@@ -1897,8 +1911,7 @@ const tests = {
     await c.click(".menu >> text=Heft senden");
     await c.click("[aria-label='An Lena senden']");
     await c.waitForSelector(".send-friends i");
-    await post(a);
-    await a.waitForSelector(".post:has-text('Chemie')");
+    await arrives(a, ".post:has-text('Chemie')");
     // a new user name on one device is the new one everywhere, and the old one is nobody's
     await a2.click(".library button:has-text('mpfangen')");
     await a2.click("text=Mein Code");
@@ -1934,10 +1947,10 @@ const tests = {
     await c.click(".dialog button:has-text('Weiter')");
     await c.click("text=Anfragen");
     await c.click(".dialog >> text=Fertig");
-    await post(a);
+    await arrives(a, ".post >> text=Annehmen");
     await a.click(".post >> text=Annehmen");
     await a.waitForSelector(".post", { state: "detached" });
-    await post(c);
+    await keepAsking(c);
     await until(c, () => JSON.parse(localStorage.getItem("meganotes.friends.v1")).friends.length === 1, "nicht befreundet");
     // a room, and a friend in it
     await a.click("text=/^Freunde$/ >> nth=0");
@@ -1953,7 +1966,7 @@ const tests = {
     await a.click(".space .rhythm:has-text('Pomodoro')");
     await a.click(".space >> text=Start");
     await a.waitForSelector(".seat.me.work");
-    await post(c);
+    await arrives(c, ".post:has-text('Abi-Keller') >> text=Reingehen");
     await c.click(".post:has-text('Abi-Keller') >> text=Reingehen");
     await c.waitForSelector(".seat[aria-label='Lena lernt']:has-text('Stochastik')");
     await a.waitForSelector(".seat[aria-label='Mia ist da']");
@@ -2038,11 +2051,10 @@ const tests = {
     await c.click(".dialog button:has-text('Weiter')");
     await c.click("text=Anfragen");
     await c.click(".dialog >> text=Fertig");
-    await post(a);
+    await arrives(a, ".post >> text=Annehmen");
     await a.click(".post >> text=Annehmen");
     await a.waitForSelector(".social [aria-label=Mia]");
-    await post(c);
-    await c.waitForSelector(".social [aria-label=Lena]");
+    await arrives(c, ".social [aria-label=Lena]");
     // an empty notebook has nothing to show
     await a.click("text=/^Dokumente$/");
     await create(a, "Leer");
@@ -2080,8 +2092,7 @@ const tests = {
     await a.click(".dialog >> text=Fertig");
     // there it is, page by page; a dot says there is something new
     await c.click("text=/^Dokumente$/");
-    await post(c);
-    await c.waitForSelector(".views .dot");
+    await arrives(c, ".views .dot");
     await c.click("text=/^Freunde$/ >> nth=0");
     await c.waitForSelector(".feed li:has-text('Ableitungen'):has-text('Lena')");
     await c.waitForFunction(() => { const l = [...document.querySelectorAll(".feed-pages img")]; return l.length === 2 && l.every((i) => i.complete && i.naturalWidth > 500); });
@@ -2094,8 +2105,7 @@ const tests = {
     await c.waitForSelector(".say .on:has-text('S. 2')");
     await library(a);
     await a.click("text=/^Freunde$/ >> nth=0");
-    await post(a);
-    await a.waitForSelector(".said .stuck:has-text('Mia · Seite 2')");
+    await arrives(a, ".said .stuck:has-text('Mia · Seite 2')");
     eq(await a.locator(".said li").count(), 1, "alte Reaktion bleibt stehen");
     // the cards of the notebook come as a small quiz
     await c.click(".feed-foot >> text=1 Karte");
@@ -2119,7 +2129,7 @@ const tests = {
     await a.click("text=Heft zeigen");
     await a.click(".pick-books >> text=Ableitungen");
     await a.waitForSelector(".dialog", { state: "detached" });
-    await post(c);
+    await keepAsking(c);
     await c.waitForFunction(() => document.querySelectorAll(".feed > li").length === 1 && !document.querySelector(".say .on"));
     // the garden: only who takes part sees and is seen
     const learn = (p, min) => p.evaluate(async (ms) => (await window.__sync.db()).put("sessions", { id: "s" + ms, kind: "focus", at: Date.now(), ms }), min * 60_000);
@@ -2129,15 +2139,13 @@ const tests = {
     await a.waitForSelector(".shared-garden li:has-text('1 Std. 30 Min.')");
     eq(await a.locator(".shared-garden li").count(), 1, "Mia macht noch gar nicht mit");
     await c.click(".shared-garden >> text=Mitmachen");
-    await post(c);
-    await c.waitForSelector(".shared-garden li:has-text('Lena'):has-text('1 Std. 30 Min.')");
+    await arrives(c, ".shared-garden li:has-text('Lena'):has-text('1 Std. 30 Min.')");
     await c.waitForSelector(".shared-garden header:has-text('2 Std.')");
-    await post(a);
-    await a.waitForSelector(".shared-garden li:has-text('Mia'):has-text('30 Min.')");
+    await arrives(a, ".shared-garden li:has-text('Mia'):has-text('30 Min.')");
     await c.click(".shared-garden >> text=Nicht mehr mitmachen");
     await c.waitForSelector(".shared-garden >> text=Mitmachen");
     await c.waitForTimeout(400);
-    await post(a);
+    await keepAsking(a);
     await a.waitForFunction(() => document.querySelectorAll(".shared-garden li").length === 1);
     // somebody who isn't a friend sees nothing, whatever they send is thrown away
     await post(x);
@@ -2146,8 +2154,7 @@ const tests = {
     await settle(a, a2);
     await a2.click("[aria-label='Ableitungen nicht mehr zeigen']");
     await a2.waitForSelector(".feed-none");
-    await post(c);
-    await c.waitForSelector(".feed-none");
+    await arrives(c, ".feed-none");
     await c.click("text=/^Dokumente$/");
     await c.waitForSelector("[aria-label='Ableitungen öffnen']");
     const disk = fs.readdirSync(s.data).filter((f) => /^(boxes|shares)/.test(f) && fs.statSync(path.join(s.data, f)).isFile()).map((f) => fs.readFileSync(path.join(s.data, f)).toString("latin1")).join();
@@ -2209,14 +2216,11 @@ const tests = {
     };
     // Tom only knows the address of the second device; whatever the first one sends arrives all the same
     await send(a, "Von eins", "Tom");
-    await post(d);
-    await d.waitForSelector(".post:has-text('Von eins')");
+    await arrives(d, ".post:has-text('Von eins')");
     await send(d, "Zurück", "Lena iPhone");
-    await post(a);
-    await a.waitForSelector(".post:has-text('Zurück')");
+    await arrives(a, ".post:has-text('Zurück')");
     await send(a2, "Von zwei", "Mia");
-    await post(c);
-    await c.waitForSelector(".post:has-text('Von zwei')");
+    await arrives(c, ".post:has-text('Von zwei')");
   },
 
   async "Senden: Link kommt in das offene Heft, wird mit abgeglichen, lässt sich löschen"(b, s) {

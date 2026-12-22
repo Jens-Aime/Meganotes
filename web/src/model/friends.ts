@@ -447,10 +447,14 @@ async function empty(o: Own): Promise<Note[]> {
 }
 
 let looking = false;
+/** asked for while looking: something may have arrived behind it */
+let lookAgain = false;
 export async function lookForPost() {
   await ready;
-  if (!state.me || looking || !navigator.onLine) return;
+  if (!state.me || !navigator.onLine) return;
+  if (looking) return void (lookAgain = true);
   looking = true;
+  lookAgain = false;
   try {
     const all: Note[] = [];
     for (const o of owns()) all.push(...(await empty(o).catch(() => state.inbox.filter((x) => x.box === o.address))));
@@ -462,6 +466,7 @@ export async function lookForPost() {
   } finally {
     looking = false;
   }
+  if (lookAgain) await lookForPost();
 }
 
 export function startPost() {
