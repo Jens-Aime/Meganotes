@@ -378,6 +378,34 @@ const tests = {
     await roomSettle(a, c);
   },
 
+  async "Geleert hat jemand anderes: der frühere Stand kommt für alle zurück"(b, s) {
+    const [a, c] = await pair(b, s);
+    await create(a, "Physik");
+    for (let i = 0; i < 6; i++) await write(a, 200, 200 + i * 40);
+    await saved(a);
+    await settle(a, c);
+    await openNb(c, "Physik");
+    await count(c, 6);
+    await c.click("[aria-label='Mehr']");
+    await c.click(".menu >> text=Seite leeren");
+    await saved(c);
+    await settle(c, a);
+    await count(a, 0);
+    // something new in the meantime must not get in the way
+    await write(c, 200, 600);
+    await saved(c);
+    await settle(c, a);
+    await count(a, 1);
+    await a.click("[aria-label='Mehr']");
+    await a.click(".menu >> text=Frühere Stände");
+    await a.click(".dialog >> text=Zurückholen");
+    await count(a, 6);
+    await saved(a);
+    await settle(a, c);
+    await count(c, 6);
+    await equal(a, c);
+  },
+
   async "Beide schreiben offline auf dieselbe Seite, beide Hefte offen"(b, s) {
     const [a, c] = await pair(b, s);
     await create(a, "Analysis");

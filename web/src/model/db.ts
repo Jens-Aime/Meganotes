@@ -258,7 +258,7 @@ async function keepRemote(changes: RemoteChange[]) {
   for (const c of changes) {
     if (c.store !== "pages" || !c.before || !c.after) continue;
     const tx = (await db()).transaction("history", "readwrite");
-    await keep(tx.store as unknown as HistoryStore, packPage(c.before as unknown as Page), c.after as unknown as Page);
+    await keep(tx.store as unknown as HistoryStore, c.before as unknown as Page, c.after as unknown as Page, packPage);
     await tx.done;
   }
 }
@@ -356,12 +356,12 @@ export async function getFaces(list: Notebook[]): Promise<Map<string, Face>> {
 
 type HistoryStore = IDBPObjectStore<MegaDB, ArrayLike<StoreNames<MegaDB>>, "history", "readwrite">;
 
-/** Before a page is overwritten; `old` is packed. */
-async function keep(store: HistoryStore, old: Page, next: Page) {
+/** Before a page is overwritten; packing it is only worth it if it is really kept. */
+async function keep(store: HistoryStore, old: Page, next: Page, pack = (p: Page) => p) {
   const now = Date.now();
   const times = (await store.getAllKeys(IDBKeyRange.bound([old.id, 0], [old.id, Infinity]))).map(([, at]) => at);
   if (!worthKeeping(old, next, times.at(-1), now)) return;
-  void store.put({ id: old.id, at: old.updatedAt, notebookId: old.notebookId, page: old });
+  void store.put({ id: old.id, at: old.updatedAt, notebookId: old.notebookId, page: pack(old) });
   for (const at of thinOut([...times, old.updatedAt], now)) void store.delete([old.id, at]);
 }
 

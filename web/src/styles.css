@@ -5175,3 +5175,20 @@ body:has(.teacher-bar, .player, .grid-bar) .rec-pill {
     align-self: stretch;
   }
 }
+
+/* small to look at, but as big as a fingertip */
+.dialog-head .link,
+.grid-head .link,
+.toolbar .seg-btn {
+  position: relative;
+}
+.dialog-head .link::after,
+.grid-head .link::after,
+.toolbar .seg-btn::after {
+  content: "";
+  position: absolute;
+  inset: -12px -10px;
+}
+.toolbar .seg-btn::after {
+  inset: -8px 0;
+}
