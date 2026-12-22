@@ -50,13 +50,13 @@ Regeln:
 }
 
 /** Without a key, requests go to our own server, which adds its key there. */
-function client(apiKey: string | null) {
+export function client(apiKey: string | null) {
   if (apiKey === null) return new Anthropic({ apiKey: "builtin", baseURL: AI_BASE, dangerouslyAllowBrowser: true, maxRetries: 2 });
   return new Anthropic({ apiKey, dangerouslyAllowBrowser: true, maxRetries: 2 });
 }
 
 /** Server-side fallback on refusals (not available for Haiku). */
-function fallbackParams(model: ModelId) {
+export function fallbackParams(model: ModelId) {
   if (model === "claude-haiku-5-5") return {};
   return { betas: ["server-side-fallback-2026-07-01"], fallbacks: "default" as const };
 }

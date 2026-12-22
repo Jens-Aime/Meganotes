@@ -1246,6 +1246,99 @@ const tests = {
     await p.waitForSelector(".todos li.done:has-text('Blatt 7')");
   },
 
+  async "Prüfung: Plan, abhaken, Lernzettel und Lückenkarten aus Markiertem"(p) {
+    await newNotebook(p, "Analysis");
+    // two passages, one of them underneath a tape
+    await p.evaluate(() => {
+      const e = window.__engine;
+      const s = (id, y, kind = "pen", size = 2) => ({ id, kind, color: kind === "pen" ? "#1d1d1f" : "#ffe45c", size, points: Array.from({ length: 30 }, (_, i) => [80 + i * 8, y + Math.sin(i) * 3, 0.5]) });
+      e.addContent(e.pages[0].id, { strokes: [s("kopf", 100), s("satz", 130), s("mark", 130, "highlighter", 16), s("unten", 400)], items: [{ id: "tape", type: "tape", x: 70, y: 385, w: 260, h: 30, color: "#e8c85a" }] });
+    });
+    await library(p);
+    await p.click("text=Lernen");
+    await p.click("[aria-label='Neue Prüfung']");
+    ok(await p.locator(".dialog >> text=Sichern").isDisabled(), "ohne Namen gesichert");
+    await p.fill("[aria-label='Name der Prüfung']", "Mathe");
+    await p.click(".exam-scope label:has-text('Analysis')");
+    await p.click(".dialog >> text=Sichern");
+    await p.waitForSelector(".plan li:has-text('Analysis · Seite 1')");
+    ok(await p.locator(".study-ways .send-way:has-text('Karten lernen')").isDisabled(), "Karten ohne Karten");
+    await p.click(".study-ways .send-way:has-text('Lückenkarten'):has-text('2 Markierungen')");
+    await p.waitForSelector("text=2 neue Karten");
+    await p.click(".study-ways .send-way:has-text('Lückenkarten')");
+    await p.waitForSelector("text=Zu allem Markierten gibt es schon Karten");
+    await p.click(".study-ways .send-way:has-text('2 fällig')");
+    await p.click("text=2 lernen");
+    await p.waitForSelector(".picture:not(.open) i");
+    await p.click("text=Antwort zeigen");
+    await p.waitForSelector(".picture.open");
+    await p.click(".dialog .dialog >> text=Abbrechen");
+    await p.click(".dialog .dialog >> text=Fertig");
+    // cards are part of the plan from now on
+    await p.click(".dialog >> text=Fertig");
+    await p.click(".exam li:has-text('Seite 1') [role=checkbox]");
+    await p.waitForSelector(".exam li.done");
+    await p.reload();
+    await p.waitForSelector(".exam li.done:has-text('Seite 1')");
+    await p.click(".exam-head");
+    await p.click(".study-ways .send-way:has-text('Lernzettel')");
+    await inEditor(p);
+    const { s, i } = await page0(p);
+    ok(s.length === 3 && s.filter((x) => x.kind === "highlighter").length === 1, `Striche: ${s.map((x) => x.kind)}`);
+    ok(!i.some((x) => x.type === "tape") && i.some((x) => x.text === "Analysis · Seite 1") && i.some((x) => x.text === "Lernzettel Mathe"), "Beschriftung: " + i.map((x) => x.text));
+    ok(Math.min(...s.flatMap((x) => x.points.map((q) => q[1]))) > 90, "liegt auf der Überschrift");
+  },
+
+  async "Lernen mit KI: Lernzettel, Karten, Probeklausur aus einem Ordner"(p) {
+    const asked = [];
+    await p.route("**/api/status", (r) => r.fulfill({ contentType: "application/json", body: '{"ai":true,"signedIn":true}' }));
+    await p.route("**/api/ai/v1/messages*", (r) => {
+      const body = r.request().postDataJSON();
+      asked.push(body);
+      const key = body.output_config.format.schema.required[0];
+      const answer = {
+        sections: { sections: [{ heading: "Ableitung", points: ["(xⁿ)' = n·xⁿ⁻¹", ...Array.from({ length: 8 }, () => "Lang. ".repeat(190))] }, { heading: "", points: [] }, "Unsinn"] },
+        cards: { cards: [{ front: "Was ist f'?", back: "Die Steigung" }, { front: "", back: "x" }] },
+        tasks: { tasks: [{ question: "Leite x² ab.", points: 20, solution: "2x" }, { question: "Leite x³ ab.", points: 40, solution: "3x²" }] },
+      }[key];
+      const ev = [
+        { type: "message_start", message: { id: "m", type: "message", role: "assistant", model: body.model, content: [], stop_reason: null, usage: { input_tokens: 1, output_tokens: 1 } } },
+        { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
+        { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: JSON.stringify(answer) } },
+        { type: "content_block_stop", index: 0 },
+        { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 5 } },
+        { type: "message_stop" },
+      ];
+      return r.fulfill({ contentType: "text/event-stream", body: ev.map((e) => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`).join("") });
+    });
+    await p.reload();
+    await newNotebook(p, "Ana");
+    await drag(p, line(300, 200, 500, 200));
+    await library(p);
+    const tools = async () => {
+      await p.click(".nb-card:has(.nb-title:text-is('Ana')) >> [aria-label=Optionen]");
+      await p.click(".menu >> text=Lernen");
+    };
+    await tools();
+    await p.click(".study-ai >> text=Karteikarten");
+    await p.waitForSelector("text=1 neue Karte");
+    await p.click(".study-ai >> text=Lernzettel");
+    await inEditor(p);
+    let all = await p.evaluate(() => window.__engine.pages.map((x) => (x.items ?? []).map((i) => ({ text: i.text, y: i.y, size: i.size }))));
+    ok(all.length === 4 && all[0][2].text === "Ableitung" && all.flat().every((i) => i.y < 800), "Lernzettel: " + JSON.stringify(all.map((x) => x.map((i) => [i.text.slice(0, 12), i.y]))));
+    await library(p);
+    await tools();
+    await p.click(".study-ai >> text=Probeklausur");
+    await p.waitForFunction(() => window.__engine?.pages.length === 3);
+    all = await p.evaluate(() => window.__engine.pages.map((x) => (x.items ?? []).map((i) => i.text)));
+    ok(all[0][1].endsWith("60 Punkte") && all[0].includes("Leite x² ab.") && all[1].includes("Leite x³ ab.") && all[2].includes("Lösungen") && all[2].includes("2x"), "Klausur: " + JSON.stringify(all));
+    ok(asked.length === 3 && asked.every((b) => b.stream && b.messages[0].content.length === 2 && b.messages[0].content[0].type === "image"), "Anfragen");
+    // what was made is not material again
+    await library(p);
+    await p.click(".nb-card:has-text('Lernzettel') >> [aria-label=Optionen]");
+    ok(!(await p.locator(".menu >> text=/^Lernen$/").count()), "Lernzettel aus Lernzettel");
+  },
+
   async "Manipulierte Sicherung macht die App nicht kaputt"(p, b) {
     p.on("dialog", (d) => d.accept());
     const make = (name, h, tail = "") => {

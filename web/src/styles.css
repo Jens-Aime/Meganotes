@@ -3647,3 +3647,236 @@ body:has(.teacher-bar, .player, .grid-bar) .rec-pill {
 .link.danger {
   color: var(--danger);
 }
+
+/* learning from the own notes */
+.picture {
+  position: relative;
+  display: inline-block;
+  max-width: 100%;
+}
+.picture img {
+  display: block;
+}
+.picture i {
+  position: absolute;
+  border-radius: 5px;
+  background: #e8c85a;
+  transition: opacity 0.2s;
+}
+.picture.open i {
+  opacity: 0;
+}
+.study {
+  display: grid;
+  gap: 14px;
+}
+.study-ways {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 10px;
+}
+.study-ways .send-way {
+  padding: 16px 8px;
+}
+.send-way:disabled {
+  opacity: 0.45;
+}
+.study-ai {
+  display: grid;
+  grid-template-columns: auto 1fr 1fr;
+  align-items: center;
+  gap: 8px;
+}
+.study-ai > span {
+  grid-row: 1 / 3;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin: 0 8px 0 4px;
+  font-weight: 600;
+  color: var(--accent);
+}
+.study-ai > span svg {
+  width: 20px;
+  height: 20px;
+}
+.study-ai .btn {
+  justify-content: center;
+}
+.study-busy {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+.study-busy .bar {
+  flex: 1;
+  overflow: hidden;
+}
+.bar i.wait {
+  width: 35%;
+  animation: bar-wait 1.2s ease-in-out infinite alternate;
+}
+@keyframes bar-wait {
+  to {
+    transform: translateX(185%);
+  }
+}
+.exam {
+  padding: 4px 0 6px;
+}
+.exam + .exam,
+.exams-past {
+  border-top: 1px solid var(--border);
+}
+.exam-head {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 8px 0;
+  text-align: left;
+  color: var(--text);
+}
+.exam-head > svg {
+  width: 18px;
+  color: var(--text-2);
+}
+.exam-days {
+  flex: none;
+  width: 54px;
+  height: 54px;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  border-radius: 14px;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.exam.soon .exam-days {
+  background: #d8453a;
+  color: #fff;
+}
+.exam-days b {
+  font-size: 21px;
+  line-height: 1.1;
+}
+.exam-days small {
+  font-size: 11px;
+}
+.exam-title {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 8px;
+  overflow-wrap: anywhere;
+}
+.exams button.todo-title {
+  text-align: left;
+  color: var(--text);
+}
+.exam-new {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  color: var(--accent);
+}
+.exams-past {
+  display: grid;
+  padding-top: 6px;
+}
+.exams-past button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 38px;
+  color: var(--text-2);
+}
+.exams-past svg {
+  width: 17px;
+  height: 17px;
+  color: #2f9e62;
+}
+.exams-past small {
+  margin-left: auto;
+}
+.exam-view,
+.exam-edit {
+  display: grid;
+  gap: 16px;
+}
+.exam-date {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 17px;
+}
+.exam-date .btn {
+  margin-left: auto;
+}
+.exam-topics {
+  display: grid;
+  gap: 6px;
+  font-weight: 600;
+}
+.exam-topics textarea {
+  font: inherit;
+  font-weight: 400;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+  color: var(--text);
+  resize: vertical;
+}
+.plan h4 {
+  margin: 10px 0 0;
+  font-size: 14px;
+  color: var(--text-2);
+}
+.plan section.over {
+  opacity: 0.6;
+}
+.exam-scope {
+  margin: 0;
+  padding: 0;
+  max-height: 38vh;
+  overflow-y: auto;
+  list-style: none;
+  border-block: 1px solid var(--border);
+}
+.exam-scope label {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 44px;
+  overflow-wrap: anywhere;
+}
+.exam-scope input {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  accent-color: var(--accent);
+}
+.exam-scope i {
+  flex: none;
+  width: 22px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+  border-radius: 2px 5px 5px 2px;
+  color: #fff;
+}
+.exam-scope i:has(svg) {
+  width: 28px;
+  border-radius: 7px;
+}
+.exam-scope i svg {
+  width: 17px;
+  height: 17px;
+}
+@media (max-width: 520px) {
+  .study-ways {
+    grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+  }
+}

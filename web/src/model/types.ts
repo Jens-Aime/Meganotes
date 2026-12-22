@@ -124,6 +124,8 @@ export interface Notebook {
   openedAt?: number;
   /** versions of it that were sent or received, see heft.ts */
   seen?: string[];
+  /** made by the app out of other notebooks: a summary or exercises */
+  made?: "sheet" | "tasks";
 }
 
 export interface StoredFile {
@@ -239,6 +241,8 @@ export interface Card {
   image?: Blob;
   /** which side the picture is on, "front" if missing */
   imageSide?: "front" | "back";
+  /** parts of the picture that stay covered until the answer is shown: x, y, w, h from 0 to 1 */
+  cover?: [number, number, number, number][];
   createdAt: number;
   due: number;
   /** days until the next repetition */

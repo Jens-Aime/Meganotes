@@ -101,6 +101,7 @@ export function cleanNotebook(v: unknown, pages: Set<string>): Notebook | null {
     ...(n.trashedAt ? { trashedAt: time(n.trashedAt) } : {}),
     ...(n.lastPage !== undefined ? { lastPage: Math.round(num(n.lastPage, 0, 1e5, 0)) } : {}),
     ...(Array.isArray(n.seen) ? { seen: cleanIds(n.seen).slice(-60) } : {}),
+    ...(n.made === "sheet" || n.made === "tasks" ? { made: n.made } : {}),
     ...(n.openedAt ? { openedAt: time(n.openedAt) } : {}),
   };
 }
@@ -157,6 +158,7 @@ export function cleanCard(v: unknown): Card | null {
     front: text(c.front, 5000),
     back: text(c.back, 5000),
     ...(c.imageSide === "back" ? { imageSide: "back" as const } : {}),
+    ...(Array.isArray(c.cover) && c.cover.length ? { cover: c.cover.slice(0, 200).map((r) => [0, 1, 2, 3].map((i) => num(list(r)[i], -1, 2, 0)) as [number, number, number, number]) } : {}),
     createdAt: time(c.createdAt),
     due: time(c.due),
     interval: num(c.interval, 0, 3650, 0),

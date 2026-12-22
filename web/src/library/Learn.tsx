@@ -4,15 +4,16 @@ import { onRemoteChanges } from "../model/db";
 import { useAll } from "../model/log";
 import { addDays, byDay, byFolder, dayOf, duration, level, MIN, parseDay, streak } from "../model/study";
 import { setGoal, useClock } from "../model/timer";
-import type { Folder } from "../model/types";
+import type { Folder, Notebook } from "../model/types";
 import { CardsDialog } from "../ui/Cards";
 import { ClockButton, Ring, StartClock } from "../ui/Clock";
 import { Icon } from "../ui/icons";
+import { Exams } from "./Exams";
 import { Garden } from "./Garden";
 import { Todos } from "./Todos";
 
 /** Everything around learning: today, the clock, what is due and what has grown so far. */
-export function Learn({ folders }: { folders: Folder[] }) {
+export function Learn({ folders, notebooks, onOpen }: { folders: Folder[]; notebooks: Notebook[]; onOpen: (id: string, page?: number) => void }) {
   const sessions = useAll("sessions");
   const { timer, goal } = useClock();
   const [due, setDue] = useState<{ all: number; due: number } | null>(null);
@@ -93,6 +94,8 @@ export function Learn({ folders }: { folders: Folder[] }) {
           <Icon.chevronRight />
         </button>
       )}
+
+      <Exams folders={folders} notebooks={notebooks} onOpen={onOpen} />
 
       <Todos folders={folders} />
 

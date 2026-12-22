@@ -125,7 +125,7 @@ interface Envelope {
 
 const rec = (v: unknown) => v as Rec;
 const book = (nb: Notebook): Rec => ({ id: nb.id, title: nb.title, cover: nb.cover, pageIds: nb.pageIds });
-const card = ({ id, front, back, image, imageSide, createdAt }: Card): Rec => ({ id, front, back, createdAt, ...(image ? { image } : {}), ...(imageSide ? { imageSide } : {}) });
+const card = ({ id, front, back, image, imageSide, cover, createdAt }: Card): Rec => ({ id, front, back, createdAt, ...(image ? { image } : {}), ...(imageSide ? { imageSide } : {}), ...(cover ? { cover } : {}) });
 /** Whether a covering tape is lifted is up to everyone. */
 const open_ = (p: Page): Page => ({ ...p, items: (p.items ?? []).map((i) => (i.type === "tape" && i.open ? (({ open: _o, ...x }) => x)(i) : i)) });
 const pageOf = (p: Page) => open_(bare(p));

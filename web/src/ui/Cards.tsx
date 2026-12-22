@@ -12,32 +12,38 @@ const GRADES: { g: Grade; label: string }[] = [
   { g: "easy", label: "Leicht" },
 ];
 
-function Picture({ blob }: { blob: Blob }) {
+function Picture({ blob, cover, open }: { blob: Blob; cover?: Card["cover"]; open?: boolean }) {
   const [url, setUrl] = useState<string | null>(null);
   useEffect(() => {
     const u = URL.createObjectURL(blob);
     setUrl(u);
     return () => URL.revokeObjectURL(u);
   }, [blob]);
-  return url ? <img src={url} alt="Ausschnitt aus dem Heft" /> : null;
+  if (!url) return null;
+  return (
+    <span className={"picture" + (open ? " open" : "")}>
+      <img src={url} alt="Ausschnitt aus dem Heft" />
+      {cover?.map(([x, y, w, h], i) => <i key={i} style={{ left: `${x * 100}%`, top: `${y * 100}%`, width: `${w * 100}%`, height: `${h * 100}%` }} />)}
+    </span>
+  );
 }
 
-function Side({ card, side }: { card: Pick<Card, "front" | "back" | "image" | "imageSide">; side: "front" | "back" }) {
+function Side({ card, side, open }: { card: Pick<Card, "front" | "back" | "image" | "imageSide" | "cover">; side: "front" | "back"; open?: boolean }) {
   return (
     <>
-      {card.image && (card.imageSide ?? "front") === side && <Picture blob={card.image} />}
+      {card.image && (card.imageSide ?? "front") === side && <Picture blob={card.image} cover={card.cover} open={open} />}
       {card[side] && <p>{card[side]}</p>}
     </>
   );
 }
 
 /** Learn and manage flashcards of one notebook (or of all). */
-export function CardsDialog({ notebookId, title, onClose }: { notebookId?: string; title: string; onClose: () => void }) {
+export function CardsDialog({ notebookId, notebookIds, title, onClose }: { notebookId?: string; notebookIds?: string[]; title: string; onClose: () => void }) {
   const [cards, setCards] = useState<Card[] | null>(null);
   const [queue, setQueue] = useState<string[] | null>(null);
   const [open, setOpen] = useState(false);
   const [edit, setEdit] = useState<Card | "new" | null>(null);
-  const reload = () => listCards(notebookId).then(setCards);
+  const reload = () => listCards(notebookId).then((c) => setCards(notebookIds ? c.filter((x) => notebookIds.includes(x.notebookId)) : c));
   useEffect(() => {
     void reload();
     return onRemoteChanges((c) => c.some((x) => x.store === "cards") && void reload());
@@ -76,8 +82,8 @@ export function CardsDialog({ notebookId, title, onClose }: { notebookId?: strin
         {card ? (
           <div className="learn">
             <div className="card-face">
-              <Side card={card} side="front" />
-              {open && (
+              <Side card={card} side="front" open={open} />
+              {open && !!(card.back || card.imageSide === "back") && (
                 <div className="card-back">
                   <Side card={card} side="back" />
                 </div>
@@ -141,8 +147,8 @@ export function CardsDialog({ notebookId, title, onClose }: { notebookId?: strin
               {cards.map((c) => (
                 <li key={c.id}>
                   <button onClick={() => setEdit(c)}>
-                    <b>{c.front || "Bild aus dem Heft"}</b>
-                    <span>{c.back || "Bild aus dem Heft"}</span>
+                    <b>{c.front || (c.cover ? "Lückenkarte" : "Bild aus dem Heft")}</b>
+                    {!c.cover && <span>{c.back || "Bild aus dem Heft"}</span>}
                   </button>
                   <i>{c.due <= Date.now() ? "fällig" : new Date(c.due).toLocaleDateString("de-DE", { day: "numeric", month: "short" })}</i>
                   <button
@@ -166,14 +172,15 @@ export function CardsDialog({ notebookId, title, onClose }: { notebookId?: strin
   );
 }
 
-type Draft = Pick<Card, "front" | "back" | "image" | "imageSide">;
+type Draft = Pick<Card, "front" | "back" | "image" | "imageSide" | "cover">;
 
 export function CardEditor({ initial, onSave, onClose }: { initial?: Draft; onSave: (d: Draft) => Promise<void>; onClose: () => void }) {
   const [front, setFront] = useState(initial?.front ?? "");
   const [back, setBack] = useState(initial?.back ?? "");
   const [side, setSide] = useState(initial?.imageSide ?? "front");
   const image = initial?.image;
-  const ready = !!(front.trim() || (image && side === "front")) && !!(back.trim() || (image && side === "back"));
+  const cover = initial?.cover;
+  const ready = !!cover || !!(front.trim() || (image && side === "front")) && !!(back.trim() || (image && side === "back"));
   return (
     <Dialog
       title="Karteikarte"
@@ -192,16 +199,16 @@ export function CardEditor({ initial, onSave, onClose }: { initial?: Draft; onSa
         {image && (
           <>
             <div className="card-face">
-              <Picture blob={image} />
+              <Picture blob={image} cover={cover} open />
             </div>
-            <div className="seg">
+            {!cover && <div className="seg">
               <button className={"seg-btn" + (side === "front" ? " active" : "")} onClick={() => setSide("front")}>
                 Bild ist die Frage
               </button>
               <button className={"seg-btn" + (side === "back" ? " active" : "")} onClick={() => setSide("back")}>
                 Bild ist die Antwort
               </button>
-            </div>
+            </div>}
           </>
         )}
         <label>

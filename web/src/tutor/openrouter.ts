@@ -173,3 +173,38 @@ export async function orRead(opts: { apiKey: string; model: string; page: PageCo
   const j = await res.json();
   return String(j?.choices?.[0]?.message?.content ?? "").trim();
 }
+
+/** An answer in a given form, from pages that are pictures or text. */
+export async function orJson(opts: {
+  apiKey: string;
+  model: string;
+  system: string;
+  parts: ({ image: string; type: string } | { text: string })[];
+  task: string;
+  schema: unknown;
+  signal?: AbortSignal;
+}): Promise<string> {
+  const ask = (structured: boolean) =>
+    fetch(URL, {
+      method: "POST",
+      headers: headers(opts.apiKey),
+      signal: opts.signal,
+      body: JSON.stringify({
+        model: opts.model,
+        max_tokens: 12000,
+        messages: [
+          { role: "system", content: `${opts.system}\n\nAntworte ausschließlich mit JSON nach diesem Schema: ${JSON.stringify(opts.schema)}` },
+          {
+            role: "user",
+            content: [...opts.parts.map((p): Part => ("text" in p ? { type: "text", text: p.text } : { type: "image_url", image_url: { url: `data:${p.type};base64,${p.image}` } })), { type: "text", text: opts.task }],
+          },
+        ] satisfies Msg[],
+        ...(structured ? { response_format: { type: "json_schema", json_schema: { name: "lernstoff", strict: true, schema: opts.schema } } } : {}),
+      }),
+    });
+  let res = await ask(true);
+  if (res.status === 400 || res.status === 404) res = await ask(false);
+  if (!res.ok) await fail(res);
+  const j = await res.json();
+  return String(j?.choices?.[0]?.message?.content ?? "");
+}

@@ -24,6 +24,8 @@ import type { Arrival } from "../ui/ReceiveDialog";
 import { Avatar } from "../ui/Friends";
 import { Faces, isWriting, others, TogetherDialog } from "../ui/Together";
 import { useRooms } from "../model/rooms";
+import { StudyDialog } from "../ui/Study";
+import type { Scope } from "../model/gather";
 import { SendDialog } from "../ui/SendDialog";
 import { listCards } from "../model/cards";
 import { CardsDialog } from "../ui/Cards";
@@ -63,6 +65,7 @@ export function Library({
   const account = useAccount();
   const { inbox } = useFriends();
   const rooms = useRooms();
+  const [study, setStudy] = useState<{ scope: Scope; title: string; folderId: string | null } | null>(null);
   const [together, setTogether] = useState<string | null>(null);
   const [sending, setSending] = useState<string | null>(null);
   const [notebooks, setNotebooks] = useState<Notebook[] | null>(null);
@@ -344,6 +347,7 @@ export function Library({
   ];
 
   const cardItems = (nb: Notebook, rect: DOMRect): MenuItem[] => [
+    ...(nb.made ? [] : [{ label: "Lernen", icon: <Icon.cards />, onClick: () => setStudy({ scope: { folderIds: [], notebookIds: [nb.id] }, title: nb.title, folderId: nb.folderId ?? null }) }]),
     ...(account.share ? [{ label: "Gemeinsam schreiben", icon: <Icon.people />, onClick: () => setTogether(nb.id) }] : []),
     { label: "Senden", icon: <Icon.plane />, onClick: () => setSending(nb.id) },
     {
@@ -419,6 +423,7 @@ export function Library({
   ];
 
   const folderItems = (f: Folder, rect: DOMRect): MenuItem[] => [
+    { label: "Lernen", icon: <Icon.cards />, onClick: () => setStudy({ scope: { folderIds: [f.id], notebookIds: [] }, title: f.name, folderId: f.id }) },
     {
       label: "Umbenennen",
       onClick: async () => {
@@ -726,7 +731,7 @@ export function Library({
           </div>
         )}
         {notebooks === null ? null : studying ? (
-          <Learn folders={folders} />
+          <Learn folders={folders} notebooks={all} onOpen={onOpen} />
         ) : trash ? (
           trashed.length ? (
             grid(trashed.map(card))
@@ -855,6 +860,7 @@ export function Library({
           }}
         />
       )}
+      {study && <StudyDialog {...study} onOpen={(id) => onOpen(id)} onClose={() => (setStudy(null), void reload())} />}
       {together && <TogetherDialog notebookId={together} onClose={() => setTogether(null)} onFriends={() => (setTogether(null), onReceive({ tab: "me" }))} />}
       {sending && <SendDialog notebookId={sending} onClose={() => setSending(null)} onFriends={() => (setSending(null), onReceive({ tab: "me" }))} />}
       {creating && (
