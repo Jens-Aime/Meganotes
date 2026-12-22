@@ -2298,6 +2298,23 @@ button:disabled {
   font-size: 13px;
   color: var(--text-2);
 }
+.side-text {
+  position: relative;
+}
+.side-text > .icon-btn {
+  position: absolute;
+  top: -8px;
+  right: 0;
+}
+.side-shown {
+  margin-top: 6px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--surface-2);
+  font-size: 16px;
+  white-space: pre-wrap;
+  overflow-x: auto;
+}
 .card-edit textarea,
 .read-text {
   width: 100%;
@@ -2738,6 +2755,59 @@ body:has(.teacher-bar, .player, .grid-bar) .rec-pill {
   .nav .tutor-btn > span:not(.tutor-live-dot) {
     display: none;
   }
+}
+.formula {
+  display: inline-block;
+}
+.formula-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.formula-view {
+  display: flex;
+  min-height: 116px;
+  max-height: 32vh;
+  overflow: auto;
+  padding: 12px 14px;
+  background: #fff;
+  color: #1d1d1f;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}
+.formula-view .formula {
+  flex-shrink: 0;
+  margin: auto;
+}
+.formula-form textarea {
+  resize: none;
+}
+.formula-keys {
+  display: grid;
+  grid-template-columns: repeat(8, 1fr);
+  gap: 5px;
+}
+.formula-keys button {
+  display: grid;
+  place-items: center;
+  height: 40px;
+  padding: 0;
+  overflow: hidden;
+  border-radius: 10px;
+  background: var(--surface-2);
+  color: var(--text);
+  touch-action: manipulation;
+}
+.formula-keys button.num {
+  background: var(--bg);
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+.formula-keys button.next {
+  background: var(--accent);
+  color: #fff;
+}
+.formula-keys button:active {
+  filter: brightness(0.9);
 }
 .graph-form {
   display: flex;

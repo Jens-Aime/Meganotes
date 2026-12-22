@@ -2,6 +2,7 @@
 import type { ImageItem, PageItem, TapeItem, TextItem } from "../model/types";
 import { getFile } from "../model/db";
 import type { BBox } from "./geometry";
+import { drawFormula, formulaBox } from "./formula";
 
 export const TEXT_FONT = '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif';
 export const LINE_HEIGHT = 1.3;
@@ -58,7 +59,20 @@ export function linkBox(text: string, link: string): Omit<TextItem, "id"> {
   return { ...t, w: Math.min(360, Math.ceil(ctx.measureText(text).width) + TEXT_PAD * 2 + 12) };
 }
 
+/** Fonts differ a little between devices: a formula never gets wider than its box. */
+function formulaIn(t: TextItem) {
+  const b = formulaBox(t.text);
+  return { b, size: Math.min(t.size, Math.max(1, t.w - TEXT_PAD * 2) / b.w) };
+}
+
+/** The box for a formula, as wide as it is. */
+export const formulaItem = (t: TextItem): TextItem => ({ ...t, math: true, w: formulaBox(t.text).w * t.size + TEXT_PAD * 2 });
+
 export function textHeight(t: TextItem) {
+  if (t.math) {
+    const { b, size } = formulaIn(t);
+    return (b.up + b.down) * size + TEXT_PAD * 2;
+  }
   return wrapText(t).length * t.size * LINE_HEIGHT + TEXT_PAD * 2;
 }
 
@@ -200,6 +214,18 @@ function drawImageItem(ctx: CanvasRenderingContext2D, it: ImageItem, onReady?: (
 }
 
 export function drawTextItem(ctx: CanvasRenderingContext2D, it: TextItem) {
+  if (it.math) {
+    const { b, size } = formulaIn(it);
+    if (it.bg) {
+      ctx.save();
+      ctx.fillStyle = it.bg;
+      ctx.beginPath();
+      ctx.roundRect(it.x, it.y, it.w, textHeight(it), boxRadius(it));
+      ctx.fill();
+      ctx.restore();
+    }
+    return drawFormula(ctx, b, it.x + TEXT_PAD, it.y + TEXT_PAD + b.up * size, size, it.color);
+  }
   const lines = wrapText(it);
   ctx.save();
   if (it.bg) {

@@ -58,7 +58,7 @@ let left: { width?: number; height?: number; text?: string; failed?: number; wri
 /** Copies for other apps, too: a typed text as text, everything else as a picture. Has to be called from a tap. */
 export function copyOutside(c: Clip) {
   const [only] = c.items;
-  if (c.items.length === 1 && !c.strokes.length && only.type === "text") {
+  if (c.items.length === 1 && !c.strokes.length && only.type === "text" && !only.math) {
     return written({ text: only.text }, () => navigator.clipboard.writeText(only.text));
   }
   const pad = 10;

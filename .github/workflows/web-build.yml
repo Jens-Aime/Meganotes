@@ -34,7 +34,7 @@ jobs:
       - run: npm audit --omit=dev --audit-level=high
       - run: node --test ../server/*.test.mjs tests/*.test.mjs
       # real-browser checks; a failure stops the release
-      - run: npm install --no-save playwright@1 && npx playwright install --with-deps --only-shell chromium
+      - run: bash ../.github/browser.sh --only-shell chromium
       - run: |
           # the real server, so its security headers are tested too
           STATIC_DIR=dist PORT=4173 node ../server/server.mjs &
@@ -58,7 +58,7 @@ jobs:
           cache: npm
           cache-dependency-path: web/package-lock.json
       - run: npm ci && npm run build
-      - run: bash ../.github/webkit.sh
+      - run: bash ../.github/browser.sh webkit
       - run: BROWSER=webkit node tests/sync.cjs
 
   # Publishes to fly.io once the GitHub secret FLY_API_TOKEN exists

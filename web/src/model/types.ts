@@ -64,6 +64,8 @@ export interface TextItem {
   bg?: string;
   /** where a tap leads, see jump.ts */
   link?: string;
+  /** the text is a formula and is typeset, see formula.ts */
+  math?: boolean;
   /** clockwise rotation around the centre, in radians */
   rot?: number;
 }

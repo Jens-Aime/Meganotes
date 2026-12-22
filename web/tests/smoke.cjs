@@ -1671,6 +1671,72 @@ z.close()`;
     ok((await page0(p)).s.length === before + 1, "schreibt nicht mehr");
   },
 
+  async "Formel: Tastenfeld, antippen und ändern, aus Text, vergrößern, in der PDF"(p) {
+    await newNotebook(p, "Formeln");
+    await p.click("[aria-label=Einfügen]");
+    await p.click(".menu >> text=/^Formel$/");
+    const NEXT = "Weiter zur nächsten Stelle";
+    const keys = async (...l) => { for (const k of l) await p.click(`.formula-keys [aria-label='${k}']`); };
+    const field = "[aria-label='Formel eingeben']";
+    const typed = async (t) => ok((await p.inputValue(field)) === t, `${await p.inputValue(field)} statt ${t}`);
+    ok(await p.isDisabled(".dialog >> text=Fertig"), "leere Formel lässt sich einsetzen");
+    await keys("x", "Hochgestellt", "2", NEXT, "Gleich", "Bruch", "Wurzel", "Löschen", "1", NEXT, "4", NEXT);
+    await typed("x^(2) = (1)/(4)");
+    // what is selected goes into the root
+    await p.evaluate((f) => document.querySelector(f).setSelectionRange(8, 15), field);
+    await keys("Wurzel");
+    await typed("x^(2) = sqrt((1)/(4))");
+    await p.click(".dialog >> text=Fertig");
+    const item = () => p.evaluate(() => window.__engine.pages[0].items?.[0]);
+    await p.waitForFunction(() => window.__engine.pages[0].items?.length === 1);
+    const one = await item();
+    ok(one.math && one.text === "x^(2) = sqrt((1)/(4))" && one.w > 50 && one.w < 200, JSON.stringify(one));
+    // it is drawn: ink in the upper and the lower half
+    const dark = () => p.evaluate(() => {
+      const e = window.__engine, i = e.pages[0].items[0];
+      e.clearSelection();
+      e.requestRender();
+      return new Promise((ok) => setTimeout(() => {
+        const b = e.toScreen(e.pages[0].id, { x: i.x, y: i.y, w: i.w, h: 30 });
+        const c = [...document.querySelectorAll(".page-host canvas, .editor canvas, canvas")].sort((a, b) => b.width * b.height - a.width * a.height)[0];
+        const k = c.width / c.clientWidth;
+        const d = c.getContext("2d").getImageData(b.x * k, b.y * k, b.w * k, b.h * k).data;
+        let n = 0;
+        for (let j = 0; j < d.length; j += 4) if (d[j + 3] > 200 && d[j] + d[j + 1] + d[j + 2] < 200) n++;
+        ok(n);
+      }, 300));
+    });
+    ok((await dark()) > 60, "Formel nicht gezeichnet");
+    // tap to change it: the same item, in its place
+    await p.click("[aria-label=Text]");
+    const at = await p.evaluate(() => { const e = window.__engine, i = e.pages[0].items[0], r = e.toScreen(e.pages[0].id, { x: i.x, y: i.y, w: i.w, h: 20 }), h = document.querySelector("canvas").getBoundingClientRect(); return [h.x + r.x + r.w / 2, h.y + r.y + r.h / 2]; });
+    await p.mouse.click(...at);
+    await typed("x^(2) = sqrt((1)/(4))");
+    await p.fill(field, "x = 1/2\n2x = 1");
+    await p.click(".dialog >> text=Abbrechen");
+    ok((await item()).text === one.text, "Abbrechen ändert die Formel");
+    await p.mouse.click(...at);
+    await p.fill(field, "x = 1/2\n2x = 1");
+    await p.click(".dialog >> text=Fertig");
+    const two = await item();
+    ok(two.id === one.id && two.x === one.x && two.text === "x = 1/2\n2x = 1" && two.w < one.w, "geändert: " + JSON.stringify(two));
+    // resizing keeps the shape
+    await p.evaluate(() => { const e = window.__engine; e.upsertItem(e.pages[0].id, { id: "t", type: "text", x: 100, y: 500, w: 200, text: "a/b + sqrt(2)", size: 20, color: "#1d1d1f" }); });
+    await p.click("[aria-label=Lasso]");
+    await p.evaluate(() => { const e = window.__engine; e.selectIds(e.pages[0].id, new Set(["t"])); });
+    await p.click("[aria-label='Mehr für die Auswahl']");
+    await p.click(".menu >> text=Als Formel setzen");
+    const t = await p.evaluate(() => window.__engine.pages[0].items.find((i) => i.id === "t"));
+    ok(t.math && t.w < 120 && t.size === 20, "aus Text: " + JSON.stringify(t));
+    await p.click("[aria-label=Exportieren]");
+    const [dl] = await Promise.all([p.waitForEvent("download"), p.click(".menu >> text=Ganzes Notizbuch als PDF")]);
+    const pdf = fs.readFileSync(await dl.path()).toString("latin1");
+    ok((pdf.match(/\/Subtype \/Image/g) ?? []).length >= 2, "Formeln fehlen in der PDF");
+    await p.waitForTimeout(1200);
+    await p.reload();
+    await p.waitForFunction(() => window.__engine?.pages[0]?.items?.filter((i) => i.math).length === 2);
+  },
+
   async "Rechner: rechnen, Ergebnis weiterverwenden, aufs Blatt, daneben schreiben"(p) {
     await newNotebook(p);
     await p.click("[aria-label=Einfügen]");
@@ -2012,6 +2078,41 @@ z.close()`;
     await p.waitForSelector(".todos li.done");
     await p.reload();
     await p.waitForSelector(".todos li.done:has-text('Blatt 7')");
+  },
+
+  async "Karteikarten mit Formeln: einsetzen, gesetzt anzeigen, abfragen"(p) {
+    await newNotebook(p, "Formelkarten");
+    await p.click("[aria-label=Mehr]");
+    await p.click(".menu >> text=Karteikarten");
+    await p.click(".dialog button:has-text('Neue Karte')");
+    const front = p.locator(".side-text textarea").first(),
+      back = p.locator(".side-text textarea").last();
+    await front.fill("Ableitung von  nach x");
+    await front.evaluate((e) => e.setSelectionRange(14, 14));
+    await p.click("[aria-label='Formel auf die Vorderseite']");
+    await p.fill("[aria-label='Formel eingeben']", "x^3/3");
+    await p.keyboard.press("Escape");
+    ok((await p.locator(".dialog").count()) >= 1 && (await front.inputValue()) === "Ableitung von  nach x", "Escape schließt auch die Karte");
+    await p.waitForTimeout(50);
+    await p.click("[aria-label='Formel auf die Vorderseite']");
+    await p.fill("[aria-label='Formel eingeben']", "x^3/3");
+    await p.click(".dialog[aria-label=Formel] >> text=Fertig");
+    ok((await front.inputValue()) === "Ableitung von $x^3/3$ nach x", await front.inputValue());
+    ok((await p.locator(".side-shown canvas").count()) === 1, "Vorschau fehlt");
+    await back.fill("$x^2$");
+    await p.click(".dialog >> text=Sichern");
+    await p.waitForSelector(".card-list canvas[aria-label='x^3/3']");
+    ok(!(await p.textContent(".card-list")).includes("$"), "Dollarzeichen zu sehen");
+    // money is no formula
+    await p.click(".card-list li button");
+    await back.fill("$5 und $6");
+    ok((await p.locator(".side-shown").count()) === 1, "Geldbetrag als Formel");
+    await back.fill("$x^2$");
+    await p.click(".dialog >> text=Sichern");
+    await p.click(".cards-top button:has-text('lernen')");
+    await p.waitForSelector(".card-face canvas[aria-label='x^3/3']");
+    await p.click("text=Antwort zeigen");
+    await p.waitForSelector(".card-back canvas[aria-label='x^2']");
   },
 
   async "Karteikarten: Liste einfügen, auswählen, schreiben, zuordnen"(p) {

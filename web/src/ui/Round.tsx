@@ -1,3 +1,4 @@
+import { Rich } from "./Formula";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { intervalText, review, changeCard, type Grade } from "../model/cards";
 import { logSession } from "../model/log";
@@ -171,7 +172,7 @@ function Choose({ card, all, onDone }: { card: Card; all: Card[]; onDone: (right
       <div className="choices">
         {list.map((x) => (
           <button key={x} disabled={picked !== null} className={picked === null ? "" : x === card.back ? "right" : x === picked ? "wrong" : ""} onClick={() => setPicked(x)}>
-            {x}
+            <Rich text={x} size={17} max={240} />
           </button>
         ))}
       </div>
@@ -202,7 +203,7 @@ function Type({ card, onDone }: { card: Card; onDone: (right: boolean) => void }
       <input className={"text-input answer" + (result ? ` ${result}` : "")} aria-label="Antwort" placeholder="Antwort" autoFocus autoComplete="off" autoCapitalize="off" autoCorrect="off" spellCheck={false} readOnly={!!result} value={text} onChange={(e) => setText(e.target.value)} />
       {result && result !== "right" && (
         <p className="solution">
-          <Icon.check /> {card.back}
+          <Icon.check /> <Rich text={card.back} />
         </p>
       )}
       <div className="row">
@@ -247,7 +248,7 @@ function Pairs({ cards, onDone }: { cards: Card[]; onDone: (r: [string, boolean]
     <div className="pairs">
       {tiles.map((t, i) => (
         <button key={t.id + t.side} className={(gone.has(t.id) ? "gone" : bad.includes(i) ? "bad" : picked === i ? "picked" : "") + (t.side === "back" ? " back" : "")} disabled={gone.has(t.id)} aria-pressed={picked === i} onClick={() => pick(i)}>
-          {t.text}
+          <Rich text={t.text} size={16} max={130} />
         </button>
       ))}
     </div>

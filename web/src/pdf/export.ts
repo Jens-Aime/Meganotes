@@ -93,14 +93,15 @@ async function drawItemPdf(doc: PDFDocument, out: PDFPage, it: Exclude<PageItem,
       out.drawImage(img, { x: it.x, y: h - it.y - it.h, width: it.w, height: it.h });
     } else {
       const lines = wrapText(it).map(plain);
-      if (!encodable(font, lines.join(""))) {
+      if (it.math || !encodable(font, lines.join(""))) {
         // draw the whole box as a sharp image so formulas don't turn into "?"
         const b = itemBox(it);
         const c = document.createElement("canvas");
-        c.width = Math.ceil(b.w * 4);
-        c.height = Math.ceil(b.h * 4);
+        const k = Math.min(it.math ? 6 : 4, 4000 / Math.max(b.w, b.h));
+        c.width = Math.ceil(b.w * k);
+        c.height = Math.ceil(b.h * k);
         const ctx = c.getContext("2d")!;
-        ctx.setTransform(4, 0, 0, 4, -b.x * 4, -b.y * 4);
+        ctx.setTransform(c.width / b.w, 0, 0, c.height / b.h, (-b.x * c.width) / b.w, (-b.y * c.height) / b.h);
         drawTextItem(ctx, it);
         const img = await doc.embedPng(await canvasBytes(c, "image/png"));
         out.drawImage(img, { x: b.x, y: h - b.y - b.h, width: b.w, height: b.h });

@@ -1,3 +1,4 @@
+import { hasMath, Rich } from "./Formula";
 import { useEffect, useState } from "react";
 import type { Card } from "../model/types";
 import { canSpeak, hush, LANGUAGES, languageOf, setLanguage, speak, type Which } from "../model/voice";
@@ -66,8 +67,8 @@ export function Side({ card, side, open }: { card: Pick<Card, "front" | "back" |
       {card.image && (card.imageSide ?? "front") === side && <Picture blob={card.image} cover={card.cover} open={open} />}
       {card[side] && (
         <p>
-          {card[side]}
-          {canSpeak() && <Speaker deck={card.notebookId} side={card.swapped ? (side === "front" ? "back" : "front") : side} text={card[side]} />}
+          <Rich text={card[side]} size={24} />
+          {canSpeak() && !hasMath(card[side]) && <Speaker deck={card.notebookId} side={card.swapped ? (side === "front" ? "back" : "front") : side} text={card[side]} />}
         </p>
       )}
     </>

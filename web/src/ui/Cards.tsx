@@ -1,4 +1,6 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { FormulaDialog } from "../editor/FormulaDialog";
+import { hasMath, Rich } from "./Formula";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { Card } from "../model/types";
 import { addCards, deleteCard, listCards, changeCard } from "../model/cards";
 import { onRemoteChanges } from "../model/db";
@@ -63,8 +65,8 @@ export function CardsDialog({ notebookId, notebookIds, title, onClose }: { noteb
             {found.slice(0, 3).map((c, i) => (
               <li key={i}>
                 <span className="list-pair">
-                  <b>{c.front}</b>
-                  <span>{c.back}</span>
+                  <b><Rich text={c.front} size={16} max={240} /></b>
+                  <span><Rich text={c.back} size={15} max={240} /></span>
                 </span>
               </li>
             ))}
@@ -136,8 +138,8 @@ export function CardsDialog({ notebookId, notebookIds, title, onClose }: { noteb
               {cards.map((c) => (
                 <li key={c.id}>
                   <button onClick={() => setEdit(c)}>
-                    <b>{c.front || (c.cover ? "Lückenkarte" : "Bild aus dem Heft")}</b>
-                    {!c.cover && <span>{c.back || "Bild aus dem Heft"}</span>}
+                    <b><Rich text={c.front || (c.cover ? "Lückenkarte" : "Bild aus dem Heft")} size={16} max={300} /></b>
+                    {!c.cover && <span><Rich text={c.back || "Bild aus dem Heft"} size={15} max={300} /></span>}
                   </button>
                   <i>{c.due <= Date.now() ? "fällig" : new Date(c.due).toLocaleDateString("de-DE", { day: "numeric", month: "short" })}</i>
                   <button
@@ -161,19 +163,66 @@ export function CardsDialog({ notebookId, notebookIds, title, onClose }: { noteb
   );
 }
 
+function SideText({ name, value, set, placeholder, busy }: { name: string; value: string; set: (s: string) => void; placeholder: string; busy: (b: boolean) => void }) {
+  const field = useRef<HTMLTextAreaElement>(null);
+  const [at, setAt] = useState<number | null>(null);
+  const close = () => {
+    setAt(null);
+    setTimeout(() => busy(false));
+  };
+  return (
+    <div className="side-text">
+      <label>
+        {name}
+        <textarea ref={field} rows={3} value={value} onChange={(e) => set(e.target.value)} placeholder={placeholder} />
+      </label>
+      <button
+        type="button"
+        className="icon-btn small"
+        aria-label={`Formel auf die ${name}`}
+        onClick={() => {
+          busy(true);
+          setAt(field.current!.selectionStart);
+        }}
+      >
+        <Icon.formula />
+      </button>
+      {hasMath(value) && (
+        <div className="side-shown">
+          <Rich text={value} />
+        </div>
+      )}
+      {at !== null && (
+        <FormulaDialog
+          value=""
+          onClose={close}
+          onDone={(f) => {
+            close();
+            const [a, b] = [value.slice(0, at), value.slice(at)];
+            const [gap, space] = [a && !/\s$/.test(a) ? " " : "", b && !/^[\s.,;:!?]/.test(b) ? " " : ""];
+            set(a + gap + "$" + f + "$" + space + b);
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
 type Draft = Pick<Card, "front" | "back" | "image" | "imageSide" | "cover">;
 
 export function CardEditor({ initial, onSave, onClose }: { initial?: Draft; onSave: (d: Draft) => Promise<void>; onClose: () => void }) {
   const [front, setFront] = useState(initial?.front ?? "");
   const [back, setBack] = useState(initial?.back ?? "");
   const [side, setSide] = useState(initial?.imageSide ?? "front");
+  /** a formula is being written on top: Escape closes only that */
+  const [writing, setWriting] = useState(false);
   const image = initial?.image;
   const cover = initial?.cover;
   const ready = !!cover || !!(front.trim() || (image && side === "front")) && !!(back.trim() || (image && side === "back"));
   return (
     <Dialog
       title="Karteikarte"
-      onClose={onClose}
+      onClose={() => !writing && onClose()}
       footer={
         <button
           className="link strong"
@@ -200,14 +249,8 @@ export function CardEditor({ initial, onSave, onClose }: { initial?: Draft; onSa
             </div>}
           </>
         )}
-        <label>
-          Vorderseite
-          <textarea rows={3} value={front} onChange={(e) => setFront(e.target.value)} placeholder="Frage oder Begriff" />
-        </label>
-        <label>
-          Rückseite
-          <textarea rows={3} value={back} onChange={(e) => setBack(e.target.value)} placeholder="Antwort" />
-        </label>
+        <SideText name="Vorderseite" value={front} set={setFront} placeholder="Frage oder Begriff" busy={setWriting} />
+        <SideText name="Rückseite" value={back} set={setBack} placeholder="Antwort" busy={setWriting} />
       </div>
     </Dialog>
   );

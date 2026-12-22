@@ -13,6 +13,7 @@ import { TextEditor } from "./TextEditor";
 import { Calculator } from "./Calculator";
 import { ElementPicker } from "./ElementPicker";
 import { findTarget, linkAt } from "./follow";
+import { FormulaDialog } from "./FormulaDialog";
 import { GraphForm } from "./GraphForm";
 import { PageHistory } from "./PageHistory";
 import { LinkDialog } from "./LinkDialog";
@@ -22,7 +23,7 @@ import { TableForm } from "./TableForm";
 import { Beside, saveBeside, savedBeside } from "./Beside";
 import { contentBox, saveElement } from "./elements";
 import { TeacherBar } from "./TeacherBar";
-import { itemBBox, prepareImage, textHeight } from "../ink/items";
+import { formulaItem, itemBBox, prepareImage, textHeight } from "../ink/items";
 import { strokeBBox, unionBBox, type BBox } from "../ink/geometry";
 import type { TutorHost } from "../tutor/tools";
 import { getFile, saveFile } from "../model/db";
@@ -183,6 +184,8 @@ export function Editor({
   }, []);
   const [graph, setGraph] = useState<DOMRect | null>(null);
   const [table, setTable] = useState<DOMRect | null>(null);
+  /** a formula being written: a new one, or one that is on the page */
+  const [formula, setFormula] = useState<{ pageId: string; item: TextItem } | "new" | null>(null);
   /** another notebook next to this one, to look things up */
   const [beside, setBeside] = useState(() => !!savedBeside(notebookId)?.id);
   const [selMore, setSelMore] = useState<DOMRect | null>(null);
@@ -303,6 +306,7 @@ export function Editor({
       },
       onEditText: (page, item, isNew) => {
         engine.clearSelection();
+        if (item.math) return setFormula({ pageId: page.id, item });
         engine.setEditing(item.id);
         setEditingText({ pageId: page.id, item, isNew });
       },
@@ -1610,7 +1614,7 @@ export function Editor({
             <Calculator
               onClose={() => setCalc(false)}
               onPlace={(text) => {
-                const t: TextItem = { id: uid(), type: "text", x: 0, y: 0, w: Math.min(420, 40 + text.length * 10), text, size: 16, color: tools.penColor };
+                const t = formulaItem({ id: uid(), type: "text", x: 0, y: 0, w: 0, text, size: 16, color: tools.penColor });
                 place({ strokes: [], items: [t], bbox: contentBox([], [t]) });
               }}
             />
@@ -1655,6 +1659,7 @@ export function Editor({
                     const t = e.selectedText()!;
                     const pg = e.selectionPage()!;
                     e.clearSelection();
+                    if (t.math) return setFormula({ pageId: pg.id, item: t });
                     e.setEditing(t.id);
                     setEditingText({ pageId: pg.id, item: t, isNew: false });
                   }}
@@ -1769,6 +1774,7 @@ export function Editor({
             { label: "Foto aufnehmen", icon: <Icon.camera />, onClick: () => cameraRef.current?.click() },
             { label: "Blatt scannen", icon: <Icon.scan />, onClick: () => scanRef.current?.click() },
             { label: "PDF-Seiten", icon: <Icon.file />, onClick: () => pdfRef.current?.click() },
+            { label: "Formel", icon: <Icon.formula />, onClick: () => setFormula("new") },
             { label: "Funktionsgraph", icon: <Icon.graph />, onClick: () => setGraph(insertMenu) },
             { label: "Geodreieck und Zirkel", icon: <Icon.setSquare />, onClick: () => layGuide("set") },
             { label: "Platz schaffen", icon: <Icon.room />, onClick: () => engineRef.current?.setSpacing(true) },
@@ -1801,6 +1807,21 @@ export function Editor({
                     ...(targetOf(t) ? [{ label: "Öffnen", icon: <Icon.share />, onClick: () => void follow(targetOf(t)!, engineRef.current!.selectionPage()!, t.x, t.y) }] : []),
                     { label: t.link ? "Verknüpfung ändern" : "Verknüpfen", icon: <Icon.link />, onClick: () => setLinking({ now: t.link, selected: true }) },
                     ...(t.link ? [{ label: "Verknüpfung lösen", icon: <Icon.close />, onClick: () => engineRef.current?.linkSelection(null) }] : []),
+                  ]
+                : [])(engineRef.current?.selectedText()),
+            ...((t) =>
+              t && !t.math
+                ? [
+                    {
+                      label: "Als Formel setzen",
+                      icon: <Icon.formula />,
+                      onClick: () => {
+                        const e = engineRef.current!;
+                        const pg = e.selectionPage()!;
+                        e.clearSelection();
+                        e.upsertItem(pg.id, formulaItem(t));
+                      },
+                    },
                   ]
                 : [])(engineRef.current?.selectedText()),
             { label: "Schrift aufräumen", icon: <Icon.tidy />, onClick: () => void (engineRef.current?.tidySelection() || flash("Hier ist keine Handschrift.")) },
@@ -1889,6 +1910,18 @@ export function Editor({
             }}
           />
         </Popover>
+      )}
+      {formula && (
+        <FormulaDialog
+          value={formula === "new" ? "" : formula.item.text}
+          onClose={() => setFormula(null)}
+          onDone={(text) => {
+            setFormula(null);
+            if (formula !== "new") return engineRef.current?.upsertItem(formula.pageId, formulaItem({ ...formula.item, text }));
+            const t = formulaItem({ id: uid(), type: "text", x: 0, y: 0, w: 0, text, size: Math.max(16, tools.textSize), color: tools.penColor });
+            place({ strokes: [], items: [t], bbox: contentBox([], [t]) });
+          }}
+        />
       )}
       {graph && (
         <Popover anchor={graph} onClose={() => setGraph(null)} width={Math.min(440, window.innerWidth - 24)}>

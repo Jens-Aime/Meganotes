@@ -968,6 +968,9 @@ const tests = {
     await saved(a);
     await roomSettle(a, c);
     eq([await strokes(a), await strokes(c)], [3, 3], "echter Strich nach dem Neustart entfernt");
+    // a formula stays a formula on the way
+    await c.evaluate(() => { const e = window.__engine; e.upsertItem(e.pages[0].id, { id: "formel123456", type: "text", x: 60, y: 60, w: 60, text: "a/b", size: 18, color: "#1d1d1f", math: true }); });
+    await a.waitForFunction(() => window.__engine.pages[0].items?.[0]?.math === true && window.__engine.pages[0].items[0].text === "a/b");
   },
 
   async "Gemeinsam: der Abgleich läuft weiter, wenn er gerade beim Zurücknehmen fällig war"(b, s) {
@@ -1024,21 +1027,26 @@ const tests = {
     await a.waitForSelector("[aria-label*='Peter ist da']");
     await roomSettle(a, c);
     // the live message is slow and no packet gets out before the reload
-    let live, put = true;
-    await a.route("**/api/room/**", async (r) => {
-      const q = r.request();
-      if (q.method() === "POST" && q.url().endsWith("/live") && put) return void (live ??= q.postDataBuffer()), r.abort();
-      return q.method() === "PUT" && put ? r.abort() : r.continue();
+    let put = true;
+    await a.route("**/api/room/**", async (r) => (r.request().method() === "PUT" && put ? r.abort() : r.continue()));
+    await a.evaluate(() => {
+      window.__rooms.get([...window.__rooms.views().keys()][0]).hello = () => {};
+      const real = window.fetch;
+      window.fetch = (u, o) => {
+        if (o?.method !== "POST" || !String(u).endsWith("/live")) return real(u, o);
+        window.__live ??= btoa(String.fromCharCode(...new Uint8Array(o.body)));
+        return Promise.resolve(new Response("{}"));
+      };
     });
-    await a.evaluate(() => (window.__rooms.get([...window.__rooms.views().keys()][0]).hello = () => {}));
     await write(a, 200, 300);
     await saved(a);
+    const live = await a.evaluate(() => window.__live);
     ok(live, "keine Live-Nachricht");
     await a.reload();
     await a.waitForFunction(() => window.__engine?.pages[0]?.strokes.length === 2 && window.__rooms.views().size);
     await a.waitForSelector("[aria-label*='Peter ist da']");
     // it is heard here before the packet is sent
-    await a.evaluate(async (data) => window.__rooms.get([...window.__rooms.views().keys()][0]).hear(data), live.toString("base64"));
+    await a.evaluate(async (data) => window.__rooms.get([...window.__rooms.views().keys()][0]).hear(data), live);
     put = false;
     await roomSettle(a, c);
     await count(c, 2);

@@ -7,6 +7,7 @@ const plain = (s: string) =>
   s
     .normalize("NFKC")
     .toLowerCase()
+    .replace(/[$]/g, "") // around formulas
     .replace(/ß/g, "ss")
     .replace(/[.!?"„“”'’`´:]+/g, " ")
     .replace(/\s*([-+*/=()])\s*/g, "$1")

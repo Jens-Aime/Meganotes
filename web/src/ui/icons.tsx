@@ -498,6 +498,24 @@ export const Icon = {
       <path d="M11 7 6.5 20M13 7l4.5 13M8 15.5c2.6 1.4 5.4 1.4 8 0" />
     </I>
   ),
+  formula: () => (
+    <I>
+      <path d="M17 6V4H6l6 8-6 8h11v-2" />
+    </I>
+  ),
+  backspace: () => (
+    <I>
+      <path d="M9 5h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9l-6-7z" />
+      <path d="m11.5 9.5 5 5m0-5-5 5" />
+    </I>
+  ),
+  tab: () => (
+    <I>
+      <path d="M4 12h12" />
+      <path d="m12 7 5 5-5 5" />
+      <path d="M20 6v12" />
+    </I>
+  ),
   graph: () => (
     <I>
       <path d="M5 4v15h15" />
