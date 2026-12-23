@@ -44,6 +44,8 @@ export type Note = Came &
 type Own = Extract<Person, { kind: "own" }>;
 type Asked = Extract<Person, { kind: "asked" }>;
 type Known = Extract<Person, { kind: "friend" }>;
+export type Pact = Extract<Person, { kind: "pact" }>;
+export type TheirPact = Extract<Person, { kind: "theirs" }> & { name: string };
 export type Post = Extract<Person, { kind: "post" }>;
 
 interface State {
@@ -57,6 +59,9 @@ interface State {
   hearts: Map<string, { name: string; said: Said; about?: number }[]>;
   /** this week of the friends who show it */
   weeks: { address: string; name: string; week: string; ms: number; days: number }[];
+  /** the own promise, and those of friends */
+  pact: Pact | null;
+  pacts: TheirPact[];
   /** the own week is shown to friends */
   showsWeek: boolean;
   inbox: Note[];
@@ -74,7 +79,7 @@ const cleanFriend = (v: unknown): Friend[] => {
 // ------------------------------------------------------------------ what is known
 
 let people = new Map<string, Person>();
-let state: State = { me: null, friends: [], asked: [], posts: [], hearts: new Map(), weeks: [], showsWeek: false, inbox: [] };
+let state: State = { me: null, friends: [], asked: [], posts: [], hearts: new Map(), weeks: [], pact: null, pacts: [], showsWeek: false, inbox: [] };
 const listeners = new Set<() => void>();
 
 const owns = () => [...people.values()].filter((p): p is Own => "kind" in p && p.kind === "own").sort((a, b) => Number(!!b.handle) - Number(!!a.handle) || a.since - b.since || (a.address < b.address ? -1 : 1));
@@ -105,6 +110,8 @@ function show(inbox = state.inbox) {
       .sort((a, b) => b.at - a.at),
     hearts,
     weeks: entries().flatMap((p) => ("kind" in p && p.kind === "week" && friendly.has(p.from) ? [{ address: p.from, name: friendly.get(p.from)!, week: p.week, ms: p.ms, days: p.days }] : [])).sort((a, b) => a.name.localeCompare(b.name, "de")),
+    pact: (people.get("pact") as Pact | undefined) ?? null,
+    pacts: entries().flatMap((p) => ("kind" in p && p.kind === "theirs" && friendly.has(p.from) ? [{ ...p, name: friendly.get(p.from)! }] : [])).sort((a, b) => a.name.localeCompare(b.name, "de")),
     showsWeek: !!(people.get("me") as { week?: boolean } | undefined)?.week,
     inbox,
   };
@@ -171,6 +178,9 @@ export async function change(put: Person[], remove: string[] = []) {
 
 export const getMe = () => state.me;
 export const getFriends = () => state;
+export const getOwnerKey = () => (people.get("owner") as { key?: string } | undefined)?.key;
+/** Somebody wants one to begin. */
+export const NUDGE_EVENT = "meganotes:nudge";
 export const useFriends = () =>
   useSyncExternalStore(
     (l) => {
@@ -368,7 +378,7 @@ async function understand(o: Own, n: number, plain: string, byName: boolean): Pr
     await knock(f).catch(() => {});
     return null;
   }
-  if (["post", "unpost", "heart", "week"].includes(v.kind)) {
+  if (["post", "unpost", "heart", "week", "pact", "nudge"].includes(v.kind)) {
     if (isFriend(f.address)) await feedNote(f.address, v);
     return null;
   }
@@ -386,6 +396,18 @@ async function understand(o: Own, n: number, plain: string, byName: boolean): Pr
 const POSTS_EACH = 40;
 async function feedNote(from: string, v: Record<string, unknown>) {
   const num = (x: unknown, max: number) => (typeof x === "number" && x > 0 ? Math.min(max, Math.round(x)) : 0);
+  if (v.kind === "nudge") {
+    window.dispatchEvent(new CustomEvent(NUDGE_EVENT, { detail: { address: from, name: state.friends.find((x) => x.address === from)!.name } }));
+    return;
+  }
+  if (v.kind === "pact") {
+    const id = `pact:${from}`;
+    if (v.off) return change([], [id]);
+    const list = (x: unknown, n: number, max: number) => (Array.isArray(x) ? x.slice(0, n).map((y) => num(y, max)) : []);
+    const days = [...new Set(list(v.days, 7, 6))];
+    if (!days.length || typeof v.week !== "string" || !/^\d{4}-\d\d-\d\d$/.test(v.week)) return;
+    return change([{ id, kind: "theirs", from, min: Math.max(5, num(v.min, 600)), days, week: v.week, done: Array.from({ length: 7 }, (_, i) => list(v.done, 7, 1440)[i] ?? 0), at: Date.now() }]);
+  }
   if (v.kind === "week") {
     const id = `week:${from}`;
     if (v.off) return change([], [id]);

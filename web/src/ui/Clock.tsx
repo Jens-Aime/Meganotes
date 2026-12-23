@@ -127,7 +127,7 @@ function Sounds() {
   );
 }
 
-function Minutes({ label, value, min, max, step, onChange }: { label: string; value: number; min: number; max: number; step: number; onChange: (n: number) => void }) {
+export function Minutes({ label, value, min, max, step, onChange }: { label: string; value: number; min: number; max: number; step: number; onChange: (n: number) => void }) {
   return (
     <div className="stepper">
       <span>{label}</span>

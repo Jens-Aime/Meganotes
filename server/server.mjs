@@ -19,6 +19,7 @@ import { extname, join, relative, sep } from "node:path";
 import { Readable } from "node:stream";
 import { gzipSync } from "node:zlib";
 import { openBoxes } from "./box.mjs";
+import { openPartners } from "./partner.mjs";
 import { openRooms } from "./room.mjs";
 import { openShares } from "./share.mjs";
 import { openStore } from "./sync.mjs";
@@ -56,12 +57,14 @@ if (ROOT_USER && env.RUN_AS) {
 let store = null,
   shares = null,
   boxes = null,
+  partners = null,
   rooms = null;
 if (env.DATA_DIR) {
   try {
     const options = env.KEEP_FREE_MB ? { keepFree: Number(env.KEEP_FREE_MB) * 1024 * 1024 } : {};
     store = await openStore(env.DATA_DIR, options);
     boxes = await openBoxes(env.DATA_DIR);
+    partners = await openPartners(env.DATA_DIR);
     rooms = await openRooms(env.DATA_DIR, {
       ...options,
       ...(env.FLY_APP_NAME ? { contact: `https://${env.FLY_APP_NAME}.fly.dev` } : {}),
@@ -547,6 +550,25 @@ async function room(req, res, url) {
   await rooms.handle(req, res, url, send, { known, readBytes, network: ip, mayAdd: () => newRooms(ip), visited: () => known || setCookie(res, newPass(), SESSION_DAYS * 86400, PASS) });
 }
 
+// ------------------------------------------------------------------ recommendations
+
+const partnersPerIp = limiter(600, 10 * MINUTE);
+const countsPerIp = limiter(40, 24 * 60 * MINUTE);
+
+async function partner(req, res, url) {
+  if (!partners || !LOGIN) return send(res, 503, { error: "Das ist auf dem Server nicht eingerichtet." });
+  const ip = network(req);
+  if (!partnersPerIp(ip)) return send(res, 429, { error: "Der Server ist gerade beschäftigt." });
+  const signedIn = !!session(req);
+  await partners.handle(req, res, url, send, {
+    signedIn,
+    known: signedIn || !!pass(req),
+    readBytes,
+    visited: () => setCookie(res, newPass(), SESSION_DAYS * 86400, PASS),
+    mayCount: (what) => countsPerIp(`${ip}|${what}`),
+  });
+}
+
 // ------------------------------------------------------------------ routes
 
 /** Requests that change something must come from our own page. */
@@ -589,6 +611,10 @@ const server = createServer(async (req, res) => {
       if (req.method !== "GET" && !sameOrigin(req)) return send(res, 403, { error: "Nicht erlaubt" });
       return await box(req, res, url);
     }
+    if (path === "/api/about" || path === "/api/partners" || path.startsWith("/api/partner/")) {
+      if (req.method !== "GET" && !sameOrigin(req)) return send(res, 403, { error: "Nicht erlaubt" });
+      return await partner(req, res, url);
+    }
     if (path.startsWith("/api/name/")) {
       if (req.method !== "GET" && !sameOrigin(req)) return send(res, 403, { error: "Nicht erlaubt" });
       return await name(req, res, url);
@@ -612,4 +638,4 @@ server.requestTimeout = 5 * MINUTE;
 server.headersTimeout = 20_000;
 server.keepAliveTimeout = 65_000; // longer than the browser waits, so no request hits a closing connection
 server.listen(Number(env.PORT ?? 8080), () => console.log(`Meganotes on port ${server.address().port}, AI ${AI ? "on" : "off"}, syncing ${store ? "on" : "off"}`));
-for (const s of ["SIGTERM", "SIGINT"]) process.on(s, () => (rooms?.hangUp(), server.close(() => (store?.close(), rooms?.close(), shares?.close(), boxes?.close(), process.exit(0))), setTimeout(() => process.exit(0), 8000).unref()));
+for (const s of ["SIGTERM", "SIGINT"]) process.on(s, () => (rooms?.hangUp(), server.close(() => (store?.close(), rooms?.close(), shares?.close(), boxes?.close(), partners?.close(), process.exit(0))), setTimeout(() => process.exit(0), 8000).unref()));

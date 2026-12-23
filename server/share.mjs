@@ -1,7 +1,8 @@
 // Notebooks on their way from one person to another. Like synced data they arrive here
 // encrypted; the key is part of the link, behind the "#", which browsers never send.
 //
-//   PUT    /api/share/{id}   leave one. X-Kill: SHA-256 of a secret that can delete it again
+//   PUT    /api/share/{id}   leave one. X-Kill: SHA-256 of a secret that can delete it again.
+//                            X-Keep: for years instead of days, only for signed-in people
 //   GET    /api/share/{id}   fetch it, as often as wanted, for 30 days
 //   DELETE /api/share/{id}   X-Kill: that secret
 //
@@ -21,7 +22,7 @@ const HEX = /^[0-9a-f]{64}$/;
 const error = (status, message) => Object.assign(new Error(message), { status, shown: message });
 const FULL = "Der Speicher auf dem Server ist voll.";
 
-export async function openShares(dir, { keepFree = 80 * MB, days = 30, guestMax = 500 * MB, guestFree = 140 * MB, allMax = 1500 * MB } = {}) {
+export async function openShares(dir, { keepFree = 80 * MB, days = 30, long = 1000, guestMax = 500 * MB, guestFree = 140 * MB, allMax = 1500 * MB } = {}) {
   const { DatabaseSync } = await import("node:sqlite");
   const blobs = join(dir, "shares");
   mkdirSync(blobs, { recursive: true });
@@ -57,6 +58,7 @@ export async function openShares(dir, { keepFree = 80 * MB, days = 30, guestMax 
   const coming = { total: 0, guests: 0 };
 
   async function put(req, res, send, id, guest) {
+    const keep = !guest && req.headers["x-keep"] === "1";
     const kill = req.headers["x-kill"] ?? "";
     if (!HEX.test(kill)) throw error(400, "Ungültige Anfrage.");
     const announced = Number(req.headers["content-length"]);
@@ -86,7 +88,7 @@ export async function openShares(dir, { keepFree = 80 * MB, days = 30, guestMax 
       const fd = openSync(path, "r");
       fsyncSync(fd);
       closeSync(fd);
-      const until = Date.now() + days * DAY;
+      const until = Date.now() + (keep ? long : days) * DAY;
       stored = q.put.run(id, file, size, until, guest ? 1 : 0, kill).changes > 0;
       if (!stored) throw error(409, "Diesen Link gibt es schon.");
       send(res, 200, { until });

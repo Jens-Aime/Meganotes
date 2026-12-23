@@ -507,6 +507,64 @@ test("Benutzername: gehört nur einem, verrät keinen Briefkasten und lässt nie
   assert.equal(tries.at(-1), 429);
 });
 
+test("Empfehlungen: nur der Betreiber verwaltet, Besucher dürfen herein, gezählt werden nur Zahlen", async () => {
+  const { s, data, cookie } = await syncServer();
+  const go = (method, path, { cookie: c = "", body, ...h } = {}, srv = s) => fetch(`${srv.url}/api/${path}`, { method, headers: { "sec-fetch-site": "same-origin", cookie: c, ...h }, body: body && JSON.stringify(body) });
+  const mine = { cookie, "x-owner": "a".repeat(30) };
+  const mia = { name: "Mia lernt", title: "Mein Prüfungsset", heft: "0123456789ABCDEF" };
+  assert.equal((await go("PUT", "partner/mia", { body: mia })).status, 401);
+  assert.equal((await go("PUT", "partner/mia", { cookie, body: mia })).status, 400, "ohne Schlüssel");
+  assert.equal((await go("PUT", "partner/mia", { ...mine, body: mia })).status, 200);
+  assert.equal((await go("PUT", "partner/mia", { ...mine, body: mia, "sec-fetch-site": "cross-site" })).status, 403);
+  // somebody else who knows the access code
+  const other = { cookie, "x-owner": "b".repeat(30) };
+  for (const [m, p, body] of [["GET", "partners"], ["PUT", "partner/mia", mia], ["DELETE", "partner/mia"], ["PUT", "about", { imprint: "x" }]]) assert.equal((await go(m, p, { ...other, body })).status, 403, m + p);
+  for (const body of [{ name: "" }, { name: "x", heft: "kurz" }]) assert.equal((await go("PUT", "partner/tom", { ...mine, body })).status, 400);
+  for (const p of ["partner/M", "partner/..%2f", "partner/mia/andere", "partner/"]) assert.equal((await go("GET", p)).status, 404, p);
+  // a visitor is let in, a wrong name lets nobody in
+  const r = await go("GET", "partner/mia");
+  assert.deepEqual(await r.json(), mia);
+  const pass = r.headers.get("set-cookie").split(";")[0];
+  assert.equal((await (await go("GET", "status", { cookie: pass })).json()).maySend, true);
+  assert.equal((await go("GET", "partner/niemand")).headers.get("set-cookie"), null);
+  // … but isn't signed in
+  assert.equal((await go("GET", "partners", { cookie: pass, "x-owner": "a".repeat(30) })).status, 401);
+  for (const k of ["visit", "visit", "start", "stay"]) assert.equal((await go("POST", `partner/mia/${k}`)).status, 200);
+  await go("POST", "partner/niemand/visit");
+  const [p] = (await (await go("GET", "partners", mine)).json()).partners;
+  assert.deepEqual([p.id, p.sums, p.days.length], ["mia", { visit: 2, start: 1, stay: 1 }, 3]);
+  // a flood from one network counts for little
+  await Promise.all(Array.from({ length: 80 }, () => go("POST", "partner/mia/visit")));
+  assert.equal((await (await go("GET", "partners", mine)).json()).partners[0].sums.visit, 40);
+  // nothing about the visitors is stored
+  const { DatabaseSync } = await import("node:sqlite");
+  const d = new DatabaseSync(join(data, "partners.db"), { readOnly: true });
+  assert.deepEqual(Object.keys(d.prepare("SELECT * FROM counts").get()).sort(), ["day", "kind", "n", "partner"]);
+  d.close();
+  assert.equal((await go("PUT", "partner/mia", { ...mine, body: { ...mia, off: true } })).status, 200);
+  assert.equal((await go("GET", "partner/mia")).status, 404);
+  // the texts are public and stay over a restart; control characters don't
+  assert.equal((await go("PUT", "about", { ...mine, body: { imprint: "Zeile 1\nZeile 2\u0007", privacy: "P" } })).status, 200);
+  const s2 = await start({ DATA_DIR: data });
+  assert.deepEqual(await (await go("GET", "about", {}, s2)).json(), { imprint: "Zeile 1\nZeile 2", privacy: "P" });
+  assert.equal((await go("DELETE", "partner/mia", mine, s2)).status, 200);
+  assert.equal((await (await go("GET", "partners", mine, s2)).json()).partners.length, 0);
+});
+
+test("Senden: ein Lernset bleibt lange, aber nicht von Gästen", async () => {
+  const { s, cookie } = await syncServer();
+  const put = (n, c, keep) => fetch(`${s.url}/api/share/${ID(n)}`, { method: "PUT", headers: { "sec-fetch-site": "same-origin", cookie: c, "x-kill": HASH("a"), ...(keep ? { "x-keep": "1" } : {}) }, body: "x" }).then((r) => r.json());
+  const days = (x) => Math.round((x.until - Date.now()) / 86_400_000);
+  assert.deepEqual([days(await put(1, cookie, false)), days(await put(2, cookie, true))], [30, 1000]);
+  const guest = (await fetch(`${s.url}/api/share/${ID(1)}`)).headers.get("set-cookie").split(";")[0];
+  assert.equal(days(await put(3, guest, true)), 30);
+});
+
+test("Das Abbild enthält alle Dateien des Servers", () => {
+  const docker = readFileSync(new URL("../Dockerfile", import.meta.url), "utf8");
+  for (const f of readdirSync(new URL(".", import.meta.url)).filter((x) => x.endsWith(".mjs") && !x.endsWith(".test.mjs"))) assert.ok(docker.includes(`server/${f}`), f + " fehlt im Dockerfile");
+});
+
 test("Freunde: ein Verzeichnis von früher bekommt die neuen Spalten", async () => {
   const { DatabaseSync } = await import("node:sqlite");
   const { data, cookie } = await syncServer();

@@ -5,7 +5,7 @@ import { pack, unpack } from "../sync/codec";
 import { renderPageImage } from "../ink/pageRender";
 import { listCards } from "./cards";
 import { db, getNotebook, getPages } from "./db";
-import { change, dropNote, getFriends, showWeek, type Friend, type Post } from "./friends";
+import { change, dropNote, getFriends, showWeek, type Friend, type Pact, type Post } from "./friends";
 import { uid } from "./ids";
 import { deleteLink, fetchLeft, leave, sendLink } from "./links";
 import { onSaved } from "./log";
@@ -132,6 +132,41 @@ export async function ownWeek() {
   const list = Array.from({ length: 7 }, (_, i) => days.get(addDays(week, i))?.ms ?? 0);
   return { week, ms: list.reduce((a, b) => a + b, 0), days: list.filter((x) => x >= 10 * 60_000).length };
 }
+/** Minutes of each day of this week, Monday first. */
+export async function ownDays() {
+  const week = thisWeek();
+  const days = byDay(await (await db()).getAll("sessions"));
+  return Array.from({ length: 7 }, (_, i) => Math.floor((days.get(addDays(week, i))?.ms ?? 0) / 60_000));
+}
+let pactTold = "";
+/** Partners hear how it is going, and those who no longer are that it is over. */
+async function tellPact() {
+  const { friends, pact } = getFriends();
+  if (!pact) return;
+  const there = (a: string) => friends.some((f) => f.address === a);
+  const left: string[] = [];
+  for (const a of (pact.bye ?? []).filter(there)) await dropNote(a, { kind: "pact", off: true }, "pact").catch(() => left.push(a));
+  if (left.length !== (pact.bye?.length ?? 0)) {
+    if (!pact.with.length && !left.length) return change([], ["pact"]);
+    await change([{ ...pact, bye: left }]);
+  }
+  const to = pact.with.filter(there);
+  const w = { min: pact.min, days: pact.days, week: thisWeek(), done: await ownDays() };
+  const news = JSON.stringify([w, to]);
+  if (!to.length || news === pactTold) return;
+  pactTold = news;
+  const r = await Promise.allSettled(to.map((a) => dropNote(a, { kind: "pact", ...w }, "pact")));
+  if (r.some((x) => x.status === "rejected")) pactTold = ""; // again next time
+}
+export async function promise(min: number, days: number[], partners: string[]) {
+  const old = getFriends().pact;
+  const gone = [...(old?.with ?? []), ...(old?.bye ?? [])].filter((a) => !partners.includes(a));
+  const pact: Pact = { id: "pact", kind: "pact", min, days: [...days].sort(), with: partners, bye: [...new Set(gone)] };
+  await change([pact]);
+  await tellPact();
+}
+export const nudge = (address: string) => dropNote(address, { kind: "nudge" }, "nudge");
+
 let told = "";
 /** Friends still have a number from here: they have to hear it when one stops, even if that has to wait for a connection. */
 const SHOWN_WEEK = "meganotes.week.v1";
@@ -164,10 +199,18 @@ async function tellWeek() {
   if (r.some((x) => x.status === "rejected")) told = ""; // again next time
 }
 let soon = 0;
+let due = 0;
 export function startWeek() {
+  // the earlier time counts: with one event after the other it would never be told otherwise
   const later = (ms: number) => {
+    const at = Date.now() + ms;
+    if (soon && due <= at) return;
     clearTimeout(soon);
-    soon = window.setTimeout(() => void tellWeek().catch(() => {}), ms);
+    due = at;
+    soon = window.setTimeout(() => {
+      soon = 0;
+      void tellWeek().then(tellPact, tellPact).catch(() => {});
+    }, ms);
   };
   onSaved((store) => store === "sessions" && later(4000));
   later(8000);

@@ -6563,3 +6563,300 @@ input.seat-subject::placeholder {
     min-width: 0;
   }
 }
+
+/* ---- first look ---- */
+.welcome {
+  max-width: 720px;
+  margin-top: 4vh;
+}
+.welcome h2 {
+  font-size: clamp(26px, 5vw, 38px);
+  letter-spacing: -0.02em;
+}
+.welcome .empty-art {
+  width: 72px;
+  height: 92px;
+}
+.recommended {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  margin: 0;
+  padding: 6px 18px 6px 6px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+}
+.recommended .avatar {
+  width: 40px;
+  height: 40px;
+  font-size: 18px;
+}
+.glimpses {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+  margin: 26px 0 8px;
+  padding: 0;
+  list-style: none;
+}
+.glimpses li {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+.glimpse {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  aspect-ratio: 4 / 3;
+  overflow: hidden;
+  border-radius: 18px;
+  background: var(--surface);
+  font-size: clamp(24px, 5vw, 44px);
+}
+.glimpse i {
+  font-style: normal;
+}
+.glimpse .scene {
+  width: 100% !important;
+  height: 100%;
+  object-fit: cover;
+}
+.glimpse .pact-days i {
+  font-size: clamp(11px, 2vw, 16px);
+}
+.welcome .more-ways {
+  margin-top: 26px;
+}
+.other-app {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  margin-bottom: 22px;
+  padding: 14px 16px;
+  border-radius: 16px;
+  background: #ffe9a8;
+  color: #3b2f05;
+}
+.legal {
+  display: flex;
+  justify-content: center;
+  gap: 22px;
+  margin: 26px 0 0;
+}
+.legal-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.55;
+  text-align: left;
+}
+/* ---- learning pact ---- */
+.pact ul {
+  display: grid;
+  gap: 12px;
+  margin: 0 0 14px;
+  padding: 0;
+  list-style: none;
+}
+.pact li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+.pact li .avatar {
+  width: 42px;
+  height: 42px;
+  font-size: 18px;
+}
+.pact li > span:nth-child(2) {
+  flex: 1;
+  min-width: 96px;
+  display: grid;
+}
+.pact li small {
+  color: var(--text-2);
+}
+.pact .nudge {
+  min-width: 46px;
+  padding: 0 10px;
+  font-size: 20px;
+}
+.pact-days {
+  display: inline-flex;
+  gap: 5px;
+}
+.pact-days i {
+  --ring: var(--border);
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  font-style: normal;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-2);
+  box-shadow: inset 0 0 0 2px var(--ring);
+}
+.pact-days svg {
+  width: 17px;
+  height: 17px;
+}
+.pact-days .kept {
+  color: #fff;
+  background: #2f9e62;
+  box-shadow: none;
+}
+.pact-days .free {
+  opacity: 0.35;
+  box-shadow: none;
+}
+.pact-days .missed {
+  --ring: #e0927a;
+  color: #c0504d;
+}
+.pact-days .now.open {
+  color: var(--accent);
+  background: conic-gradient(var(--accent) calc(var(--share, 0) * 360deg), transparent 0) border-box;
+  box-shadow: none;
+  -webkit-mask: none;
+  position: relative;
+  isolation: isolate;
+}
+.pact-days .now.open::before {
+  content: "";
+  position: absolute;
+  inset: 3px;
+  z-index: -1;
+  border-radius: 50%;
+  background: var(--surface);
+}
+.pact-days .now.open::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--accent) 35%, transparent);
+}
+.pact-form {
+  display: grid;
+  gap: 18px;
+}
+.pact-week {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 6px;
+}
+.pact-week button {
+  min-height: 46px;
+  border-radius: 12px;
+  background: var(--surface-2);
+  font-weight: 600;
+}
+.pact-week .on {
+  color: #fff;
+  background: var(--accent);
+}
+.toast.nudged .avatar {
+  width: 34px;
+  height: 34px;
+  font-size: 15px;
+}
+/* ---- recommendations ---- */
+.partners {
+  display: grid;
+  gap: 8px;
+  margin: 0 0 16px;
+  padding: 0;
+  list-style: none;
+}
+.partners button {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  width: 100%;
+  padding: 10px 12px;
+  border-radius: 14px;
+  background: var(--surface-2);
+  text-align: left;
+}
+.partners .off {
+  opacity: 0.55;
+}
+.partners .avatar {
+  width: 42px;
+  height: 42px;
+  font-size: 18px;
+}
+.partners button > span:nth-child(2) {
+  flex: 1;
+  min-width: 120px;
+  display: grid;
+}
+.partners small,
+.numbers small {
+  color: var(--text-2);
+}
+.numbers {
+  display: flex;
+  justify-content: center;
+  gap: 18px;
+}
+.numbers > span {
+  display: grid;
+  justify-items: center;
+}
+.numbers b {
+  font-size: 20px;
+  font-variant-numeric: tabular-nums;
+}
+.partner-form,
+.about-form {
+  display: grid;
+  gap: 12px;
+}
+.partner-form select {
+  width: 100%;
+}
+.partner-link {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.about-form textarea {
+  width: 100%;
+  line-height: 1.5;
+}
+@media (max-width: 520px) {
+  .glimpses {
+    gap: 8px;
+  }
+  .glimpses li > b {
+    font-size: 13px;
+    -webkit-hyphens: manual;
+    hyphens: manual;
+  }
+  .glimpse {
+    gap: 4px;
+    font-size: 21px;
+  }
+  .glimpse .pact-days {
+    gap: 3px;
+  }
+  .glimpse .pact-days i {
+    width: 21px;
+    height: 21px;
+  }
+  .glimpse .pact-days i:first-child {
+    display: none;
+  }
+  .glimpse .pact-days svg {
+    width: 12px;
+    height: 12px;
+  }
+}

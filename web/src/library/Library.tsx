@@ -26,6 +26,8 @@ import { errorText, hasKey } from "../tutor/ai";
 import { joinSpace } from "../model/spaces";
 import { lastLook } from "../model/feed";
 import { Social } from "../ui/Feed";
+import { began } from "../model/partner";
+import { Greeting, Welcome } from "../ui/Welcome";
 import { syllables } from "../ui/syllables";
 import { SpaceDialog } from "../ui/Spaces";
 import { accept, dismiss, useFriends, type Note } from "../model/friends";
@@ -929,6 +931,7 @@ export function Library({
             </button>
           </div>
         )}
+        {notebooks !== null && !empty && <Greeting onTake={(code) => onReceive({ code, folderId: null })} />}
         {space && <SpaceDialog id={space} onClose={() => setSpace(null)} onFriends={() => onReceive({ tab: "scan" })} />}
         {notebooks === null ? null : social ? (
           <Social notebooks={all} space={space} onSpace={setSpace} onAdd={(tab) => onReceive({ tab })} onTake={(code, cards) => onReceive({ code, cards, folderId: null })} />
@@ -941,18 +944,12 @@ export function Library({
             <p className="hint">{trashed.length ? "Nichts gefunden." : "Der Papierkorb ist leer."}</p>
           )
         ) : empty ? (
-          <div className="empty">
-            <div className="empty-art" />
-            <h2>Willkommen bei Meganotes</h2>
-            <p>
-              Ein <b>Ordner</b> für jedes Fach, darin deine Hefte.
-            </p>
-            <div className="row">
-              <button className="btn primary" onClick={() => setCreatingFolder(true)}>
-                Ersten Ordner anlegen
-              </button>
+          <Welcome onOpen={onOpen} onTake={(code) => onReceive({ code, folderId: null })}>
               <button className="btn" onClick={() => setCreating(true)}>
                 Neues Notizbuch
+              </button>
+              <button className="btn" onClick={() => setCreatingFolder(true)}>
+                Ersten Ordner anlegen
               </button>
               <button className="btn" onClick={() => fileRef.current?.click()}>
                 PDF oder ZIP importieren
@@ -967,8 +964,7 @@ export function Library({
                   <Icon.trash /> Papierkorb ({trashed.length})
                 </button>
               )}
-            </div>
-          </div>
+          </Welcome>
         ) : (
           <>
             {recent.length > 0 && (
@@ -1128,6 +1124,7 @@ export function Library({
           initialCover={folder?.color}
           onClose={() => setCreating(false)}
           onCreate={async (o) => {
+            began();
             const { own, ...rest } = o;
             const base = own && (await copyPaper(own));
             const nb = await createNotebook({ ...rest, folderId, ...(base ? { file: base.file, pages: [{ ...newPage("", "blank", "#ffffff", own.sheet), pdf: base.pdf }] } : {}) });

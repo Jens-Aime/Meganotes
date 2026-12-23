@@ -2036,6 +2036,142 @@ const tests = {
     await c.waitForSelector(".space-first");
   },
 
+  async "Empfehlung: Link mit Lernset, Follower kommt herein, Zahlen stimmen, Impressum"(b, s0) {
+    // a server of its own: it can only have one owner
+    const s = Object.assign(await server(fs.mkdtempSync(path.join(tmp, "empfehlung-"))), { contexts: s0.contexts });
+    const a = await device(b, s);
+    await create(a, "Prüfungsset");
+    await write(a, 200, 200);
+    await saved(a);
+    await library(a);
+    await settings(a);
+    await a.click("text=Empfehlungen");
+    await a.click("text=Neuer Link");
+    await a.fill("#p-name", "Mia lernt");
+    await a.selectOption("#p-book", { label: "Prüfungsset" });
+    await a.click(".dialog >> text=Sichern");
+    await a.click(".partners button");
+    const link = await a.locator(".partner-link").textContent();
+    ok(link.endsWith("#von=mia-lernt"), "Link: " + link);
+    await a.click("[aria-label='Mia lernt'] >> text=Abbrechen");
+    await a.click("[aria-label=Empfehlungen] >> text=Fertig");
+    // a follower: greeted, and one tap away from the set
+    const c = await device(b, s, null, true);
+    await c.goto("about:blank");
+    await visit(c, s.url + "#von=mia-lernt");
+    await c.waitForSelector(".recommended:has-text('Mia lernt')");
+    ok(!c.url().includes("von="), "Link bleibt in der Adresse");
+    await until(c, async () => (await (await fetch("./api/status")).json()).maySend, "darf nichts teilen");
+    await c.click(".welcome >> text=Prüfungsset");
+    await c.click(".dialog button:has-text('Öffnen')");
+    await c.waitForFunction(() => window.__engine?.pages[0]?.strokes.length === 1);
+    await library(c);
+    // looking isn't beginning; a notebook of one's own is
+    const numbers = async () => {
+      await settings(a);
+      await a.click("text=Empfehlungen");
+      await a.waitForSelector(".numbers");
+      const n = await a.locator(".numbers b").allTextContents();
+      await a.click("[aria-label=Empfehlungen] >> text=Fertig");
+      await a.click(".dialog >> text=Fertig");
+      return n.join();
+    };
+    await a.click(".dialog >> text=Fertig");
+    eq(await numbers(), "1,0,0", "nach dem Ansehen");
+    await c.click(".lib-quick >> text=Notizbuch");
+    await c.fill("input[placeholder=Titel]", "Mein Heft");
+    await c.click("text=Erstellen");
+    await c.waitForFunction(() => window.__engine?.pages.length > 0);
+    // comes back once more, and again after more than a week
+    await visit(c, s.url + "#von=mia-lernt");
+    await c.waitForTimeout(400);
+    eq(await numbers(), "1,1,0", "nach dem Anfangen");
+    await c.evaluate(() => { const f = JSON.parse(localStorage.getItem("meganotes.from.v1")); f.began -= 8 * 86_400_000; localStorage.setItem("meganotes.from.v1", JSON.stringify(f)); });
+    await c.reload();
+    await c.waitForSelector("#root > *");
+    await c.waitForTimeout(400);
+    eq(await numbers(), "1,1,1", "nach einer Woche");
+    // a second device with the access code isn't the owner
+    const x = await device(b, s);
+    await settings(x);
+    await x.click("text=Empfehlungen");
+    await x.waitForSelector("[role=alert]:has-text('anderen Gerät')");
+    // imprint: gaps aren't published
+    await settings(a);
+    await a.click("text=Impressum und Datenschutz");
+    await a.click("text=Entwurf einsetzen >> nth=0");
+    await a.click("text=Veröffentlichen");
+    await a.waitForTimeout(300);
+    ok(await a.locator("#a-imprint").count(), "mit Lücken veröffentlicht");
+    await a.fill("#a-imprint", "Test GbR\nMusterweg 1");
+    await a.click("text=Veröffentlichen");
+    await a.waitForSelector("#a-imprint", { state: "detached" });
+    const d = await device(b, s, null, true);
+    await d.click(".legal >> text=Impressum");
+    await d.waitForSelector(".legal-text:has-text('Musterweg 1')");
+  },
+
+  async "Lernpakt: versprechen, Tage sehen, anstupsen, beenden"(b, s) {
+    const [a, c, x] = await Promise.all([device(b, s), device(b, s), device(b, s)]);
+    const mine = async (p, name) => {
+      await p.click("text=/^Freunde$/ >> nth=0");
+      await p.click(".social >> text=Mein Code");
+      await p.fill("[aria-label='Dein Name']", name);
+      await p.click(".dialog button:has-text('Weiter')");
+      await p.fill("[aria-label=Benutzername]", `${name}_pakt`);
+      await p.click("text=Sichern");
+      await p.waitForSelector(".handle");
+      await p.click(".dialog >> text=Fertig");
+    };
+    await Promise.all([mine(a, "Lena"), mine(c, "Mia"), mine(x, "Tom")]);
+    for (const p of [c, x]) {
+      await p.click(".social [aria-label='Freund hinzufügen']");
+      await p.fill("[aria-label='Benutzername, Link oder Code']", "lena_pakt");
+      await p.click(".dialog button:has-text('Weiter')");
+      await p.click("text=Anfragen");
+      await p.click(".dialog >> text=Fertig");
+      await arrives(a, ".post >> text=Annehmen");
+      await a.click(".post >> text=Annehmen");
+      await a.waitForSelector(".post", { state: "detached" });
+      await arrives(p, ".social [aria-label=Lena]");
+    }
+    const day = await a.evaluate(() => (new Date(Date.now() - 4 * 3_600_000).getDay() + 6) % 7);
+    const names = ["Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag", "Sonntag"];
+    const learn = (p, min) => p.evaluate(async (ms) => (await window.__sync.db()).put("sessions", { id: "p" + ms, kind: "focus", at: Date.now(), ms }), min * 60_000);
+    // 30 minutes a day with Mia, today included; Tom hears nothing of it
+    await a.click("text=Lernpakt schließen");
+    if (day > 4) await a.click(`.pact-week [aria-label=${names[day]}]`);
+    ok(await a.isDisabled("text=Versprochen"), "Pakt ohne Partner");
+    await a.click("[aria-label=Lernpakt] >> [role=dialog] >> [aria-label=Mia]").catch(() => a.click("[role=dialog] [aria-label=Mia]"));
+    await a.click("text=Versprochen");
+    await a.waitForSelector(".pact li:has-text('Du')");
+    await arrives(c, ".pact li:has-text('Lena'):has-text('30 Min.')");
+    await c.waitForSelector(`.pact li:has-text('Lena') [aria-label='${names[day]}: heute dran']`);
+    // Mia pokes her, Lena begins with one tap
+    await c.click("[aria-label='Lena anstupsen']");
+    await arrives(a, ".toast.nudged:has-text('Mia')");
+    await a.click(".toast.nudged >> text=25 Min. starten");
+    await a.waitForSelector(".clock-btn.on");
+    // kept: Mia sees it
+    await learn(a, 35);
+    await a.reload();
+    await a.waitForSelector(`.pact li:has-text('Du') [aria-label='${names[day]}: geschafft']`);
+    await keepAsking(a);
+    await arrives(c, `.pact li:has-text('Lena') [aria-label='${names[day]}: geschafft']`);
+    eq(await c.locator("[aria-label='Lena anstupsen']").count(), 0, "anstupsen, obwohl geschafft");
+    // Mia joins in; the other way round it works, too
+    await c.click("text=Auch mitmachen");
+    await c.click("text=Versprochen");
+    await arrives(a, ".pact li:has-text('Mia')");
+    await arrives(x, ".social [aria-label=Lena]");
+    eq(await x.locator(".pact li").count(), 0, "Tom sieht fremde Pakte");
+    // over: gone on the other side
+    await a.click(".pact >> text=Ändern");
+    await a.click("text=Lernpakt beenden");
+    await a.waitForSelector(".pact li:has-text('Du')", { state: "detached" });
+    await arrives(c, ".pact li:has-text('Lena')", "detached");
+  },
+
   async "Feed: Heft zeigen, durchblättern, Herz, übernehmen, wieder wegnehmen"(b, s) {
     const [[a, a2], c, x] = await Promise.all([pair(b, s), device(b, s, null, true), device(b, s, null, true)]);
     const post = (p) => p.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));

@@ -13,6 +13,8 @@ import { startRooms } from "./model/rooms";
 import { startSpaces } from "./model/spaces";
 import { startWeek } from "./model/feed";
 import { Cheers } from "./ui/Spaces";
+import { Nudges } from "./ui/Pact";
+import { arrive, readFrom, startCounting } from "./model/partner";
 import { ClockOverlay } from "./ui/Clock";
 import { useTimerEngine } from "./model/timer";
 import { SettingsDialog } from "./ui/SettingsDialog";
@@ -61,6 +63,11 @@ export function App() {
 
   useEffect(() => {
     const on = () => {
+      const from = readFrom(location.hash);
+      if (from) {
+        history.replaceState(null, "", location.pathname + location.search);
+        void arrive(from);
+      }
       const a = arrivedLink();
       if (a) setArrival(a);
       setOpenId(readHash());
@@ -92,6 +99,7 @@ export function App() {
     startRooms();
     startSpaces();
     startWeek();
+    startCounting();
     startUpdates();
     return startPost();
   }, []);
@@ -132,6 +140,7 @@ export function App() {
       <RecordingPill />
       <ClockOverlay />
       <Cheers />
+      <Nudges />
       <RoomNews openId={openId} onOpen={(id) => void open(id)} />
       {ready && (
         <div className="toast action">

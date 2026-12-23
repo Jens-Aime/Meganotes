@@ -15,7 +15,9 @@ import { Garden } from "./Garden";
 import { Grades } from "./Grades";
 import { Timetable } from "./Timetable";
 import { Todos } from "./Todos";
-import { askText } from "../ui/ask";
+import { askText, errorOf, tell } from "../ui/ask";
+import { shareFiles } from "../pdf/export";
+import { weekPicture } from "../ui/weekPicture";
 
 /** Everything around learning: today, the clock, what is due and what has grown so far. */
 export function Learn({ folders, notebooks, onOpen, onFriends }: { folders: Folder[]; notebooks: Notebook[]; onOpen: (id: string, page?: number) => void; onFriends: () => void }) {
@@ -57,6 +59,16 @@ export function Learn({ folders, notebooks, onOpen, onFriends }: { folders: Fold
   const month = today.slice(0, 7);
   const grown = sessions.filter((s) => s.kind === "focus" && s.full && dayOf(s.at).startsWith(month)).sort((a, b) => a.at - b.at);
 
+  const share = async () => {
+    const f = await weekPicture({
+      when: `${short(list[0])} – ${short(list[6])}`,
+      days: list.map(on),
+      goal: goal * MIN,
+      streak: week === 0 ? row : 0,
+      plants: inWeek.filter((s) => s.kind === "focus" && s.full).sort((a, b) => a.at - b.at).map((s) => s.ms / MIN),
+    }).catch((e) => void tell("Das hat nicht geklappt", errorOf(e)));
+    if (f) shareFiles([f]);
+  };
   const long = timer ? planned(timer) || 15 * MIN : 0;
   const growing = timer?.phase === "work" ? { ms: planned(timer) || Math.max(15 * MIN, elapsed(timer)), share: Math.min(1, elapsed(timer) / long) } : null;
 
@@ -139,6 +151,11 @@ export function Learn({ folders, notebooks, onOpen, onFriends }: { folders: Fold
           </button>
           <span className="spacer" />
           <b>{duration(total)}</b>
+          {total >= MIN && (
+            <button className="icon-btn small" aria-label="Woche als Bild teilen" onClick={() => void share()}>
+              <Icon.share />
+            </button>
+          )}
         </header>
         <div className="week">
           <i className="goal-line" style={{ bottom: 26 + (120 * goal * MIN) / top }} aria-hidden="true" />

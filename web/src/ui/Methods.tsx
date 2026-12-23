@@ -387,7 +387,7 @@ function OwnPlace({ element }: { element: SavedElement }) {
 }
 
 /** The place; with `onSpots` a tap puts a station there, one on a station takes it away and dragging moves it. */
-function SceneView({ scene, count, signs, width, onSpots }: { scene: Scene; count: number; signs?: string[]; width: number; onSpots?: (f: (now: [number, number][]) => [number, number][]) => void }) {
+export function SceneView({ scene, count, signs, width, onSpots }: { scene: Scene; count: number; signs?: string[]; width: number; onSpots?: (f: (now: [number, number][]) => [number, number][]) => void }) {
   const ref = useRef<HTMLCanvasElement>(null);
   const key = signs?.join() ?? "";
   useEffect(() => {

@@ -2034,6 +2034,35 @@ z.close()`;
     await slow.close();
   },
 
+  async "Erster Eindruck: Beispiel, Lernwoche als Bild, Hinweis in Instagram und TikTok"(p, b) {
+    await p.waitForSelector(".welcome .glimpses");
+    ok(!(await p.locator(".other-app, .legal, .recommended").count()), "Hinweis ohne Grund");
+    await p.click("text=Beispiel ansehen");
+    await inEditor(p);
+    const made = await p.evaluate(async () => [window.__engine.pages.map((x) => x.template).join(), (await (await window.__sync.db()).getAll("cards")).length]);
+    ok(made[0] === "links,blank" && made[1] === 11, JSON.stringify(made));
+    await library(p);
+    ok(!(await p.locator(".welcome").count()), "Startseite bleibt");
+    await p.evaluate(async () => {
+      const d = await window.__sync.db();
+      for (const [i, min] of [25, 50, 90].entries()) await d.put("sessions", { id: "w" + i, kind: "focus", at: Date.now() - i * 1000, ms: min * 60_000, full: true });
+    });
+    await p.click("text=/^Lernen$/");
+    const [dl] = await Promise.all([p.waitForEvent("download"), p.click("[aria-label='Woche als Bild teilen']")]);
+    const png = fs.readFileSync(await dl.path());
+    ok(dl.suggestedFilename() === "Meine Lernwoche.png" && png.readUInt32BE(16) === 1080 && png.readUInt32BE(20) === 1920, "Bild: " + dl.suggestedFilename());
+    for (const [name, ua] of [["Instagram", "Mozilla/5.0 (iPad; CPU OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/22B91 Instagram 350.0"], ["TikTok", "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/22B91 musical_ly_2024"]]) {
+      const c = await b.newContext({ userAgent: ua, viewport: { width: 390, height: 780 } });
+      const q = await c.newPage();
+      await q.goto(BASE);
+      await q.waitForSelector(".other-app");
+      ok((await q.evaluate(() => document.documentElement.scrollWidth)) <= 390, name + ": ragt heraus");
+      const over = await q.evaluate(() => { const l = [...document.querySelectorAll(".glimpses li")].map((x) => x.getBoundingClientRect()); return [...document.querySelectorAll(".glimpses li *")].some((e) => { const r = e.getBoundingClientRect(); const m = e.closest("li").getBoundingClientRect(); return r.width && (r.right > m.right + 1 || r.left < m.left - 1); }) || l.some((r, i) => i && r.left < l[i - 1].right); });
+      ok(!over, name + ": Bilder überlappen");
+      await c.close();
+    }
+  },
+
   async "Heftnamen: vollständig, eine Größe, an Silben getrennt, nichts ragt heraus"(p) {
     await newNotebook(p, "Bio");
     await library(p);

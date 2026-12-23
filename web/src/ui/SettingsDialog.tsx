@@ -5,7 +5,10 @@ import { takeout } from "../model/takeout";
 import { HINT_LEVELS, MODELS, OPEN_MODELS, updateSettings, useSettings } from "../model/settings";
 import { refreshAccount, signOut, useAccount } from "../tutor/account";
 import { SignIn } from "../tutor/SignIn";
+import { Icon } from "./icons";
 import { Dialog } from "./Menu";
+import { AboutDialog, PartnersDialog } from "./Partners";
+import { Legal } from "./Welcome";
 import { SyncSettings } from "./SyncSettings";
 import { SetupSteps } from "./SetupSteps";
 import { inputLog } from "../editor/gestures";
@@ -29,6 +32,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
   const [pdfs, setPdfs] = useState<Blob | null>(null);
   const [usage, setUsage] = useState<{ used: number; quota: number } | null>(null);
   const account = useAccount();
+  const [run, setRun] = useState<"partners" | "about" | null>(null);
   const last = lastBackup();
   useEffect(() => {
     void refreshAccount();
@@ -375,6 +379,22 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
           }}
         />
       </section>
+      {account.signedIn && (
+        <section className="settings-section">
+          <h3>Meganotes betreiben</h3>
+          <div className="row">
+            <button className="btn" onClick={() => setRun("partners")}>
+              <Icon.people /> Empfehlungen
+            </button>
+            <button className="btn" onClick={() => setRun("about")}>
+              <Icon.file /> Impressum und Datenschutz
+            </button>
+          </div>
+        </section>
+      )}
+      {run === "partners" && <PartnersDialog onClose={() => setRun(null)} />}
+      {run === "about" && <AboutDialog onClose={() => setRun(null)} />}
+      <Legal />
       <p className="version">
         Meganotes Web · Version {VERSION}
         {inputLog.length > 0 && (

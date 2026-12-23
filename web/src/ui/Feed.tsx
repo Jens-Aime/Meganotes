@@ -13,6 +13,7 @@ import { errorOf, sure, tell } from "./ask";
 import { Avatar } from "./Friends";
 import { Icon } from "./icons";
 import { Dialog } from "./Menu";
+import { PactPanel } from "./Pact";
 import { Reels } from "./Reels";
 import { Spaces } from "./Spaces";
 import { ago } from "./Together";
@@ -49,6 +50,7 @@ export function Social({ notebooks, space, onSpace, onAdd, onTake }: { notebooks
         </div>
       </section>
       <Spaces openId={space} onOpen={onSpace} />
+      {friends.length > 0 && <PactPanel />}
       {friends.length > 0 && <SharedGarden />}
       {posts.length > 0 ? (
         <>
