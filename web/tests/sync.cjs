@@ -2099,13 +2099,23 @@ const tests = {
     // imprint: gaps aren't published
     await settings(a);
     await a.click("text=Impressum und Datenschutz");
-    await a.click("text=Entwurf einsetzen >> nth=0");
+    await a.fill("#o-name", "Erika Muster");
+    await a.fill("#o-street", "Postfach 12");
+    await a.fill("#o-town", "12345 Musterstadt");
+    await a.fill("#o-mail", "post@example.org");
     await a.click("text=Veröffentlichen");
     await a.waitForTimeout(300);
-    ok(await a.locator("#a-imprint").count(), "mit Lücken veröffentlicht");
-    await a.fill("#a-imprint", "Test GbR\nMusterweg 1");
+    ok(await a.locator("#o-name").count(), "mit Postfach veröffentlicht");
+    await a.fill("#o-street", "Musterweg 1");
+    await a.click("text=Texte ansehen");
+    const texts = [await a.inputValue("#a-imprint"), await a.inputValue("#a-privacy")];
+    ok(!/undefined|\[|\$\{|Telefon/.test(texts.join()) && texts.every((t) => t.includes("Erika Muster") && t.includes("Musterweg 1")), texts.join("\n").slice(0, 400));
     await a.click("text=Veröffentlichen");
     await a.waitForSelector("#a-imprint", { state: "detached" });
+    // the details are there again, to be changed
+    await a.click("text=Impressum und Datenschutz");
+    await a.waitForFunction(() => document.querySelector("#o-street")?.value === "Musterweg 1");
+    await a.click(".dialog:has(#o-street) >> text=Abbrechen");
     const d = await device(b, s, null, true);
     await d.click(".legal >> text=Impressum");
     await d.waitForSelector(".legal-text:has-text('Musterweg 1')");

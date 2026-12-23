@@ -6828,6 +6828,8 @@ input.seat-subject::placeholder {
   min-width: 0;
   overflow-wrap: anywhere;
 }
+.about-form input,
+.about-form select,
 .about-form textarea {
   width: 100%;
   line-height: 1.5;

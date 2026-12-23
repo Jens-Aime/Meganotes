@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { listNotebooks } from "../model/db";
 import { deletePartner, getAbout, layOut, listPartners, NotOwner, partnerLink, saveAbout, savePartner, type Partner } from "../model/partner";
-import { privacyDraft, imprintDraft } from "../model/legal";
+import { COUNTRIES, imprintOf, missing, operatorOf, privacyOf, type Operator } from "../model/legal";
 import type { Notebook } from "../model/types";
 import { errorOf, sure, tell } from "./ask";
 import { Avatar } from "./Friends";
@@ -179,23 +179,48 @@ function Edit({ partner: p, taken, onClose }: { partner: Partner | null; taken: 
   );
 }
 
-/** Who runs this and what happens with the data. */
+const NOBODY: Operator = { name: "", street: "", town: "", country: "Deutschland", mail: "", phone: "" };
+const FIELDS = [
+  ["name", "Vor- und Nachname", "name"],
+  ["street", "Straße und Hausnummer", "street-address"],
+  ["town", "Postleitzahl und Ort", "off"],
+  ["mail", "E-Mail", "email"],
+  ["phone", "Telefon (freiwillig)", "tel"],
+] as const;
+
+/** Who runs this and what happens with the data: a few details, and both texts are written. */
 export function AboutDialog({ onClose }: { onClose: () => void }) {
   const [about, setAbout] = useState<{ imprint: string; privacy: string } | null>(null);
+  const [who, setWho] = useState(NOBODY);
+  const [asText, setAsText] = useState(false);
   const [busy, setBusy] = useState(false);
-  useEffect(() => void getAbout().then(setAbout), []);
+  useEffect(
+    () =>
+      void getAbout().then((a) => {
+        const o = operatorOf(a.imprint);
+        if (o) setWho(o);
+        setAsText(!o && !!(a.imprint || a.privacy));
+        setAbout(a);
+      }, (e) => tell("Das hat nicht geklappt", errorOf(e))),
+    [],
+  );
+  const clean = Object.fromEntries(Object.entries(who).map(([k, v]) => [k, v.trim().replace(/\s+/g, " ")])) as unknown as Operator;
+  const made = () => ({ imprint: imprintOf(clean), privacy: privacyOf(clean) });
+  const complete = () => {
+    const gap = missing(clean);
+    if (gap) void tell("Da fehlt noch etwas", `Bitte trag ${gap} ein.`);
+    return !gap;
+  };
   const save = async () => {
-    // a placeholder that is still in the text would be published as it is
-    const open = /\[[^\]]{2,40}\]/.exec(`${about!.imprint}\n${about!.privacy}`)?.[0];
-    if (open) return void tell("Da fehlt noch etwas", `${open} muss noch ausgefüllt werden.`);
+    if (!asText && !complete()) return;
     setBusy(true);
-    await saveAbout(about!).then(onClose, (e) => tell("Das hat nicht geklappt", errorOf(e)));
+    await saveAbout(asText ? about! : made()).then(onClose, (e) => tell("Das hat nicht geklappt", errorOf(e)));
     setBusy(false);
   };
   return (
     <Dialog
-      wide
-      title="Impressum und Datenschutz"
+      wide={asText}
+      title="Impressum"
       onClose={onClose}
       footer={
         <button className="btn primary" disabled={!about || busy} onClick={() => void save()}>
@@ -203,29 +228,49 @@ export function AboutDialog({ onClose }: { onClose: () => void }) {
         </button>
       }
     >
-      {about && (
+      {about && !asText && (
+        <form className="about-form" onSubmit={(e) => (e.preventDefault(), void save())}>
+          {FIELDS.map(([k, label, auto]) => (
+            <div key={k}>
+              <label className="field-label" htmlFor={`o-${k}`}>
+                {label}
+              </label>
+              <input id={`o-${k}`} className="text-input" type={k === "mail" ? "email" : k === "phone" ? "tel" : "text"} autoComplete={auto} maxLength={120} value={who[k]} onChange={(e) => setWho({ ...who, [k]: e.target.value })} />
+            </div>
+          ))}
+          <div>
+            <label className="field-label" htmlFor="o-country">
+              Land
+            </label>
+            <select id="o-country" className="text-input" value={who.country} onChange={(e) => setWho({ ...who, country: e.target.value })}>
+              {COUNTRIES.map((c) => (
+                <option key={c}>{c}</option>
+              ))}
+            </select>
+          </div>
+          <button type="button" className="link" onClick={() => complete() && (setAbout(made()), setAsText(true))}>
+            Texte ansehen
+          </button>
+        </form>
+      )}
+      {about && asText && (
         <div className="about-form">
           {(
             [
-              ["imprint", "Impressum", imprintDraft],
-              ["privacy", "Datenschutz", privacyDraft],
+              ["imprint", "Impressum"],
+              ["privacy", "Datenschutz"],
             ] as const
-          ).map(([k, label, draft]) => (
+          ).map(([k, label]) => (
             <div key={k}>
-              <div className="row">
-                <label className="field-label" htmlFor={`a-${k}`}>
-                  {label}
-                </label>
-                <span className="spacer" />
-                {!about[k] && (
-                  <button className="link small" onClick={() => setAbout({ ...about, [k]: draft })}>
-                    Entwurf einsetzen
-                  </button>
-                )}
-              </div>
-              <textarea id={`a-${k}`} className="text-input" rows={k === "imprint" ? 7 : 14} maxLength={30_000} value={about[k]} onChange={(e) => setAbout({ ...about, [k]: e.target.value })} />
+              <label className="field-label" htmlFor={`a-${k}`}>
+                {label}
+              </label>
+              <textarea id={`a-${k}`} className="text-input" rows={k === "imprint" ? 9 : 14} maxLength={30_000} value={about[k]} onChange={(e) => setAbout({ ...about, [k]: e.target.value })} />
             </div>
           ))}
+          <button className="link" onClick={() => setAsText(false)}>
+            Zurück zu den Angaben
+          </button>
         </div>
       )}
     </Dialog>
