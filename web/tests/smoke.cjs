@@ -2050,7 +2050,7 @@ z.close()`;
     await p.click("text=/^Lernen$/");
     const [dl] = await Promise.all([p.waitForEvent("download"), p.click("[aria-label='Woche als Bild teilen']")]);
     const png = fs.readFileSync(await dl.path());
-    ok(dl.suggestedFilename() === "Meine Lernwoche.png" && png.readUInt32BE(16) === 1080 && png.readUInt32BE(20) === 1920, "Bild: " + dl.suggestedFilename());
+    ok(dl.suggestedFilename() === "Lernwoche.png" && png.readUInt32BE(16) === 1080 && png.readUInt32BE(20) === 1920, "Bild: " + dl.suggestedFilename());
     for (const [name, ua] of [["Instagram", "Mozilla/5.0 (iPad; CPU OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/22B91 Instagram 350.0"], ["TikTok", "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/22B91 musical_ly_2024"]]) {
       const c = await b.newContext({ userAgent: ua, viewport: { width: 390, height: 780 } });
       const q = await c.newPage();

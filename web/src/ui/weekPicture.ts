@@ -90,5 +90,5 @@ export async function weekPicture(f: WeekFacts): Promise<File> {
   drawWeek(c.getContext("2d")!, f);
   const blob = await new Promise<Blob>((ok, no) => c.toBlob((b) => (b ? ok(b) : no(new Error("Das Bild ließ sich nicht erzeugen."))), "image/png"));
   c.width = c.height = 0;
-  return new File([blob], "Meine Lernwoche.png", { type: "image/png" });
+  return new File([blob], "Lernwoche.png", { type: "image/png" });
 }
