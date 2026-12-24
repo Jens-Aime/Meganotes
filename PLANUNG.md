@@ -1,5 +1,7 @@
 # Meganotes – Projektplanung
 
+> Ursprünglicher Plan. Was heute gilt (Aufbau, Entscheidungen, Vision, Offenes), steht in [CLAUDE.md](CLAUDE.md).
+
 > Stand: 06.11.2026 · Status: **Planung, noch kein Code**
 > Arbeitstitel: „Meganode“ / „Meganotes“ (siehe Abschnitt 10 zum Namen)
 

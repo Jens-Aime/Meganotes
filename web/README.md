@@ -48,8 +48,8 @@ node tests/sync.cjs     # mehrere Geräte, startet seinen eigenen Server
 
 ## Veröffentlichen (fly.io)
 
-Jeder Push wird von GitHub Actions (`.github/workflows/web-build.yml`) gebaut,
-im Browser getestet und nur bei Erfolg auf fly.io veröffentlicht.
+Nur der Branch `main` wird veröffentlicht: GitHub Actions (`.github/workflows/web-build.yml`)
+baut und testet ihn und bringt ihn bei Erfolg auf fly.io. Pull Requests werden nur getestet.
 
 ## Aufbau
 

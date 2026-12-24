@@ -1,0 +1,105 @@
+# Meganotes
+
+Handschrift-App zum Lernen für iPad und Apple Pencil, als installierbare Web-App: https://meganotes.fly.dev
+Oberfläche und Gespräche auf Deutsch, Code und Kommentare auf Englisch. `PLANUNG.md` ist der ursprüngliche Plan und in Teilen überholt.
+
+**Dieses Repository ist öffentlich.** Keine Schlüssel, Zugangscodes, persönlichen Daten oder Vertriebspläne hineinschreiben.
+
+Zusammenarbeit: „du“, kurz und verständlich, wenig Rückfragen, so viel wie möglich selbst erledigen und prüfen. Offen sagen, was ungeprüft ist.
+
+## Vision: Lernen mit Freunden
+
+Ich sehe, wer gerade was lernt, frage an, ob ich dazukommen darf, und teile Notizen. Nachhilfelehrer nutzen dieselben Lernräume und Hefte wie alle anderen, keine eigene Version.
+
+Davon gibt es heute: Freunde über Benutzername oder QR-Code, Lernräume auf Einladung (wer lernt was, Uhr gemeinsam laufen lassen, Zeichen geben), gemeinsame Hefte live, Feed unter Freunden, Lernpakt, Lehrermodus.
+Noch nicht gebaut: **anfragen**, ob man dazukommen darf. Bisher muss einen jemand einladen.
+
+## Threads
+
+| Thread | Aufgabe | Ändert Code |
+|---|---|---|
+| **Bauen** | Entwickeln, testen, veröffentlichen, diese Datei aktuell halten | ja, als einziger |
+| **Lernen** | Erklärt den Code und fragt den Nutzer ab | nein |
+| **Vertrieb** | Texte, Influencer, Nachhilfelehrer, Zahlen | nein |
+
+- „Lernen“ verrät keine Lösungen, auch nicht auf Nachfrage und nicht in Kommentaren oder Beispielen. Stattdessen: Rückfragen, Hinweise in kleinen Schritten, auf die Doku zeigen, Versuche des Nutzers besprechen.
+- Fällt in „Lernen“ oder „Vertrieb“ eine Codeänderung an, dort nur beschreiben und an „Bauen“ geben.
+- „Vertrieb“ erfindet keine Nutzerzahlen oder Bewertungen und schreibt niemanden an, ohne dass der Nutzer es freigibt.
+- Ist unklar, welcher Thread das ist: nachfragen und bis dahin nichts am Code ändern.
+
+## Offen (Stand 24.12.2026, 0.58)
+
+Nicht nebenbei beheben, erst wenn der Nutzer es in „Bauen“ beauftragt:
+
+1. **KI ist auf dem Server aus.** Es fehlt das fly.io-Secret `ANTHROPIC_API_KEY`. Prüfen: `/api/status` meldet `"ai":false`. Mit eigenem Schlüssel in den Einstellungen geht der Tutor.
+2. **Impressum und Datenschutz sind leer.** Der Nutzer füllt sie in der App aus (Einstellungen → Impressum und Datenschutz), vor der ersten Werbung.
+3. **Das KI-Tagesbudget beginnt nach einem Serverneustart bei null.** Der Server schläft bei Ruhe ein, das passiert also oft. **Übung des Nutzers: kein Thread löst das oder verrät die Lösung.** „Bauen“ prüft und veröffentlicht erst, wenn der Nutzer seine Fassung zeigt.
+4. **Neue Nutzer brauchen den Zugangscode, um einen Lernraum zu eröffnen.** Ausgenommen ist, wer über eine Einladung oder einen Empfehlungslink kommt.
+
+Nie auf einem echten iPad geprüft: Stiftgefühl, Kamera, Ton, Teilen-Menü, Mitteilungen. Echte KI-Antworten sind ebenfalls ungeprüft.
+
+## Aufbau
+
+- `web/`: React, TypeScript, Vite. Alles liegt zuerst auf dem Gerät (IndexedDB).
+  - `src/editor/engine.ts` Zeichenfläche ohne Framework: Stift, Zoom, Lasso, Rückgängig; `Editor.tsx` alles darum herum
+  - `src/ink/` Strichform, Vorlagen, Formeln, Zeichnen der Seiten
+  - `src/model/` Daten und Logik. `db.ts` Speicher, `rooms.ts` gemeinsame Hefte, `spaces.ts` Lernräume, `friends.ts` Freunde, `feed.ts` Feed und Lernpakt, `partner.ts` Empfehlungslinks
+  - `src/sync/` verschlüsselter Geräte-Abgleich, `src/tutor/` KI, `src/library/` Bibliothek und Lernen, `src/learn/` Lernmethoden, `src/pdf/` Import und Export
+  - `src/update.ts` enthält `VERSION`; bei jeder Veröffentlichung mit Änderungen an der App erhöhen
+- `server/`: Node 22 ohne Pakete, SQLite auf dem fly.io-Volume `/data`. `server.mjs` verteilt; `sync`, `room`, `share`, `box` (Freunde), `partner`, `push`. Neue Datei hier → auch ins `Dockerfile` (ein Test prüft es).
+
+## Befehle (in `web/`)
+
+```bash
+npm ci
+npm run dev                                   # Entwicklung
+npm run build                                 # Typprüfung und dist/
+STATIC_DIR=dist PORT=4173 INSECURE_COOKIE=1 node ../server/server.mjs   # gebaute App mit echtem Server
+```
+
+Der Server hält Dateien im Speicher: nach jedem Build neu starten.
+
+## Tests
+
+Zuerst `npm run build`. Browsertests brauchen das Paket `playwright` mit Chromium und WebKit.
+
+```bash
+node --test ../server/*.test.mjs tests/*.test.mjs   # Logik und Angriffe auf den Server
+node tests/smoke.cjs [Adresse] [Teil des Namens]    # Bedienung, Server auf 4173 muss laufen
+node tests/sync.cjs [Teil des Namens]               # mehrere Geräte, startet eigenen Server
+BROWSER=webkit node tests/smoke.cjs                 # Safaris Engine, zählt für das iPad
+node tests/rundgang.cjs <Ordner>                    # Bild von jedem Bereich, meldet Sichtbares
+BOOK=1 node tests/zufall.cjs 1 45                   # 45 Sekunden zufälliges Tippen
+```
+
+Jede Fehlerbehebung bekommt einen Test. Tests nie überspringen oder abschwächen, um grün zu werden. Bei sichtbaren Änderungen die Bilder ansehen: quer, hoch, dunkel, Handy.
+
+## Veröffentlichung
+
+- Nur `main` wird veröffentlicht. `web-build.yml` baut, testet in Chromium und WebKit und bringt es dann auf fly.io.
+- Arbeiten auf einem eigenen Branch, dann Pull Request nach `main`. Dort laufen alle Tests, ohne Veröffentlichung. Zusammenführen, wenn alles grün ist und der Nutzer es möchte.
+- Ein neuer Push bricht einen laufenden Durchgang ab: warten, bis der vorige fertig ist (rund 7 Minuten).
+- Danach live prüfen: `/api/status` nennt unter `app` die ausgelieferte Datei, vergleichen mit `dist/assets/index-*.js`.
+- Das GitHub-Secret `FLY_API_TOKEN` ist hinterlegt. Schlüssel gehören nur in GitHub- oder fly.io-Secrets, nie in den Chat.
+
+## Entscheidungen und Gründe
+
+- **Web-App statt App Store:** kein Mac, keine Apple-Gebühr. Die native App bleibt ein späteres Ziel.
+- **Ende-zu-Ende verschlüsselt, keine Konten:** Der Server kennt nur Nummern und Pakete. Benutzernamen dienen nur dem Finden.
+- **Kein öffentlicher Feed, keine offenen Lernräume, keine Videos:** Auch Kinder nutzen die App. Was vorher nötig wäre, steht am Ende von `PLANUNG.md`.
+- **Genau eine Maschine auf fly.io:** Die Daten liegen auf einem Volume. 256 MB, höchstens 400 offene Live-Verbindungen, nie mit großem Ansturm getestet.
+- **Server ohne Pakete:** kleiner, weniger Angriffsfläche. Strenge CSP: keine Inline-Skripte.
+- **Eigener KI-Schlüssel oder Server-Schlüssel:** Anmeldung mit einem claude.ai-Konto ist für fremde Apps nicht möglich.
+- **Oberfläche:** keine erklärenden Hinweissätze, wenige Werkzeuge in der Leiste, Fenster schließen nur über Abbrechen oder Fertig, auch für Kinder einfach. Nur Ordner, keine Module. Die nächste leere Seite wartet immer schon.
+- **Empfehlungslinks zählen nur Summen pro Tag:** keine Verfolgung einzelner Menschen. Die Zahlen sind deshalb fälschbar.
+
+## Fehler, die wir schon hatten
+
+- **IndexedDB:** nie `tx.commit()` von Hand. `track.ts` hängt an jeder Transaktion und merkt Änderungen für den Abgleich vor.
+- **Abgleich:** Antwort des Servers verloren, zwei Fenster offen, gleichzeitig gelöscht und bearbeitet: Hier gingen Striche verloren. Änderung schlägt Löschung. Nach Eingriffen `sync.cjs` ganz laufen lassen.
+- **Safari ist anders als Chrome:** `aspect-ratio` in Rastern sprengt Spalten, keine automatische Silbentrennung (`ui/syllables.ts`), Dateinamen ohne Leerzeichen, Speicher nur in einem Profil auf der Platte.
+- **Alte Fassung getestet:** Bei einem Typfehler bleibt das alte `dist/` stehen, und der Server liefert Altes aus dem Speicher.
+- **Zeitgeber, die immer neu gestellt werden:** Meldungen an Freunde kamen nie an, weil jedes Ereignis die Wartezeit neu begann. Der frühere Termin muss gelten.
+- **Tests, die mit der Uhr wetten:** auf einen Zustand warten, nicht auf Millisekunden. Im gemeinsamen Testserver braucht jeder Test eigene Benutzernamen.
+- **Knöpfe unter anderem:** Meldungen und Leisten lagen über Knöpfen, lange Titel brachen um. `rundgang.cjs` findet das.
+- **CSS:** `--muted` gibt es nicht, es heißt `--text-2`.

@@ -3,7 +3,9 @@ name: Bedienung in Safari
 # Everything a person can do, in the engine of the iPad.
 on:
   push:
-    branches: ["claude/loving-gauss-jntnm6", "main"]
+    branches: ["main"]
+    paths: ["web/**", "server/**", ".github/workflows/safari.yml"]
+  pull_request:
     paths: ["web/**", "server/**", ".github/workflows/safari.yml"]
   workflow_dispatch:
 

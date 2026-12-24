@@ -2,10 +2,11 @@ name: Web-App bauen und veröffentlichen
 
 on:
   push:
-    branches: ["claude/loving-gauss-jntnm6", "main"]
+    branches: ["main"]
     paths: ["web/**", "server/**", "Dockerfile", "fly.toml", ".github/workflows/web-build.yml"]
+  # tests only, see "deploy"
   pull_request:
-    paths: ["web/**", "server/**"]
+    paths: ["web/**", "server/**", "Dockerfile", "fly.toml", ".github/workflows/web-build.yml"]
   workflow_dispatch:
 
 permissions:
@@ -61,11 +62,12 @@ jobs:
       - run: bash ../.github/browser.sh webkit
       - run: BROWSER=webkit node tests/sync.cjs
 
+  # Only main is ever published, also when started by hand.
   # Publishes to fly.io once the GitHub secret FLY_API_TOKEN exists
   # (a deploy token from fly.io → app "meganotes" → Tokens).
   deploy:
     needs: [build, safari]
-    if: github.event_name != 'pull_request'
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     env:
       FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
