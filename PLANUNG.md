@@ -1,5 +1,7 @@
 # Meganotes – Projektplanung
 
+> Ursprünglicher Plan. Was heute gilt (Aufbau, Entscheidungen, Vision, Offenes), steht in [CLAUDE.md](CLAUDE.md).
+
 > Stand: 06.11.2026 · Status: **Planung, noch kein Code**
 > Arbeitstitel: „Meganode“ / „Meganotes“ (siehe Abschnitt 10 zum Namen)
 
@@ -314,11 +316,46 @@ Meganotes/
 3. Ergebnisse auswerten: Erkennungsqualität, Antwortzeit, Kosten pro Prüfung
 4. Erst dann: MVP
 
-### Offene Fragen an dich
+### Entscheidungen (Stand 02.12.2026)
 
-1. **Plattform:** Nur iPad, oder sollen Android/Windows später wichtig werden? (Das bestimmt, ob Swift die endgültige Wahl bleibt.)
-2. **Fächer-Fokus:** Womit starten wir: Mathe, Sprachen oder alles?
-3. **Zielgruppe:** Schüler (dann Jugendschutz und Eltern-Einwilligung beachten) oder Studierende/Erwachsene?
-4. **Wer entwickelt:** Du allein, mit mir, ein Team? Wie viel Swift-Erfahrung ist vorhanden? Hast du einen Mac?
-5. **Ziel:** Hobby/Lernprojekt oder echtes Produkt im App Store mit Abo?
-6. **Name:** Meganotes oder Meganode?
+| Frage | Entscheidung |
+|---|---|
+| Ziel | **Echtes Produkt im App Store** |
+| Umfang | **GoodNotes-Funktionen + KI-Tutor** (Tutor begleitet beim Lernen: schaut aufs Geschriebene, gibt Hinweise und Verbesserungsvorschläge) |
+| Entwicklung | Claude schreibt den Code, Nutzer testet auf eigenem iPad mit Apple Pencil |
+| KI-Anbindung | **Austauschbarer KI-Anbieter** (`AIProvider`-Schnittstelle). Start mit **Claude**. **Der Nutzer zahlt die KI selbst**: zuerst über einen eigenen API-Schlüssel („Bring your own key“), später optional ein Abo in der App über unser Backend |
+| Name | noch offen: Meganotes (Arbeitstitel), „Free Notes“, „Open Notes“; vor dem Start auf Marken prüfen |
+
+### Neue Entscheidung (21.12.2026): Zuerst als Web-App
+
+Ohne eigenen Mac und ohne die 99 $/Jahr für Apple starten wir mit einer **Web-App (PWA)**, die sich auf dem iPad über „Teilen → Zum Home-Bildschirm“ wie eine App installieren lässt. Damit testen wir Stift-Gefühl, Bedienung und vor allem den **KI-Tutor**, bevor Geld für die native App ausgegeben wird.
+
+| Bereich | Web-App (jetzt) |
+|---|---|
+| Code | `web/`: TypeScript, React, Vite |
+| Stift | Pointer Events mit Druck (Apple Pencil), `perfect-freehand` für die Strichform, Finger scrollt/zoomt |
+| Speicher | IndexedDB im Browser, nur auf dem Gerät |
+| PDF | Import mit pdf.js, Export mit pdf-lib |
+| KI | Claude direkt aus dem Browser mit eigenem API-Schlüssel des Nutzers |
+| Hosting | fly.io (Static-Server mit nginx), automatisch per GitHub Actions |
+
+Die native Swift-App bleibt das Ziel für den App Store. Datenmodell und Tutor-Prompts aus der Web-App übernehmen wir dann.
+
+### Noch offene Fragen
+
+1. ~~Mac vorhanden?~~ Nein → zuerst Web-App (siehe oben)
+2. **Fächer-Fokus** für den Tutor-Start: Mathe, Sprachen oder alles?
+3. **Zielgruppe:** Schüler (Jugendschutz, Eltern-Einwilligung) oder Studierende/Erwachsene?
+4. **Plattform später:** Nur iPad/Mac, oder auch Android/Windows?
+
+## Öffentlicher Feed und offene Lernräume
+
+Seit 0.51 gibt es einen Feed unter Freunden (`web/src/model/feed.ts`): verschlüsselt, 30 Tage, nur auf Einladung.
+Bevor Fremde etwas voneinander sehen, braucht es:
+
+- Konten, damit Sperren wirken und nicht nur ein neues Gerät nötig ist
+- Melden, Blockieren und jemanden, der Meldungen zeitnah prüft und entfernt
+- eine Altersprüfung, die mehr ist als eine Frage, und getrennte Bereiche für Kinder
+- eine Lösung für fremde Arbeitsblätter und Schulbuchseiten in geteilten Heften
+- Nutzungsbedingungen, Impressum und Datenschutzerklärung dafür
+- öffentlich Gezeigtes läge lesbar auf dem Server, anders als alles bisher
