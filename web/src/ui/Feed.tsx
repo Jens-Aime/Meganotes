@@ -15,12 +15,12 @@ import { Icon } from "./icons";
 import { Dialog } from "./Menu";
 import { PactPanel } from "./Pact";
 import { Reels } from "./Reels";
-import { Spaces } from "./Spaces";
+import { LiveFriends, Spaces } from "./Spaces";
 import { ago } from "./Together";
 
 /** Friends, their rooms and what they are showing. */
 export function Social({ notebooks, space, onSpace, onAdd, onTake }: { notebooks: Notebook[]; space: string | null; onSpace: (id: string) => void; onAdd: (tab: "scan" | "me") => void; onTake: (code: string, cards: Inside["cards"]) => void }) {
-  const { me, friends, posts } = useFriends();
+  const { me, friends, posts, live } = useFriends();
   const [picking, setPicking] = useState(false);
   useEffect(looked, [posts.length]);
   useEffect(() => looked, []);
@@ -36,7 +36,7 @@ export function Social({ notebooks, space, onSpace, onAdd, onTake }: { notebooks
         </header>
         <div className="send-friends">
           {friends.map((f) => (
-            <button key={f.address} onClick={() => onAdd("me")} aria-label={f.name}>
+            <button key={f.address} className={live.some((l) => l.address === f.address) ? "lit" : undefined} onClick={() => onAdd("me")} aria-label={f.name}>
               <Avatar {...f} />
               <span>{f.name}</span>
             </button>
@@ -48,6 +48,7 @@ export function Social({ notebooks, space, onSpace, onAdd, onTake }: { notebooks
             <span>Freund</span>
           </button>
         </div>
+        <LiveFriends onOpen={onSpace} />
       </section>
       <Spaces openId={space} onOpen={onSpace} />
       {friends.length > 0 && <PactPanel />}

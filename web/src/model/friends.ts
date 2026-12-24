@@ -23,6 +23,10 @@ const SALT = "meganotes-friend-1";
 const NOTE = "note";
 const LENGTH = 16;
 const EVERY = 60_000;
+const SOON = 15_000;
+/** nobody is still waiting at the door after that */
+export const ASK_LASTS = 30 * 60_000;
+export const LIVE_LONGEST = 4 * 3_600_000;
 /** a request nobody answered; the server has thrown it away by then */
 const FORGET = 45 * 86_400_000;
 
@@ -39,7 +43,19 @@ interface Came {
   box: string;
 }
 export type Note = Came &
-  ({ kind: "hello"; handle?: string; token?: string } | { kind: "heft"; code: string; title: string; pages: number } | { kind: "room" | "space"; code: string; title: string });
+  ({ kind: "hello"; handle?: string; token?: string } | { kind: "heft"; code: string; title: string; pages: number } | { kind: "room" | "space"; code: string; title: string } | { kind: "ask" });
+/** A friend who is in a room for learning right now, see presence.ts. */
+export interface Live {
+  address: string;
+  name: string;
+  subject: string;
+  /** says which room it is, but only to those who know that room */
+  tag: string;
+  /** by the clock of this device */
+  until: number;
+  /** the own letterbox it was in */
+  box: string;
+}
 
 type Own = Extract<Person, { kind: "own" }>;
 type Asked = Extract<Person, { kind: "asked" }>;
@@ -64,6 +80,10 @@ interface State {
   pacts: TheirPact[];
   /** the own week is shown to friends */
   showsWeek: boolean;
+  /** who is learning right now */
+  live: Live[];
+  /** friends may see when one is learning */
+  visible: boolean;
   inbox: Note[];
 }
 
@@ -79,7 +99,7 @@ const cleanFriend = (v: unknown): Friend[] => {
 // ------------------------------------------------------------------ what is known
 
 let people = new Map<string, Person>();
-let state: State = { me: null, friends: [], asked: [], posts: [], hearts: new Map(), weeks: [], pact: null, pacts: [], showsWeek: false, inbox: [] };
+let state: State = { me: null, friends: [], asked: [], posts: [], hearts: new Map(), weeks: [], pact: null, pacts: [], showsWeek: false, live: [], visible: true, inbox: [] };
 const listeners = new Set<() => void>();
 
 const owns = () => [...people.values()].filter((p): p is Own => "kind" in p && p.kind === "own").sort((a, b) => Number(!!b.handle) - Number(!!a.handle) || a.since - b.since || (a.address < b.address ? -1 : 1));
@@ -87,7 +107,7 @@ const knows = () => [...people.values()].filter((p): p is Known => "kind" in p &
 const entries = () => [...people.values()];
 const asks = () => [...people.values()].filter((p): p is Asked => "kind" in p && p.kind === "asked");
 
-function show(inbox = state.inbox) {
+function show(inbox = state.inbox, live = state.live) {
   const [main] = owns();
   const mine = new Set(owns().map((o) => o.address));
   const name = (people.get("me") as { name?: string } | undefined)?.name;
@@ -113,6 +133,9 @@ function show(inbox = state.inbox) {
     pact: (people.get("pact") as Pact | undefined) ?? null,
     pacts: entries().flatMap((p) => ("kind" in p && p.kind === "theirs" && friendly.has(p.from) ? [{ ...p, name: friendly.get(p.from)! }] : [])).sort((a, b) => a.name.localeCompare(b.name, "de")),
     showsWeek: !!(people.get("me") as { week?: boolean } | undefined)?.week,
+    // under the name they have here; somebody with several letterboxes gets the news once
+    live: [...new Map(live.filter((l) => l.until > Date.now() && friendly.has(l.address)).map((l) => [l.address, { ...l, name: friendly.get(l.address)! }])).values()].sort((a, b) => a.name.localeCompare(b.name, "de")),
+    visible: !(people.get("me") as { hidden?: boolean } | undefined)?.hidden,
     inbox,
   };
   listeners.forEach((l) => l());
@@ -181,6 +204,10 @@ export const getFriends = () => state;
 export const getOwnerKey = () => (people.get("owner") as { key?: string } | undefined)?.key;
 /** Somebody wants one to begin. */
 export const NUDGE_EVENT = "meganotes:nudge";
+export const onFriends = (l: () => void) => {
+  listeners.add(l);
+  return () => void listeners.delete(l);
+};
 export const useFriends = () =>
   useSyncExternalStore(
     (l) => {
@@ -192,7 +219,7 @@ export const useFriends = () =>
 
 // ------------------------------------------------------------------ talking to the server
 
-class Gone extends Error {}
+export class Gone extends Error {}
 
 async function call(path: string, init: RequestInit = {}) {
   let r: Response;
@@ -227,17 +254,16 @@ async function drop(address: string, note: Record<string, unknown>, as = (people
 
 /** A note about something in the feed. */
 export const dropNote = (address: string, note: Record<string, unknown>, once = "") => drop(address, note, undefined, once);
-export const showWeek = (week: boolean) => {
-  const me: Person = { id: "me", name: state.me!.name, week };
-  return change([me]);
-};
+const myself = () => people.get("me") as Extract<Person, { id: "me" }> | undefined;
+export const showWeek = (week: boolean) => change([{ ...myself(), id: "me", name: state.me!.name, week }]);
+export const setVisible = (on: boolean) => change([{ ...myself(), id: "me", name: state.me!.name, hidden: !on }]);
 
 /** Sets up the own letterbox (once) under a name others will see. */
 export async function introduce(name: string) {
   await ready;
   const clean = cleanName(name);
   if (!clean) return;
-  if (owns().length) return change([{ id: "me", name: clean, ...(state.showsWeek ? { week: true } : {}) } satisfies Person]);
+  if (owns().length) return change([{ ...myself(), id: "me", name: clean }]);
   const address = newCode(LENGTH);
   const o: Own = { id: `own:${address}`, kind: "own", address, secret: newCode(), since: Date.now(), key: await newKeyPair() };
   await setUp(o);
@@ -330,6 +356,9 @@ export const inviteFriend = (f: Friend, code: string, title: string) => drop(f.a
 /** … to a room for learning together */
 export const inviteToSpace = (f: Friend, code: string, name: string) => drop(f.address, { kind: "space", code, title: name.slice(0, 200) });
 
+/** "May I join you?" They answer with an invitation, or not at all. */
+export const askToJoin = (address: string) => drop(address, { kind: "ask" }, undefined, "ask");
+
 async function throwAway(note: { n: number; box: string }) {
   const o = owns().find((x) => x.address === note.box);
   if (o) await call(`${await boxOf(o.address)}/${note.n}`, { method: "DELETE", headers: { "x-read": o.secret } });
@@ -355,7 +384,7 @@ export function dismiss(note: Note) {
 const done = new Set<number>();
 
 /** What a note says; `byName`: it was encrypted for the user name, so only a request can be in it. */
-async function understand(o: Own, n: number, plain: string, byName: boolean): Promise<Note | null> {
+async function understand(o: Own, n: number, plain: string, byName: boolean, age: number): Promise<Note | (Live & { kind: "live" }) | null> {
   const v = JSON.parse(plain);
   const f = cleanFriend({ address: v?.from, name: v?.name })[0];
   if (!f || owns().some((x) => x.address === f.address)) return null;
@@ -381,6 +410,13 @@ async function understand(o: Own, n: number, plain: string, byName: boolean): Pr
   if (["post", "unpost", "heart", "week", "pact", "nudge"].includes(v.kind)) {
     if (isFriend(f.address)) await feedNote(f.address, v);
     return null;
+  }
+  if (v.kind === "live" || v.kind === "ask") {
+    const known = state.friends.find((x) => x.address === f.address);
+    if (!known) return null;
+    if (v.kind === "ask") return age < ASK_LASTS ? { ...came, name: known.name, kind: "ask" } : null;
+    const left = Math.min(typeof v.for === "number" ? v.for : 0, LIVE_LONGEST) - age;
+    return left > 0 ? { kind: "live", address: f.address, name: known.name, subject: text(v.subject, 40), tag: text(v.tag, 64), until: Date.now() + left, box: o.address } : null;
   }
   if (v.kind !== "heft" && v.kind !== "room" && v.kind !== "space") return null;
   const code = typeof v.code === "string" ? readCode(v.code, v.kind === "heft" ? LENGTH : ROOM_CODE) : null;
@@ -434,7 +470,7 @@ async function feedNote(from: string, v: Record<string, unknown>) {
   await change([{ id, kind: "post", from, name: "", title: text(v.title, 200) || "Heft", pages: Math.max(1, Math.min(5000, Math.round(Number(v.pages)) || 1)), code, preview, at, until, came: now, cards: num(v.cards, 200) || undefined }], old.map((p) => p.id));
 }
 
-async function empty(o: Own): Promise<Note[]> {
+async function empty(o: Own): Promise<{ inbox: Note[]; live: Live[] }> {
   const keys = await keysOf(o.address);
   const r = await call(`box/${keys.vault}`, { headers: { "x-read": o.secret } }).catch(async (e) => {
     // the server lost the box (or cleared it after a long time): put it back
@@ -447,25 +483,31 @@ async function empty(o: Own): Promise<Note[]> {
   if (now && got.name && got.name !== now.handle) await change([{ ...now, handle: got.name }]);
   else if (now?.handle && !got.name) await claim(now, now.handle).catch(() => change([{ ...now, handle: undefined }]));
   const inbox: Note[] = [];
-  for (const { n, body } of got.notes as { n: number; body: string }[]) {
+  const live: Live[] = [];
+  for (const { n, body, age } of got.notes as { n: number; body: string; age?: number }[]) {
     if (done.has(n)) {
       void throwAway({ n, box: o.address }).catch(() => {});
       continue;
     }
     const bytes = Uint8Array.from(atob(body), (c) => c.charCodeAt(0));
-    let note: Note | null = null;
+    let note: Awaited<ReturnType<typeof understand>> = null;
     try {
       const forName = await openFor(o.key.priv, bytes);
-      note = await understand(o, n, new TextDecoder().decode(forName ?? (await open(keys, NOTE, bytes, 20_000))), !!forName);
+      note = await understand(o, n, new TextDecoder().decode(forName ?? (await open(keys, NOTE, bytes, 20_000))), !!forName, age ?? 0);
     } catch (e) {
       // no connection while answering: next time
       if (!navigator.onLine || (e instanceof Error && e.message.startsWith("Keine Verbindung"))) continue;
+    }
+    // stays in the letterbox until it is over or replaced: the other own devices want to know, too
+    if (note?.kind === "live") {
+      live.push(note);
+      continue;
     }
     // a friend may ask twice; everything else that isn't for this device goes
     if (!note || inbox.some((x) => x.kind === "hello" && note.kind === "hello" && x.address === note.address)) void throwAway({ n, box: o.address }).catch(() => {});
     else inbox.push(note);
   }
-  return inbox;
+  return { inbox, live };
 }
 
 let looking = false;
@@ -479,9 +521,16 @@ export async function lookForPost() {
   lookAgain = false;
   try {
     const all: Note[] = [];
-    for (const o of owns()) all.push(...(await empty(o).catch(() => state.inbox.filter((x) => x.box === o.address))));
+    const live: Live[] = [];
+    for (const o of owns()) {
+      const got = await empty(o).catch(() => ({ inbox: state.inbox.filter((x) => x.box === o.address), live: state.live.filter((x) => x.box === o.address) }));
+      all.push(...got.inbox);
+      live.push(...got.live);
+    }
     const inbox = all.filter((x) => !done.has(x.n));
-    if (JSON.stringify(inbox) !== JSON.stringify(state.inbox)) show(inbox);
+    const gist = (l: Live[]) => JSON.stringify(l.map((x) => [x.address, x.subject, x.tag]).sort());
+    // also when somebody's time has only been prolonged: the list is made with it
+    if (JSON.stringify(inbox) !== JSON.stringify(state.inbox) || live.length || gist(live) !== gist(state.live)) show(inbox, live);
     const now = Date.now();
     const old = entries().filter((p) => "kind" in p && ((p.kind === "asked" && p.at < now - FORGET) || (p.kind === "post" && p.until < now) || (p.kind === "heart" && !people.has(p.post))));
     if (old.length) await change([], old.map((a) => a.id));
@@ -491,10 +540,15 @@ export async function lookForPost() {
   if (lookAgain) await lookForPost();
 }
 
+/** Why news are wanted sooner than usual: somebody is waiting for an answer or looks who is there. */
+const reasons = new Set<string>();
+export const hurry = (why: string, on: boolean) => void (on ? reasons.add(why) : reasons.delete(why));
+
 export function startPost() {
   const look = () => document.visibilityState === "visible" && void lookForPost();
   look();
-  const t = setInterval(look, EVERY);
+  let n = 0;
+  const t = setInterval(() => (++n % (EVERY / SOON) === 0 || reasons.size) && look(), SOON);
   document.addEventListener("visibilitychange", look);
   window.addEventListener("online", look);
   return () => {

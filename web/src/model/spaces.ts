@@ -251,6 +251,22 @@ function tell() {
   show();
 }
 
+/** The room one is sitting in. */
+export const whereAmI = () => {
+  const o = inside ? all.get(inside) : null;
+  return o && !o.ended ? o.space : null;
+};
+export const onSpaces = (l: () => void) => {
+  listeners.add(l);
+  return () => void listeners.delete(l);
+};
+/** Different for every friend, so two of them can't compare; only who knows the code can tell which room it is. */
+export const tagOf = async (code: string, friend: string) => (await sha(`${code}|${friend}`)).slice(0, 32);
+export async function roomOf(tag: string, me: string) {
+  for (const o of all.values()) if (!o.ended && (await tagOf(o.space.code, me)) === tag) return o.space.id;
+  return null;
+}
+
 // ------------------------------------------------------------------ all rooms
 
 async function reload() {

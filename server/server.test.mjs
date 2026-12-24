@@ -435,6 +435,10 @@ test("Freunde: Zettel einwerfen darf, wer den Briefkasten kennt, lesen nur der B
   // news that only count once take the place of the earlier ones
   for (const body of ["Woche 1", "Woche 2"]) assert.equal((await go("POST", ID(1), { cookie: pass, body, "x-slot": ID(4) })).status, 200);
   assert.equal((await go("POST", ID(1), { cookie: pass, body: "x", "x-slot": "kurz" })).status, 400);
+  // how long ago it came, so nobody has to trust the clock of another device
+  await new Promise((r) => setTimeout(r, 30));
+  const ages = (await list()).map((x) => x.age);
+  assert.ok(ages.every((x) => Number.isInteger(x) && x >= 25 && x < 60_000) && ages[0] >= ages[1], String(ages));
   const news = await list();
   assert.deepEqual(news.map((x) => Buffer.from(x.body, "base64").toString()), ["zwei", "Woche 2"]);
   assert.equal((await go("DELETE", `${ID(1)}/${news[1].n}`, read)).status, 200);
@@ -443,6 +447,23 @@ test("Freunde: Zettel einwerfen darf, wer den Briefkasten kennt, lesen nur der B
   assert.deepEqual([codes[98], codes[99]], [200, 507]);
   assert.equal((await go("DELETE", ID(1), read)).status, 200);
   assert.equal((await go("POST", ID(1), { cookie: pass, body: "x" })).status, 404);
+});
+
+test("Freunde: Neuigkeiten, die nur ersetzen, verbrauchen nicht das Kontingent für Zettel", async () => {
+  const { s, cookie } = await syncServer();
+  const go = (method, id, h, body) => fetch(`${s.url}/api/box/${id}`, { method, headers: { "sec-fetch-site": "same-origin", cookie, ...h }, body });
+  assert.equal((await go("PUT", ID(1), { "x-read": HASH("lesen") })).status, 200);
+  for (let i = 0; i < 650; i++) assert.equal((await go("POST", ID(1), { "x-slot": ID(4) }, "da")).status, 200, `Nummer ${i}`);
+  assert.equal((await go("POST", ID(1), {}, "Heft")).status, 200, "für Hefte ist nichts mehr übrig");
+  // new numbers take up room and count like every note
+  let refused = 0;
+  for (let i = 0; i < 650 && !refused; i++) {
+    const slot = i.toString(16).padStart(32, "a");
+    const r = await go("POST", ID(1), { "x-slot": slot }, "x");
+    if (r.status === 429) refused = i;
+    else if (r.status === 507) await go("DELETE", ID(1), { "x-read": "lesen" }), await go("PUT", ID(1), { "x-read": HASH("lesen") });
+  }
+  assert.ok(refused > 500, "neue Nummern umgehen die Grenze");
 });
 
 test("Benutzername: gehört nur einem, verrät keinen Briefkasten und lässt niemanden herein", async () => {

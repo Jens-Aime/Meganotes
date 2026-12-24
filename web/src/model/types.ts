@@ -325,7 +325,7 @@ export type Said = "heart" | "help" | "stuck";
 /** Who this person is for others and whom they know. All own devices share these entries. */
 export type Person =
   /** the name others see */
-  | { id: "me"; name: string; /** friends may see how much was learned this week */ week?: boolean }
+  | { id: "me"; name: string; /** friends may see how much was learned this week */ week?: boolean; /** friends don't see when one is learning */ hidden?: boolean }
   /** an own letterbox; devices that were used before they were kept in step have one each */
   | {
       id: string;

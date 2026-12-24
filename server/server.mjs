@@ -507,6 +507,8 @@ async function share(req, res, url) {
 const boxesPerIp = limiter(3000, 10 * MINUTE);
 const newBoxes = limiter(300, 60 * MINUTE);
 const notesPerIp = limiter(600, 60 * MINUTE);
+// "is still learning": takes the place of what was said before; a whole school may have the same address
+const newsPerIp = limiter(6000, 60 * MINUTE);
 // people nobody has let in yet; a school class may sign up at once
 const guestBoxes = limiter(40, 60 * MINUTE);
 const guestBoxesAll = limiter(400, 60 * MINUTE);
@@ -533,7 +535,7 @@ async function box(req, res, url) {
     known,
     readBytes,
     mayAdd: () => (known ? newBoxes(ip) : guestBoxes(ip) && guestBoxesAll("all")),
-    mayDrop: () => (known ? notesPerIp(ip) : guestNotes(ip) && guestNotesAll("all")),
+    mayDrop: (replaces) => (known ? (replaces ? newsPerIp(ip) : notesPerIp(ip)) : guestNotes(ip) && guestNotesAll("all")),
     // knowing somebody's box is like having been sent something by them
     visited: () => known || setCookie(res, newPass(), SESSION_DAYS * 86400, PASS),
   });
