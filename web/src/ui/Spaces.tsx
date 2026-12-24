@@ -1,11 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { dismiss, hurry, lookForPost, setVisible, useFriends, type Friend, type Live } from "../model/friends";
-import { SignInNeeded } from "../model/links";
 import { ask, letIn, useAsked } from "../model/presence";
 import { canJoin, cheer, CHEER_EVENT, CHEERS, enter, getSubject, goOut, invite, joinClock, leaveSpace, makeSpace, roomOf, setSubject, useSpaces, type Seat, type SpaceView } from "../model/spaces";
 import { duration, MIN } from "../model/study";
 import { clockText, useClock } from "../model/timer";
-import { SignIn } from "../tutor/SignIn";
 import { useAccount } from "../tutor/account";
 import { askText, errorOf, sure, tell } from "./ask";
 import { ClockButton, StartClock } from "./Clock";
@@ -302,26 +300,26 @@ export function Spaces({ openId, onOpen }: { openId: string | null; onOpen: (id:
   const spaces = [...useSpaces().values()];
   const { me } = useFriends();
   const account = useAccount();
-  const [need, setNeed] = useState<"name" | "code" | null>(null);
+  const [need, setNeed] = useState(false);
   const wanted = useRef("");
   const make = async () => {
-    if (!me) return setNeed("name");
+    if (!me) return setNeed(true);
     wanted.current ||= (await askText("Lernraum", "Lernraum"))?.trim() ?? "";
     if (!wanted.current) return;
     try {
       const id = await makeSpace(wanted.current);
       wanted.current = "";
-      setNeed(null);
       onOpen(id);
     } catch (e) {
-      if (e instanceof SignInNeeded) setNeed("code");
-      else void tell("Das hat nicht geklappt", errorOf(e));
+      void tell("Das hat nicht geklappt", errorOf(e));
     }
   };
   useEffect(() => {
-    if ((need === "code" && account.maySend) || (need === "name" && me)) void make();
+    if (!need || !me) return;
+    setNeed(false);
+    void make();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [need, account.maySend, me]);
+  }, [need, me]);
   if (!account.share && !spaces.length) return null;
   return (
     <section className="panel spaces" aria-label="Lernräume">
@@ -347,14 +345,14 @@ export function Spaces({ openId, onOpen }: { openId: string | null; onOpen: (id:
           <Icon.chevronRight />
         </button>
       ))}
-      {!spaces.length && need === null && (
+      {!spaces.length && !need && (
         <button className="link space-first" onClick={() => void make()}>
           <Icon.plus /> Lernraum einrichten
         </button>
       )}
       {need && (
-        <Dialog title="Lernraum" onClose={() => ((wanted.current = ""), setNeed(null))}>
-          {need === "name" ? <AskName /> : <SignIn />}
+        <Dialog title="Lernraum" onClose={() => ((wanted.current = ""), setNeed(false))}>
+          <AskName />
         </Dialog>
       )}
     </section>

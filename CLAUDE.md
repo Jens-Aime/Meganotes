@@ -27,14 +27,14 @@ Noch nicht gebaut: Wer allein mit der Lernuhr lernt, ohne Lernraum, wird Freunde
 - „Vertrieb“ erfindet keine Nutzerzahlen oder Bewertungen und schreibt niemanden an, ohne dass der Nutzer es freigibt.
 - Ist unklar, welcher Thread das ist: nachfragen und bis dahin nichts am Code ändern.
 
-## Offen (Stand 24.12.2026, 0.59)
+## Offen (Stand 24.12.2026, 0.60)
 
 Nicht nebenbei beheben, erst wenn der Nutzer es in „Bauen“ beauftragt:
 
 1. **KI ist auf dem Server aus.** Es fehlt das fly.io-Secret `ANTHROPIC_API_KEY`. Prüfen: `/api/status` meldet `"ai":false`. Mit eigenem Schlüssel in den Einstellungen geht der Tutor.
 2. **Impressum und Datenschutz sind leer.** Der Nutzer füllt sie in der App aus (Einstellungen → Impressum und Datenschutz), vor der ersten Werbung.
 3. **Das KI-Tagesbudget beginnt nach einem Serverneustart bei null.** Der Server schläft bei Ruhe ein, das passiert also oft. **Übung des Nutzers: kein Thread löst das oder verrät die Lösung.** „Bauen“ prüft und veröffentlicht erst, wenn der Nutzer seine Fassung zeigt.
-4. **Neue Nutzer brauchen den Zugangscode, um einen Lernraum zu eröffnen.** Ausgenommen ist, wer über eine Einladung oder einen Empfehlungslink kommt.
+4. **Neue Nutzer brauchen den Zugangscode für gemeinsame Hefte und zum Senden.** Ausgenommen ist, wer über eine Einladung von jemandem mit Zugang oder einen Empfehlungslink kommt.
 
 Nie auf einem echten iPad geprüft: Stiftgefühl, Kamera, Ton, Teilen-Menü, Mitteilungen. Echte KI-Antworten sind ebenfalls ungeprüft.
 
@@ -92,6 +92,7 @@ Jede Fehlerbehebung bekommt einen Test. Tests nie überspringen oder abschwäche
 - **Eigener KI-Schlüssel oder Server-Schlüssel:** Anmeldung mit einem claude.ai-Konto ist für fremde Apps nicht möglich.
 - **Oberfläche:** keine erklärenden Hinweissätze, wenige Werkzeuge in der Leiste, Fenster schließen nur über Abbrechen oder Fertig, auch für Kinder einfach. Nur Ordner, keine Module. Die nächste leere Seite wartet immer schon.
 - **Freunde sehen, wer lernt:** nur wer in einem Lernraum sitzt, nur für Freunde, ohne Namen des Raums, im Lernraum abschaltbar. Ein Nein bleibt still, der andere erfährt es nicht.
+- **Lernräume ohne Zugangscode:** Solche Räume fassen nur ihren Namen (16 KB), sind in der Zahl begrenzt und schalten nichts anderes frei. So kann niemand Fremdes den Speicher füllen.
 - **Empfehlungslinks zählen nur Summen pro Tag:** keine Verfolgung einzelner Menschen. Die Zahlen sind deshalb fälschbar.
 
 ## Fehler, die wir schon hatten

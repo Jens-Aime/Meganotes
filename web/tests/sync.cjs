@@ -2087,7 +2087,7 @@ const tests = {
     await create(a, "Mathe");
     await c.click(".live-friends button");
     await arrives(a, ".toast.knock:has-text('Tom')");
-    await a.click(".toast.knock >> text=Ja");
+    await a.click(".toast.knock button:text-is('Ja')");
     await a.waitForSelector(".toast.knock", { state: "detached" });
     await arrives(c, ".post:has-text('Geheimkeller') >> text=Reingehen");
     await c.click(".post:has-text('Geheimkeller') >> text=Reingehen");
@@ -2113,6 +2113,63 @@ const tests = {
     await arrives(d, ".live-friends", "detached");
     const disk = fs.readdirSync(s.data).filter((f) => /^boxes/.test(f)).map((f) => fs.readFileSync(path.join(s.data, f)).toString("latin1")).join();
     for (const word of ["Vektoren", "Geheimkeller", "Ida"]) ok(!disk.includes(word), "lesbar auf dem Server: " + word);
+  },
+
+  async "Lernraum ohne Zugangscode: eröffnen, Freund einladen, zusammen lernen"(b, s) {
+    const [a, c] = await Promise.all([device(b, s, null, true), device(b, s, null, true)]);
+    const mine = async (p, name, handle) => {
+      await p.click(".library button:has-text('mpfangen')");
+      await p.click("text=Mein Code");
+      await p.fill("[aria-label='Dein Name']", name);
+      await p.click(".dialog button:has-text('Weiter')");
+      await p.fill("[aria-label=Benutzername]", handle);
+      await p.click("text=Sichern");
+      await p.waitForSelector(".handle");
+      await p.click(".dialog >> text=Fertig");
+    };
+    // the name is asked for on the way, a code is not
+    await a.click("text=/^Freunde$/ >> nth=0");
+    a.typing = "Ohne Code";
+    await a.click("text=Lernraum einrichten");
+    await a.fill("[aria-label='Dein Name']", "Pia");
+    await a.click(".dialog button:has-text('Weiter')");
+    await a.waitForSelector(".dialog h2:has-text('Ohne Code')");
+    await a.waitForSelector(".seat.me.here");
+    eq(await a.locator("[aria-label=Zugangscode]").count(), 0, "fragt nach dem Zugangscode");
+    await a.click(".dialog >> text=Fertig");
+    await a.click("text=/^Dokumente$/");
+    await a.click(".library button:has-text('mpfangen')");
+    await a.click("text=Mein Code");
+    await a.fill("[aria-label=Benutzername]", "pia_frei");
+    await a.click("text=Sichern");
+    await a.waitForSelector(".handle");
+    await a.click(".dialog >> text=Fertig");
+    await mine(c, "Jan", "jan_frei");
+    await c.click(".library button:has-text('mpfangen')");
+    await c.fill("[aria-label='Benutzername, Link oder Code']", "pia_frei");
+    await c.click(".dialog button:has-text('Weiter')");
+    await c.click("text=Anfragen");
+    await c.click(".dialog >> text=Fertig");
+    await arrives(a, ".post >> text=Annehmen");
+    await a.click(".post >> text=Annehmen");
+    await keepAsking(c);
+    await until(c, () => JSON.parse(localStorage.getItem("meganotes.friends.v1")).friends.length === 1, "nicht befreundet");
+    // sees her learning, asks, and both sit there
+    await c.click("text=/^Freunde$/ >> nth=0");
+    await arrives(c, ".live-friends li:has-text('Pia')");
+    await c.click(".live-friends button");
+    await arrives(a, ".toast.knock:has-text('Jan')");
+    await a.click(".toast.knock button:text-is('Ja')");
+    await arrives(c, ".post:has-text('Ohne Code') >> text=Reingehen");
+    await c.click(".post:has-text('Ohne Code') >> text=Reingehen");
+    await c.waitForSelector(".seat[aria-label^='Pia']");
+    await a.click("text=/^Freunde$/ >> nth=0");
+    await a.click(".space-row");
+    await a.waitForSelector(".seat[aria-label^='Jan']");
+    const maySend = (p) => p.evaluate(async () => (await (await fetch("./api/status")).json()).maySend);
+    eq([await maySend(a), await maySend(c)], [false, false], "der Lernraum schaltet alles andere frei");
+    await a.click("text=Lernraum schließen");
+    await c.waitForSelector(".space [role=alert]");
   },
 
   async "Empfehlung: Link mit Lernset, Follower kommt herein, Zahlen stimmen, Impressum"(b, s0) {

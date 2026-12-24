@@ -4,11 +4,10 @@
 // only a few signs. The server knows a room as a number (see room.mjs).
 import { useSyncExternalStore } from "react";
 import { deriveKeys, newCode, open, pack, packetName, seal, unpack, type Keys } from "../sync/codec";
-import { getAccount, refreshAccount } from "../tutor/account";
 import { db, onRemoteChanges } from "./db";
 import { cleanName, getMe, inviteToSpace, ROOM_CODE, type Friend } from "./friends";
 import { uid } from "./ids";
-import { SignInNeeded, sha } from "./links";
+import { sha } from "./links";
 import { onSaved } from "./log";
 import { askRoom, clientId, listenTo, sayTo, stopListening } from "./rooms";
 import { cleanIds } from "./sanitize";
@@ -338,11 +337,9 @@ export const canJoin = (s: Seat) => !!s.rhythm && !s.held && s.length - (Date.no
 const NAME = "space";
 
 export async function makeSpace(name: string): Promise<string> {
-  await refreshAccount();
-  if (!getAccount().maySend) throw new SignInNeeded();
   const space: Space = { id: `space:${uid()}`, kind: "space", code: newCode(ROOM_CODE), name: cleanText(name, 40) || "Lernraum", kill: newCode(), member: uid(), createdAt: Date.now() };
   const keys = await deriveKeys(space.code, SALT);
-  await askRoom(keys.vault, { method: "POST", headers: { "x-kill": await sha(space.kill!) } });
+  await askRoom(keys.vault, { method: "POST", headers: { "x-kill": await sha(space.kill!), "x-small": "1" } });
   const packet = await packetName(keys, "r", NAME);
   await askRoom(`${keys.vault}/${packet}`, { method: "PUT", body: await seal(keys, packet, await pack({ name: space.name })), headers: { "x-base": "0", "content-type": "application/octet-stream" } });
   await (await db()).put("people", space);
