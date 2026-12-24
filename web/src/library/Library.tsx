@@ -760,7 +760,7 @@ export function Library({
           )}
           {!q && !trash && path.length > 0 && (
             <nav className="crumbs" aria-label="Pfad">
-              <button className="crumb" onClick={() => setFolderId(path.length > 1 ? path[path.length - 2].id : null)}>
+              <button className="crumb" aria-label="Zurück" onClick={() => setFolderId(path.length > 1 ? path[path.length - 2].id : null)}>
                 <Icon.back />
               </button>
               <button className="crumb-link" onClick={() => setFolderId(null)}>

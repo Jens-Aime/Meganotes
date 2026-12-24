@@ -242,7 +242,7 @@ export function Toolbar({
             Nur Marker
           </button>
           <button className={"chip" + (tools.eraserBack ? " on" : "")} onClick={() => onChange({ eraserBack: !tools.eraserBack })}>
-            Danach zurück zum Stift
+            Danach Stift
           </button>
         </>
       )}

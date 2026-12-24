@@ -67,7 +67,7 @@ export function PageSidebar({
       label: pages[i].bookmark === undefined ? "Lesezeichen setzen" : "Lesezeichen umbenennen",
       icon: <Icon.bookmark />,
       onClick: async () => {
-        const name = await askText("Lesezeichen", pages[i].bookmark ?? "", { text: "Der Name darf leer bleiben." });
+        const name = await askText("Lesezeichen", pages[i].bookmark ?? "", { placeholder: "Name" });
         if (name !== null) actions.bookmark(i, name.trim());
       },
     },

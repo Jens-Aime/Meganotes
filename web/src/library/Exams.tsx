@@ -281,7 +281,7 @@ function Topics({ exam, past }: { exam: Exam; past: boolean }) {
     <>
     <label className="exam-topics">
       {past ? "Das kam dran" : "Das kommt dran"}
-      <textarea rows={3} value={text} maxLength={5000} onChange={(e) => setText(e.target.value)} onBlur={() => text !== (exam[key] ?? "") && void change("exams", exam.id, (now) => ({ ...now, [key]: text }))} />
+      <textarea rows={Math.min(9, Math.max(3, text.split("\n").length))} value={text} maxLength={5000} onChange={(e) => setText(e.target.value)} onBlur={() => text !== (exam[key] ?? "") && void change("exams", exam.id, (now) => ({ ...now, [key]: text }))} />
     </label>
     {!past && <TopicLights exam={exam} text={text} />}
     </>

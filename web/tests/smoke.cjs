@@ -576,7 +576,7 @@ const tests = {
     ok(m.kind === "highlighter" && m.points.length === 2 && m.points[0][1] === m.points[1][1], "Marker nicht gerade");
     await p.click("[aria-label=Radierer]");
     await p.click("text=Nur Marker");
-    await p.click("text=Danach zurück zum Stift");
+    await p.click("text=Danach Stift");
     await drag(p, line(350, 250, 350, 350));
     c = await page0(p);
     ok(c.s.length === 1 && c.s[0].kind === "pen", "falscher Strich radiert");
@@ -2063,6 +2063,48 @@ z.close()`;
     }
   },
 
+  async "Nichts ragt heraus: Tabellenfenster, Werkzeugleiste, Woche, Seitenleiste nach dem Heft daneben"(p) {
+    await newNotebook(p, "Rahmen");
+    const list = () => p.locator(".page-sidebar").count();
+    eq(await list(), 1, "Seitenleiste am Anfang");
+    for (const x of ["Heft daneben legen", "Heft daneben schließen"]) {
+      await p.click("[aria-label=Mehr]");
+      await p.click(`.menu >> text=${x}`);
+    }
+    await p.waitForSelector(".page-sidebar");
+    // Safari made the squares wider than their columns
+    await p.click("[aria-label=Einfügen]");
+    await p.click(".menu >> text=Tabelle");
+    await p.waitForSelector(".table-grid");
+    const out = await p.evaluate(() => {
+      const g = document.querySelector(".table-grid").getBoundingClientRect(), r = document.querySelector(".table-grid").lastElementChild.getBoundingClientRect();
+      return [Math.round(r.right - g.right), Math.round(r.bottom - g.bottom), document.querySelector(".table-head").getBoundingClientRect().top >= r.bottom];
+    });
+    eq(out, [0, 0, true], "Kästchen der Tabelle");
+    await p.click(".table-form .btn");
+    // the bar for the set square and the one for making room don't lie on each other
+    for (const x of ["Geodreieck und Zirkel", "Platz schaffen"]) {
+      await p.click("[aria-label=Einfügen]");
+      await p.click(`.menu >> text=${x}`);
+      eq(await p.locator(".guide-bar").count(), 1, "Leisten bei " + x);
+    }
+    await p.click("[aria-label='Fertig mit Platz schaffen']");
+    // another tool must not move the page
+    await p.setViewportSize({ width: 820, height: 1180 });
+    const heights = [];
+    for (const t of ["Stift", "Textmarker", "Radierer", "Lasso", "Text"]) {
+      await p.click(`.toolbar [aria-label='${t}']`);
+      heights.push(await p.evaluate(() => Math.round(document.querySelector(".toolbar").getBoundingClientRect().height)));
+    }
+    ok(new Set(heights).size === 1, "Leiste verschieden hoch: " + heights);
+    await library(p);
+    await p.setViewportSize({ width: 1180, height: 820 });
+    await p.evaluate(async () => (await window.__sync.db()).put("sessions", { id: "w", kind: "focus", at: Date.now(), ms: 75 * 60_000, full: true }));
+    await p.click("text=/^Lernen$/");
+    const head = await p.locator("[aria-label=Woche] h3").evaluate((e) => [e.getBoundingClientRect().height, parseFloat(getComputedStyle(e).fontSize)]);
+    ok(head[0] < head[1] * 1.9, "Überschrift der Woche bricht um: " + head);
+  },
+
   async "Heftnamen: vollständig, eine Größe, an Silben getrennt, nichts ragt heraus"(p) {
     await newNotebook(p, "Bio");
     await library(p);
@@ -2129,7 +2171,7 @@ z.close()`;
     const small = await size();
     await back(12);
     ok((await p.textContent(".today-face b")) === "12" && (await size()) > small + 0.3, "laufende Zeit: " + (await p.textContent(".today-face b")));
-    ok((await p.locator("[aria-label=Woche] header").textContent()).includes("12 Min."), "Woche ohne laufende Zeit");
+    ok((await p.locator("[aria-label=Woche] .week-sum").textContent()).includes("12 Min."), "Woche ohne laufende Zeit");
     ok((await garden.textContent()).includes("0 Pflanzen"), "zu früh gezählt");
     await back(13);
     // seen through: the plant stays, and the time isn't counted twice

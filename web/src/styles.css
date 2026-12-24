@@ -423,7 +423,8 @@ button:disabled {
   margin-right: 2px;
   border-right: 1px solid var(--border);
 }
-.tool-group:last-of-type {
+.tool-group:last-of-type,
+.tool-group:has(+ .spacer) {
   border-right: 0;
 }
 .tool {
@@ -4765,14 +4766,14 @@ body:has(.teacher-bar, .player, .grid-bar) .rec-pill {
 }
 .table-grid {
   display: grid;
-  grid-template-columns: repeat(8, 1fr);
+  grid-template-columns: repeat(8, minmax(0, 1fr));
+  gap: 4px;
   touch-action: none;
   cursor: pointer;
-  margin: -2px;
 }
 .table-grid i {
-  aspect-ratio: 1.15;
-  margin: 2px;
+  /* no aspect-ratio: Safari then makes the squares wider than their columns */
+  height: 26px;
   border-radius: 5px;
   background: var(--bg);
   box-shadow: inset 0 0 0 1px var(--border);
@@ -5168,7 +5169,8 @@ body:has(.teacher-bar, .player, .grid-bar) .rec-pill {
 .nb-card .icon-btn:disabled {
   opacity: 0.35;
 }
-.library:has(.lib-bar) .toast {
+.library:has(.lib-bar) .toast,
+body:has(.grid-bar, .teacher-bar, .player) .toast {
   bottom: calc(84px + env(safe-area-inset-bottom));
 }
 .btn.danger {
@@ -6553,7 +6555,10 @@ input.seat-subject::placeholder {
   .views h1 {
     font-size: 19px;
   }
-  .lib-actions,
+  .lib-actions {
+    flex: 1 1 220px;
+    min-width: 220px;
+  }
   .lib-actions .search {
     flex: 1;
     min-width: 0;
@@ -6860,5 +6865,81 @@ input.seat-subject::placeholder {
   .glimpse .pact-days svg {
     width: 12px;
     height: 12px;
+  }
+}
+
+/* ---- small things that were in each other's way ---- */
+.lib-title:has(.views) {
+  flex: none;
+}
+.lib-actions,
+.search,
+.search input {
+  min-width: 0;
+}
+.search {
+  flex: 0 1 auto;
+}
+.search input {
+  flex: 0 1 180px;
+}
+.panel > header h3 {
+  white-space: nowrap;
+}
+.week-sum {
+  display: block;
+  margin: -4px 0 6px;
+  font-size: 20px;
+}
+.todos li {
+  padding: 8px 0;
+}
+.todo-title {
+  line-height: 1.3;
+}
+button.todo-title,
+.crumb,
+.crumb-link {
+  position: relative;
+}
+button.todo-title::after,
+.crumb::after,
+.crumb-link::after {
+  content: "";
+  position: absolute;
+  inset: -12px 0;
+}
+.crumb::after {
+  inset: -12px -2px -12px -14px;
+}
+@media (max-width: 620px) {
+  .teacher-bar .tool {
+    width: 38px;
+    flex: none;
+  }
+  .teacher-bar .teacher-page,
+  .teacher-bar .teacher-sep {
+    display: none;
+  }
+}
+/* one line, or the page below jumps when the tool changes */
+.toolbar .seg-btn,
+.toolbar .chip {
+  white-space: nowrap;
+  flex: none;
+}
+.toolbar .tool-group {
+  flex: none;
+}
+.card-ways .btn {
+  min-width: 0;
+}
+@media (max-width: 480px) {
+  .card-ways .btn {
+    padding-inline: 6px;
+    font-size: 14px;
+  }
+  .card-ways .btn svg {
+    display: none;
   }
 }

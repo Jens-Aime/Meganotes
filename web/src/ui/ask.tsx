@@ -8,6 +8,8 @@ interface Question {
   text?: string;
   /** a line to type in */
   value?: string;
+  /** grey in the empty line */
+  placeholder?: string;
   numeric?: boolean;
   yes: string;
   no?: string;
@@ -42,8 +44,8 @@ export const tell = async (title: string, text?: string) => void (await ask({ ti
 export const sure = async (title: string, yes: string, text?: string, danger = true) => (await ask({ title, text, yes, no: "Abbrechen", danger })) !== null;
 
 /** Asks for a line of text; null if cancelled. */
-export const askText = (title: string, value = "", o: { text?: string; yes?: string; numeric?: boolean } = {}) =>
-  ask({ title, value, yes: o.yes ?? "Sichern", no: "Abbrechen", text: o.text, numeric: o.numeric });
+export const askText = (title: string, value = "", o: { text?: string; yes?: string; numeric?: boolean; placeholder?: string } = {}) =>
+  ask({ title, value, yes: o.yes ?? "Sichern", no: "Abbrechen", text: o.text, numeric: o.numeric, placeholder: o.placeholder });
 
 /** Shows them one after the other, above everything else. */
 export function Questions() {
@@ -99,6 +101,7 @@ function Ask({ q }: { q: Question }) {
             ref={input}
             className="text-input"
             aria-label={q.title}
+            placeholder={q.placeholder}
             autoFocus
             autoComplete="off"
             maxLength={300}

@@ -150,13 +150,13 @@ export function Learn({ folders, notebooks, onOpen, onFriends }: { folders: Fold
             <Icon.chevronRight />
           </button>
           <span className="spacer" />
-          <b>{duration(total)}</b>
           {total >= MIN && (
             <button className="icon-btn small" aria-label="Woche als Bild teilen" onClick={() => void share()}>
               <Icon.share />
             </button>
           )}
         </header>
+        <b className="week-sum">{duration(total)}</b>
         <div className="week">
           <i className="goal-line" style={{ bottom: 26 + (120 * goal * MIN) / top }} aria-hidden="true" />
           {list.map((d) => {

@@ -191,6 +191,8 @@ export function Editor({
   const [formula, setFormula] = useState<{ pageId: string; item: TextItem } | "new" | null>(null);
   /** another notebook next to this one, to look things up */
   const [beside, setBeside] = useState(() => !!savedBeside(notebookId)?.id);
+  /** the list of pages was open before the other notebook came */
+  const listBefore = useRef(false);
   const [selMore, setSelMore] = useState<DOMRect | null>(null);
   const [reading, setReading] = useState(false);
   const [teaching, setTeaching] = useState(false);
@@ -1363,7 +1365,7 @@ export function Editor({
   const onSpare = pages.length > 0 && current >= pages.length;
   const curPageMarked = pages[current]?.bookmark;
   const askBookmark = async (i: number) => {
-    const name = await askText("Lesezeichen", "", { text: "Der Name darf leer bleiben." });
+    const name = await askText("Lesezeichen", "", { placeholder: "Name" });
     if (name !== null) setBookmark(i, name.trim());
   };
   const loaded = !!nb;
@@ -1382,9 +1384,13 @@ export function Editor({
   }, [shared, loaded, notebookId]);
   useEffect(() => sharedRoom(notebookId)?.at(herePage), [herePage, notebookId]);
   const toggleBeside = () => {
-    if (beside) saveBeside(notebookId, null);
-    else {
+    if (beside) {
+      saveBeside(notebookId, null);
+      if (listBefore.current) setShowPages(true);
+      listBefore.current = false;
+    } else {
       saveBeside(notebookId, "");
+      listBefore.current = showPages;
       setShowPages(false); // both notebooks need the room
       setShowTutor(false);
     }
@@ -1852,8 +1858,8 @@ export function Editor({
             { label: "PDF-Seiten", icon: <Icon.file />, onClick: () => pdfRef.current?.click() },
             { label: "Formel", icon: <Icon.formula />, onClick: () => setFormula("new") },
             { label: "Funktionsgraph", icon: <Icon.graph />, onClick: () => setGraph(insertMenu) },
-            { label: "Geodreieck und Zirkel", icon: <Icon.setSquare />, onClick: () => layGuide("set") },
-            { label: "Platz schaffen", icon: <Icon.room />, onClick: () => engineRef.current?.setSpacing(true) },
+            { label: "Geodreieck und Zirkel", icon: <Icon.setSquare />, onClick: () => (engineRef.current?.setSpacing(false), layGuide("set")) },
+            { label: "Platz schaffen", icon: <Icon.room />, onClick: () => (layGuide(null), engineRef.current?.setSpacing(true)) },
             { label: "Verknüpfung", icon: <Icon.link />, onClick: () => setLinking({ selected: false }) },
             { label: "Tabelle", icon: <Icon.table />, onClick: () => setTable(insertMenu) },
             { label: "Rechner", icon: <Icon.calc />, onClick: () => setCalc(true) },
