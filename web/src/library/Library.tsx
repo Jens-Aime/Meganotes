@@ -724,7 +724,7 @@ export function Library({
         show("freunde");
         setSpace(id);
       }, failed);
-    else onReceive({ ...(x.kind === "heft" ? { code: x.code } : { room: x.code }), note: x, folderId });
+    else if (x.kind !== "ask") onReceive({ ...(x.kind === "heft" ? { code: x.code } : { room: x.code }), note: x, folderId });
   };
 
   const grid = (children: ReactNode) => <div className="nb-grid">{children}</div>;
@@ -891,7 +891,7 @@ export function Library({
 
       <main className="lib-main">
         {!trash &&
-          inbox.map((x) => (
+          inbox.map((x) => x.kind !== "ask" && (
             <div key={x.n} className="post">
               <Avatar {...x} />
               <span>

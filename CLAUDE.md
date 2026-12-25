@@ -11,8 +11,8 @@ Zusammenarbeit: „du“, kurz und verständlich, wenig Rückfragen, so viel wie
 
 Ich sehe, wer gerade was lernt, frage an, ob ich dazukommen darf, und teile Notizen. Nachhilfelehrer nutzen dieselben Lernräume und Hefte wie alle anderen, keine eigene Version.
 
-Davon gibt es heute: Freunde über Benutzername oder QR-Code, Lernräume auf Einladung (wer lernt was, Uhr gemeinsam laufen lassen, Zeichen geben), gemeinsame Hefte live, Feed unter Freunden, Lernpakt, Lehrermodus.
-Noch nicht gebaut: **anfragen**, ob man dazukommen darf. Bisher muss einen jemand einladen.
+Davon gibt es heute: Freunde über Benutzername oder QR-Code, Lernräume auf Einladung (wer lernt was, Uhr gemeinsam laufen lassen, Zeichen geben), sehen welcher Freund gerade in einem Lernraum lernt und fragen, ob man dazukommen darf, gemeinsame Hefte live, Feed unter Freunden, Lernpakt, Lehrermodus.
+Noch nicht gebaut: Wer allein mit der Lernuhr lernt, ohne Lernraum, wird Freunden nicht gezeigt.
 
 ## Threads
 
@@ -27,14 +27,14 @@ Noch nicht gebaut: **anfragen**, ob man dazukommen darf. Bisher muss einen jeman
 - „Vertrieb“ erfindet keine Nutzerzahlen oder Bewertungen und schreibt niemanden an, ohne dass der Nutzer es freigibt.
 - Ist unklar, welcher Thread das ist: nachfragen und bis dahin nichts am Code ändern.
 
-## Offen (Stand 24.12.2026, 0.58)
+## Offen (Stand 24.12.2026, 0.60)
 
 Nicht nebenbei beheben, erst wenn der Nutzer es in „Bauen“ beauftragt:
 
 1. **KI ist auf dem Server aus.** Es fehlt das fly.io-Secret `ANTHROPIC_API_KEY`. Prüfen: `/api/status` meldet `"ai":false`. Mit eigenem Schlüssel in den Einstellungen geht der Tutor.
 2. **Impressum und Datenschutz sind leer.** Der Nutzer füllt sie in der App aus (Einstellungen → Impressum und Datenschutz), vor der ersten Werbung.
 3. **Das KI-Tagesbudget beginnt nach einem Serverneustart bei null.** Der Server schläft bei Ruhe ein, das passiert also oft. **Übung des Nutzers: kein Thread löst das oder verrät die Lösung.** „Bauen“ prüft und veröffentlicht erst, wenn der Nutzer seine Fassung zeigt.
-4. **Neue Nutzer brauchen den Zugangscode, um einen Lernraum zu eröffnen.** Ausgenommen ist, wer über eine Einladung oder einen Empfehlungslink kommt.
+4. **Neue Nutzer brauchen den Zugangscode für gemeinsame Hefte und zum Senden.** Ausgenommen ist, wer über eine Einladung von jemandem mit Zugang oder einen Empfehlungslink kommt.
 
 Nie auf einem echten iPad geprüft: Stiftgefühl, Kamera, Ton, Teilen-Menü, Mitteilungen. Echte KI-Antworten sind ebenfalls ungeprüft.
 
@@ -43,7 +43,7 @@ Nie auf einem echten iPad geprüft: Stiftgefühl, Kamera, Ton, Teilen-Menü, Mit
 - `web/`: React, TypeScript, Vite. Alles liegt zuerst auf dem Gerät (IndexedDB).
   - `src/editor/engine.ts` Zeichenfläche ohne Framework: Stift, Zoom, Lasso, Rückgängig; `Editor.tsx` alles darum herum
   - `src/ink/` Strichform, Vorlagen, Formeln, Zeichnen der Seiten
-  - `src/model/` Daten und Logik. `db.ts` Speicher, `rooms.ts` gemeinsame Hefte, `spaces.ts` Lernräume, `friends.ts` Freunde, `feed.ts` Feed und Lernpakt, `partner.ts` Empfehlungslinks
+  - `src/model/` Daten und Logik. `db.ts` Speicher, `rooms.ts` gemeinsame Hefte, `spaces.ts` Lernräume, `friends.ts` Freunde, `presence.ts` wer gerade lernt und Anfragen, `feed.ts` Feed und Lernpakt, `partner.ts` Empfehlungslinks
   - `src/sync/` verschlüsselter Geräte-Abgleich, `src/tutor/` KI, `src/library/` Bibliothek und Lernen, `src/learn/` Lernmethoden, `src/pdf/` Import und Export
   - `src/update.ts` enthält `VERSION`; bei jeder Veröffentlichung mit Änderungen an der App erhöhen
 - `server/`: Node 22 ohne Pakete, SQLite auf dem fly.io-Volume `/data`. `server.mjs` verteilt; `sync`, `room`, `share`, `box` (Freunde), `partner`, `push`. Neue Datei hier → auch ins `Dockerfile` (ein Test prüft es).
@@ -91,6 +91,8 @@ Jede Fehlerbehebung bekommt einen Test. Tests nie überspringen oder abschwäche
 - **Server ohne Pakete:** kleiner, weniger Angriffsfläche. Strenge CSP: keine Inline-Skripte.
 - **Eigener KI-Schlüssel oder Server-Schlüssel:** Anmeldung mit einem claude.ai-Konto ist für fremde Apps nicht möglich.
 - **Oberfläche:** keine erklärenden Hinweissätze, wenige Werkzeuge in der Leiste, Fenster schließen nur über Abbrechen oder Fertig, auch für Kinder einfach. Nur Ordner, keine Module. Die nächste leere Seite wartet immer schon.
+- **Freunde sehen, wer lernt:** nur wer in einem Lernraum sitzt, nur für Freunde, ohne Namen des Raums, im Lernraum abschaltbar. Ein Nein bleibt still, der andere erfährt es nicht.
+- **Lernräume ohne Zugangscode:** Solche Räume fassen nur ihren Namen (16 KB), sind in der Zahl begrenzt und schalten nichts anderes frei. So kann niemand Fremdes den Speicher füllen.
 - **Empfehlungslinks zählen nur Summen pro Tag:** keine Verfolgung einzelner Menschen. Die Zahlen sind deshalb fälschbar.
 
 ## Fehler, die wir schon hatten

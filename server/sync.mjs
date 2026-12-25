@@ -86,7 +86,7 @@ export async function openStore(dir, { keepFree = 80 * 1024 * 1024, base = "/api
     return used + coming + more > allMax || s.bavail * s.bsize - coming - more < keepFree;
   };
 
-  async function put(req, res, send, vault, name) {
+  async function put(req, res, send, vault, name, small) {
     if (!/^\d{1,15}$/.test(req.headers["x-base"] ?? "")) throw error(400, "X-Base fehlt.");
     const known = Number(req.headers["x-base"]);
     const check = () => {
@@ -96,6 +96,7 @@ export async function openStore(dir, { keepFree = 80 * 1024 * 1024, base = "/api
       throw Object.assign(error(409, "Inzwischen geändert."), { data: { rev: now?.rev ?? 0, size: now?.size ?? 0, deleted: !!now && !now.file } });
     };
     const before = check();
+    if (small && !before && q.count.get(vault).n >= small.names) throw error(507, "Zu viele Einträge auf dem Server.");
     const gone = req.headers["x-deleted"] === "1";
     let file = null,
       size = 0;
@@ -103,7 +104,8 @@ export async function openStore(dir, { keepFree = 80 * 1024 * 1024, base = "/api
       if (Number(req.headers["content-length"] ?? 0) > MAX_PACKET) throw error(413, "Das Paket ist zu groß.");
       const announced = Number(req.headers["content-length"] ?? MAX_PACKET);
       if (full(announced)) throw error(507, "Der Speicher auf dem Server ist voll.");
-      if (maxBytes < Infinity && q.bytes.get(vault).n - (before?.size ?? 0) + announced > maxBytes) throw error(507, "Dieses gemeinsame Heft ist zu groß.");
+      const most = small?.bytes ?? maxBytes;
+      if (most < Infinity && q.bytes.get(vault).n - (before?.size ?? 0) + announced > most) throw error(507, "Dieses gemeinsame Heft ist zu groß.");
       if (!before && q.count.get(vault).n >= MAX_NAMES) throw error(507, "Zu viele Einträge auf dem Server.");
       file = randomBytes(16).toString("hex");
       const path = join(blobs, file);
@@ -160,8 +162,8 @@ export async function openStore(dir, { keepFree = 80 * 1024 * 1024, base = "/api
     count: () => q.vaults.get().n,
     isEmpty: (vault) => !q.empty.get(vault),
     close: () => db.close(),
-    /** Handles a request; the caller has already checked who is asking. */
-    async handle(req, res, url, send) {
+    /** Handles a request; the caller has already checked who is asking. `small`: { bytes, names }, if this one may hold less than others. */
+    async handle(req, res, url, send, small) {
       const m = url.pathname.startsWith(base) ? PATH.exec(url.pathname.slice(base.length)) : null;
       if (!m) return send(res, 404, { error: "Nicht gefunden" });
       const [, vault, name] = m;
@@ -171,7 +173,7 @@ export async function openStore(dir, { keepFree = 80 * 1024 * 1024, base = "/api
           q.create.run(vault);
           return send(res, 200, { ok: true });
         }
-        if (name && req.method === "PUT") return await put(req, res, send, vault, name);
+        if (name && req.method === "PUT") return await put(req, res, send, vault, name, small);
         const v = q.vault.get(vault);
         if (!v) throw error(404, "Unbekannter Abgleich.");
         if (!name && req.method === "GET") {

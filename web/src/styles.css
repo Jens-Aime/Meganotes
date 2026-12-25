@@ -6146,6 +6146,93 @@ input.seat-subject::placeholder {
   justify-content: space-between;
   align-items: center;
 }
+.space-seen {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: min(460px, 100%);
+  margin: 0 auto;
+}
+.space .post {
+  margin: 0;
+}
+.live-friends {
+  display: grid;
+  gap: 8px;
+  margin: 10px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.live-friends li {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 12px;
+  border-radius: 14px;
+  background: var(--surface-2);
+}
+.live-friends li > span:nth-child(2) {
+  flex: 1;
+  min-width: 0;
+}
+.live-friends b,
+.live-friends small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.live-friends b {
+  display: block;
+}
+.live-friends small {
+  display: block;
+  color: var(--text-2);
+}
+.live-friends .btn {
+  flex: none;
+}
+@media (max-width: 480px) {
+  .live-friends li {
+    flex-wrap: wrap;
+  }
+  .live-friends .btn {
+    width: 100%;
+    justify-content: center;
+  }
+}
+.live-friends .avatar {
+  width: 42px;
+  height: 42px;
+  font-size: 18px;
+}
+.live-friends .lit .avatar,
+.send-friends .lit .avatar {
+  box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px #f2b84b;
+}
+.toast.knock {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: max-content;
+  max-width: calc(100vw - 24px);
+}
+.toast.knock > span:nth-child(2) {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.toast.knock .avatar {
+  width: 32px;
+  height: 32px;
+  font-size: 15px;
+}
+.toast.knock .icon-btn {
+  color: #fff;
+}
+/* it already stands in the room */
+body:has(.space) .toast.knock {
+  display: none;
+}
 .toast.cheer {
   display: flex;
   align-items: center;

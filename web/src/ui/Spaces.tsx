@@ -1,10 +1,9 @@
 import { useEffect, useRef, useState } from "react";
-import { useFriends, type Friend } from "../model/friends";
-import { SignInNeeded } from "../model/links";
-import { canJoin, cheer, CHEER_EVENT, CHEERS, enter, getSubject, goOut, invite, joinClock, leaveSpace, makeSpace, setSubject, useSpaces, type Seat, type SpaceView } from "../model/spaces";
+import { dismiss, hurry, lookForPost, setVisible, useFriends, type Friend, type Live } from "../model/friends";
+import { ask, letIn, useAsked } from "../model/presence";
+import { canJoin, cheer, CHEER_EVENT, CHEERS, enter, getSubject, goOut, invite, joinClock, leaveSpace, makeSpace, roomOf, setSubject, useSpaces, type Seat, type SpaceView } from "../model/spaces";
 import { duration, MIN } from "../model/study";
 import { clockText, useClock } from "../model/timer";
-import { SignIn } from "../tutor/SignIn";
 import { useAccount } from "../tutor/account";
 import { askText, errorOf, sure, tell } from "./ask";
 import { ClockButton, StartClock } from "./Clock";
@@ -93,11 +92,96 @@ function Subject() {
   return <input className="seat-subject" aria-label="Was lernst du?" placeholder="Was lernst du?" maxLength={40} value={v} onChange={(e) => setV(e.target.value)} onBlur={() => setSubject(v)} onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()} />;
 }
 
+/** Who is learning right now, and the question whether one may join. */
+export function LiveFriends({ onOpen }: { onOpen: (id: string) => void }) {
+  const { me, live } = useFriends();
+  const spaces = useSpaces();
+  const asked = useAsked();
+  /** rooms one is in anyway, by friend: nobody has to ask there */
+  const [known, setKnown] = useState(new Map<string, string>());
+  useEffect(() => {
+    hurry("looking", true);
+    void lookForPost();
+    return () => hurry("looking", false);
+  }, []);
+  useEffect(() => {
+    let on = true;
+    void Promise.all(live.map(async (l) => [l.address, await roomOf(l.tag, l.box)] as const)).then((r) => on && setKnown(new Map(r.flatMap(([a, id]) => (id ? [[a, id] as const] : [])))));
+    return () => void (on = false);
+  }, [live, spaces]);
+  if (!me || !live.length) return null;
+  const go = (l: Live) => void ask(l.address).catch((e) => tell("Das hat nicht geklappt", errorOf(e)));
+  return (
+    <ul className="live-friends" aria-label="Lernen gerade">
+      {live.map((l) => (
+        <li key={l.address}>
+          <span className="lit">
+            <Avatar {...l} />
+          </span>
+          <span>
+            <b>{l.name}</b>
+            <small>{l.subject ? `lernt ${l.subject}` : "lernt gerade"}</small>
+          </span>
+          {known.has(l.address) ? (
+            <button className="btn primary" onClick={() => onOpen(known.get(l.address)!)}>
+              Reingehen
+            </button>
+          ) : (
+            <button className="btn primary" disabled={asked.has(l.address)} aria-label={asked.has(l.address) ? `${l.name} ist gefragt` : `${l.name} fragen, ob ich dazukommen darf`} onClick={() => go(l)}>
+              {asked.has(l.address) ? "Gefragt" : "Dazukommen?"}
+            </button>
+          )}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/** Somebody asks to join; only shown on the device that is in a room. */
+function useKnocks() {
+  const { inbox } = useFriends();
+  const inside = [...useSpaces().values()].some((s) => s.inside && !s.ended);
+  return inside ? inbox.filter((x) => x.kind === "ask") : [];
+}
+function Knock({ note }: { note: ReturnType<typeof useKnocks>[number] }) {
+  const [busy, setBusy] = useState(false);
+  const yes = async () => {
+    setBusy(true);
+    await letIn(note).catch((e) => tell("Das hat nicht geklappt", errorOf(e)));
+    setBusy(false);
+  };
+  return (
+    <>
+      <Avatar {...note} />
+      <span>
+        <b>{note.name}</b> möchte dazukommen
+      </span>
+      <button className="btn primary" disabled={busy} onClick={() => void yes()}>
+        Ja
+      </button>
+      <button className="icon-btn" aria-label={`${note.name} nicht hereinlassen`} disabled={busy} onClick={() => dismiss(note)}>
+        <Icon.close />
+      </button>
+    </>
+  );
+}
+/** … while one is writing or looking around; in the room itself it stands above the desks. */
+export function KnockToast() {
+  const [first] = useKnocks();
+  if (!first) return null;
+  return (
+    <div className="toast knock" role="status">
+      <Knock key={first.n} note={first} />
+    </div>
+  );
+}
+
 /** The room itself. Closing the window doesn't mean leaving: one stays seated while writing. */
 export function SpaceDialog({ id, onClose, onFriends }: { id: string; onClose: () => void; onFriends: () => void }) {
   const space = useSpaces().get(id);
   const { timer } = useClock();
-  const { friends } = useFriends();
+  const { friends, visible } = useFriends();
+  const knocks = useKnocks();
   const [open, setOpen] = useState<string | null>(null);
   const [asking, setAsking] = useState(false);
   const [sent, setSent] = useState<string[]>([]);
@@ -130,6 +214,12 @@ export function SpaceDialog({ id, onClose, onFriends }: { id: string; onClose: (
             Dieser Lernraum wurde geschlossen.
           </p>
         )}
+        {space.inside &&
+          knocks.map((x) => (
+            <div key={x.n} className="post">
+              <Knock note={x} />
+            </div>
+          ))}
         {together >= MIN && (
           <p className="space-sum" aria-label="Heute zusammen gelernt">
             <Icon.flame /> <b>{duration(together)}</b>
@@ -186,6 +276,12 @@ export function SpaceDialog({ id, onClose, onFriends }: { id: string; onClose: (
             <StartClock />
           )}
         </div>
+        {friends.length > 0 && (
+          <label className="space-seen">
+            Freunde sehen, dass ich lerne
+            <input type="checkbox" className="switch" checked={visible} onChange={(e) => void setVisible(e.target.checked)} />
+          </label>
+        )}
         <div className="row space-foot">
           <button className="btn" onClick={() => (goOut(), onClose())}>
             Rausgehen
@@ -204,26 +300,26 @@ export function Spaces({ openId, onOpen }: { openId: string | null; onOpen: (id:
   const spaces = [...useSpaces().values()];
   const { me } = useFriends();
   const account = useAccount();
-  const [need, setNeed] = useState<"name" | "code" | null>(null);
+  const [need, setNeed] = useState(false);
   const wanted = useRef("");
   const make = async () => {
-    if (!me) return setNeed("name");
+    if (!me) return setNeed(true);
     wanted.current ||= (await askText("Lernraum", "Lernraum"))?.trim() ?? "";
     if (!wanted.current) return;
     try {
       const id = await makeSpace(wanted.current);
       wanted.current = "";
-      setNeed(null);
       onOpen(id);
     } catch (e) {
-      if (e instanceof SignInNeeded) setNeed("code");
-      else void tell("Das hat nicht geklappt", errorOf(e));
+      void tell("Das hat nicht geklappt", errorOf(e));
     }
   };
   useEffect(() => {
-    if ((need === "code" && account.maySend) || (need === "name" && me)) void make();
+    if (!need || !me) return;
+    setNeed(false);
+    void make();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [need, account.maySend, me]);
+  }, [need, me]);
   if (!account.share && !spaces.length) return null;
   return (
     <section className="panel spaces" aria-label="Lernräume">
@@ -249,14 +345,14 @@ export function Spaces({ openId, onOpen }: { openId: string | null; onOpen: (id:
           <Icon.chevronRight />
         </button>
       ))}
-      {!spaces.length && need === null && (
+      {!spaces.length && !need && (
         <button className="link space-first" onClick={() => void make()}>
           <Icon.plus /> Lernraum einrichten
         </button>
       )}
       {need && (
-        <Dialog title="Lernraum" onClose={() => ((wanted.current = ""), setNeed(null))}>
-          {need === "name" ? <AskName /> : <SignIn />}
+        <Dialog title="Lernraum" onClose={() => ((wanted.current = ""), setNeed(false))}>
+          <AskName />
         </Dialog>
       )}
     </section>

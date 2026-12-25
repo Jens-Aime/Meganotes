@@ -507,6 +507,8 @@ async function share(req, res, url) {
 const boxesPerIp = limiter(3000, 10 * MINUTE);
 const newBoxes = limiter(300, 60 * MINUTE);
 const notesPerIp = limiter(600, 60 * MINUTE);
+// "is still learning": takes the place of what was said before; a whole school may have the same address
+const newsPerIp = limiter(6000, 60 * MINUTE);
 // people nobody has let in yet; a school class may sign up at once
 const guestBoxes = limiter(40, 60 * MINUTE);
 const guestBoxesAll = limiter(400, 60 * MINUTE);
@@ -533,7 +535,7 @@ async function box(req, res, url) {
     known,
     readBytes,
     mayAdd: () => (known ? newBoxes(ip) : guestBoxes(ip) && guestBoxesAll("all")),
-    mayDrop: () => (known ? notesPerIp(ip) : guestNotes(ip) && guestNotesAll("all")),
+    mayDrop: (replaces) => (replaces ? newsPerIp(ip) : known ? notesPerIp(ip) : guestNotes(ip) && guestNotesAll("all")),
     // knowing somebody's box is like having been sent something by them
     visited: () => known || setCookie(res, newPass(), SESSION_DAYS * 86400, PASS),
   });
@@ -541,13 +543,16 @@ async function box(req, res, url) {
 
 const roomsPerIp = limiter(20_000, 10 * MINUTE);
 const newRooms = limiter(120, 60 * MINUTE);
+// people nobody has let in yet; a school class may begin at once
+const guestRooms = limiter(40, 60 * MINUTE);
+const guestRoomsAll = limiter(300, 60 * MINUTE);
 
 async function room(req, res, url) {
   if (!rooms || !LOGIN) return send(res, 503, { error: "Gemeinsame Hefte sind auf dem Server nicht eingerichtet." });
   const ip = network(req);
   if (!roomsPerIp(ip)) return res.setHeader("retry-after", "5"), send(res, 429, { error: "Der Server ist gerade beschäftigt." });
   const known = !!session(req) || !!pass(req);
-  await rooms.handle(req, res, url, send, { known, readBytes, network: ip, mayAdd: () => newRooms(ip), visited: () => known || setCookie(res, newPass(), SESSION_DAYS * 86400, PASS) });
+  await rooms.handle(req, res, url, send, { known, readBytes, network: ip, mayAdd: () => (known ? newRooms(ip) : guestRooms(ip) && guestRoomsAll("all")), visited: () => known || setCookie(res, newPass(), SESSION_DAYS * 86400, PASS) });
 }
 
 // ------------------------------------------------------------------ recommendations

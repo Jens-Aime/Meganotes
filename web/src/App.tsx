@@ -12,7 +12,8 @@ import { RoomNews } from "./ui/Together";
 import { startRooms } from "./model/rooms";
 import { startSpaces } from "./model/spaces";
 import { startWeek } from "./model/feed";
-import { Cheers } from "./ui/Spaces";
+import { startPresence } from "./model/presence";
+import { Cheers, KnockToast } from "./ui/Spaces";
 import { Nudges } from "./ui/Pact";
 import { arrive, readFrom, startCounting } from "./model/partner";
 import { ClockOverlay } from "./ui/Clock";
@@ -99,6 +100,7 @@ export function App() {
     startRooms();
     startSpaces();
     startWeek();
+    startPresence();
     startCounting();
     startUpdates();
     return startPost();
@@ -140,6 +142,7 @@ export function App() {
       <RecordingPill />
       <ClockOverlay />
       <Cheers />
+      <KnockToast />
       <Nudges />
       <RoomNews openId={openId} onOpen={(id) => void open(id)} />
       {ready && (

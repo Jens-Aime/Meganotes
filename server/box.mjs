@@ -4,7 +4,7 @@
 // leaves the owner's device. The notes themselves are encrypted, see friends.ts.
 //
 //   GET    /api/box/{id}      without X-Read: is there one? (knocking)
-//                             with X-Read: its notes
+//                             with X-Read: its notes and how long ago they came (age, ms)
 //   PUT    /api/box/{id}      set it up. X-Read: SHA-256 of the reading secret
 //   POST   /api/box/{id}      drop a note in. X-Slot: takes the place of the earlier note with
 //                             the same number, so news that only count once don't pile up
@@ -69,10 +69,11 @@ export async function openBoxes(dir, { days = 30, idle = 400, guestIdle = 90 } =
     welcome: db.prepare("UPDATE boxes SET guest = 0 WHERE id = ?"),
     used: db.prepare("UPDATE boxes SET day = ? WHERE id = ?"),
     drop: db.prepare("DELETE FROM boxes WHERE id = ?"),
-    notes: db.prepare("SELECT n, body FROM notes WHERE box = ? ORDER BY n"),
+    notes: db.prepare("SELECT n, body, at FROM notes WHERE box = ? ORDER BY n"),
     all: db.prepare("SELECT count(*) AS n, coalesce(sum(guest), 0) AS guests FROM notes"),
     count: db.prepare("SELECT count(*) AS n, coalesce(sum(asking), 0) AS asking FROM notes WHERE box = ?"),
     put: db.prepare("INSERT INTO notes (box, body, at, guest, asking, slot) VALUES (?, ?, ?, ?, ?, ?)"),
+    slot: db.prepare("SELECT 1 FROM notes WHERE box = ? AND slot = ?"),
     replaced: db.prepare("DELETE FROM notes WHERE box = ? AND slot = ?"),
     take: db.prepare("DELETE FROM notes WHERE box = ? AND n = ?"),
     empty: db.prepare("DELETE FROM notes WHERE box = ?"),
@@ -175,8 +176,10 @@ export async function openBoxes(dir, { days = 30, idle = 400, guestIdle = 90 } =
           return send(res, 200, { ok: true });
         }
         if (!n && req.method === "POST") {
-          if (!mayDrop()) throw error(429, "Bitte versuch es später noch einmal.");
-          drop(id, await readBytes(req, MAX_NOTE), known, false, req.headers["x-slot"] ?? null);
+          const slot = req.headers["x-slot"] ?? null;
+          // what only takes the place of an earlier note needs no room and may come more often
+          if (!mayDrop(!!slot && SLOT.test(slot) && !!q.slot.get(id, slot))) throw error(429, "Bitte versuch es später noch einmal.");
+          drop(id, await readBytes(req, MAX_NOTE), known, false, slot);
           return send(res, 200, { ok: true });
         }
         if (!["GET", "DELETE"].includes(req.method) || (n && req.method === "GET")) return send(res, 405, { error: "Nicht erlaubt" });
@@ -184,7 +187,7 @@ export async function openBoxes(dir, { days = 30, idle = 400, guestIdle = 90 } =
         if (req.method === "GET") {
           if (box.day !== today()) q.used.run(today(), id);
           if (box.guest && known) q.welcome.run(id); // has been let in meanwhile
-          return send(res, 200, { notes: q.notes.all(id).map((x) => ({ n: x.n, body: Buffer.from(x.body).toString("base64") })), name: q.named.get(id)?.name ?? null });
+          return send(res, 200, { notes: q.notes.all(id).map((x) => ({ n: x.n, age: Math.max(0, Date.now() - x.at), body: Buffer.from(x.body).toString("base64") })), name: q.named.get(id)?.name ?? null });
         }
         if (n) q.take.run(id, Number(n));
         else q.empty.run(id), q.giveUp.run(today(), id, ""), q.drop.run(id);
