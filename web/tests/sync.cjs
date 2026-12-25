@@ -1775,6 +1775,12 @@ const tests = {
       await c.fill("[aria-label='Benutzername, Link oder Code']", invitation);
       await c.click(".dialog button:has-text('Weiter')");
     }
+    else {
+      // the camera stays off until somebody wants to scan
+      await c.waitForTimeout(400);
+      eq(await c.locator(".scanner").count(), 0, "Kamera geht von selbst an");
+      await c.click("text=QR-Code scannen");
+    }
     await c.waitForSelector(".meet b:has-text('Lena <3')");
     await c.fill("[aria-label='Dein Name']", "Mia");
     await c.click(".dialog button:has-text('Weiter')");
@@ -1961,7 +1967,7 @@ const tests = {
     a.typing = "Abi-Keller";
     await a.click("text=Lernraum einrichten");
     await a.waitForSelector(".dialog h2:has-text('Abi-Keller')");
-    await a.waitForSelector(".seat.me.here");
+    await a.waitForSelector(".space .seat.me.here");
     await a.fill("[aria-label='Was lernst du?']", "Stochastik");
     await a.keyboard.press("Enter");
     await a.click("[aria-label=Einladen]");
@@ -1969,11 +1975,11 @@ const tests = {
     await a.waitForSelector(".send-friends i");
     await a.click(".space .rhythm:has-text('Pomodoro')");
     await a.click(".space >> text=Start");
-    await a.waitForSelector(".seat.me.work");
+    await a.waitForSelector(".space .seat.me.work");
     await arrives(c, ".post:has-text('Abi-Keller') >> text=Reingehen");
     await c.click(".post:has-text('Abi-Keller') >> text=Reingehen");
-    await c.waitForSelector(".seat[aria-label='Lena lernt']:has-text('Stochastik')");
-    await a.waitForSelector(".seat[aria-label='Mia ist da']");
+    await c.waitForSelector(".space .seat[aria-label='Lena lernt']:has-text('Stochastik')");
+    await a.waitForSelector(".space .seat[aria-label='Mia ist da']");
     // both have their break at the same time, but nobody gets time for nothing
     await a.evaluate(() => {
       const t = JSON.parse(localStorage.getItem("meganotes.timer.v1"));
@@ -1982,13 +1988,13 @@ const tests = {
     });
     await a.reload();
     await a.waitForSelector(".space-row.inside");
-    await c.waitForFunction(() => /^1[45]:/.test(document.querySelector(".seat.work .seat-clock")?.textContent ?? ""));
-    await c.click(".seat[aria-label='Lena lernt'] button");
+    await c.waitForFunction(() => /^1[45]:/.test(document.querySelector(".space .seat.work .seat-clock")?.textContent ?? ""));
+    await c.click(".space .seat[aria-label='Lena lernt'] button");
     await c.click("text=Mitmachen");
-    await c.waitForSelector(".seat.me.work");
-    const left = (p, who) => p.locator(`.seat[aria-label='${who} lernt'] .seat-clock`).textContent().then((t) => t.split(":").reduce((n, x) => n * 60 + +x, 0));
+    await c.waitForSelector(".space .seat.me.work");
+    const left = (p, who) => p.locator(`.space .seat[aria-label='${who} lernt'] .seat-clock`).textContent().then((t) => t.split(":").reduce((n, x) => n * 60 + +x, 0));
     await a.click(".space-row");
-    await a.waitForSelector(".seat[aria-label='Mia lernt']");
+    await a.waitForSelector(".space .seat[aria-label='Mia lernt']");
     ok(Math.abs((await left(c, "Du")) - (await left(a, "Du"))) < 4, "Uhren laufen auseinander");
     const head = await c.evaluate(() => JSON.parse(localStorage.getItem("meganotes.timer.v1")).timer.head);
     ok(head > 9.9 * 60_000 && head < 10.5 * 60_000, "vorher Gelerntes zählt mit: " + head);
@@ -1998,25 +2004,25 @@ const tests = {
     await a.waitForFunction(() => window.__spaces()[0].seats.some((x) => x.name === "Mia" && x.until > Date.now() + 5 * 60_000));
     await hide(c, false);
     await a.waitForFunction(() => window.__spaces()[0].seats.some((x) => x.name === "Mia" && x.until <= Date.now()));
-    await c.waitForSelector(".seat[aria-label='Lena lernt']");
+    await c.waitForSelector(".space .seat[aria-label='Lena lernt']");
     // a sign: on the desk, or as a message while writing
-    await c.click(".seat[aria-label='Lena lernt'] button");
+    await c.click(".space .seat[aria-label='Lena lernt'] button");
     await c.click(".signs-row button:has-text('🔥')");
-    await a.waitForSelector(".seat.me .sign:has-text('🔥')");
+    await a.waitForSelector(".space .seat.me .sign:has-text('🔥')");
     await a.click(".dialog >> text=Fertig");
     await a.click("text=/^Dokumente$/");
     await create(a, "Mathe");
     await c.waitForTimeout(500);
-    await c.click(".seat[aria-label='Lena lernt'] button");
+    await c.click(".space .seat[aria-label='Lena lernt'] button");
     await c.click(".signs-row button:has-text('👏')");
     await a.waitForSelector(".toast.cheer:has-text('Mia'):has-text('👏')");
     // the other own device knows the room, too, and is the same person
     await settle(a, a2);
     await a2.click("text=/^Freunde$/ >> nth=0");
     await a2.click(".space-row:has-text('Abi-Keller')");
-    await a2.waitForSelector(".seat[aria-label='Mia lernt']");
+    await a2.waitForSelector(".space .seat[aria-label='Mia lernt']");
     await c.waitForTimeout(400);
-    eq(await c.locator(".seats .seat").count(), 3, "Lena sitzt doppelt da");
+    eq(await c.locator(".space .seats .seat").count(), 3, "Lena sitzt doppelt da");
     await a2.click(".space >> text=Rausgehen");
     // gone means gone
     await c.click(".space >> text=Rausgehen");
@@ -2067,11 +2073,11 @@ const tests = {
     eq(await c.locator(".live-friends").count(), 0, "lernt schon, bevor jemand im Lernraum ist");
     a.typing = "Geheimkeller";
     await a.click("text=Lernraum einrichten");
-    await a.waitForSelector(".seat.me.here");
+    await a.waitForSelector(".space .seat.me.here");
     await a.fill("[aria-label='Was lernst du?']", "Vektoren");
     await a.keyboard.press("Enter");
     // both friends see it, but not which room it is
-    await arrives(c, ".live-friends li:has-text('Ida'):has-text('lernt Vektoren')");
+    await arrives(c, ".live-friends li:has-text('Ida'):has-text('Vektoren')");
     await arrives(d, ".live-friends li:has-text('Ida')");
     ok(!(await c.locator("body").textContent()).includes("Geheimkeller"), "der Name des Raums ist zu sehen");
     // asked while Ida stands in the room: the question is there, too, and a no stays silent
@@ -2091,21 +2097,21 @@ const tests = {
     await a.waitForSelector(".toast.knock", { state: "detached" });
     await arrives(c, ".post:has-text('Geheimkeller') >> text=Reingehen");
     await c.click(".post:has-text('Geheimkeller') >> text=Reingehen");
-    await c.waitForSelector(".seat[aria-label^='Ida']");
+    await c.waitForSelector(".space .seat[aria-label^='Ida']");
     // whoever knows the room doesn't have to ask again
     await c.click(".space >> text=Rausgehen");
     await c.click(".live-friends >> text=Reingehen");
-    await c.waitForSelector(".seat[aria-label^='Ida']");
+    await c.waitForSelector(".space .seat[aria-label^='Ida']");
     await c.click(".space >> text=Rausgehen");
     eq(await d.locator(".post").count(), 0, "abgelehnt und doch eingeladen");
     // not seen any more, and seen again; the shown week and the name stay as they are
     await library(a);
     await a.click("text=/^Freunde$/ >> nth=0");
     await a.click(".space-row");
-    await a.click(".space-seen input");
+    await a.click(".space .space-seen input");
     await arrives(c, ".live-friends", "detached");
     await arrives(d, ".live-friends", "detached");
-    await a.click(".space-seen input");
+    await a.click(".space .space-seen input");
     await arrives(d, ".live-friends li:has-text('Ida')");
     // gone means gone, also if the app was closed instead
     await a.evaluate(() => sessionStorage.clear());
@@ -2113,6 +2119,70 @@ const tests = {
     await arrives(d, ".live-friends", "detached");
     const disk = fs.readdirSync(s.data).filter((f) => /^boxes/.test(f)).map((f) => fs.readFileSync(path.join(s.data, f)).toString("latin1")).join();
     for (const word of ["Vektoren", "Geheimkeller", "Ida"]) ok(!disk.includes(word), "lesbar auf dem Server: " + word);
+  },
+
+  async "Sprechen: Freund lernt allein, wird gefragt, beide hören sich, stumm, auflegen"(b, s) {
+    const [a, c] = await Promise.all([device(b, s), device(b, s)]);
+    const mine = async (p, name, handle) => {
+      await p.click(".library button:has-text('mpfangen')");
+      await p.click("text=Mein Code");
+      await p.fill("[aria-label='Dein Name']", name);
+      await p.click(".dialog button:has-text('Weiter')");
+      await p.fill("[aria-label=Benutzername]", handle);
+      await p.click("text=Sichern");
+      await p.waitForSelector(".handle");
+      await p.click(".dialog >> text=Fertig");
+    };
+    await Promise.all([mine(a, "Udo", "udo_ton"), mine(c, "Eva", "eva_ton")]);
+    await c.click(".library button:has-text('mpfangen')");
+    await c.fill("[aria-label='Benutzername, Link oder Code']", "udo_ton");
+    await c.click(".dialog button:has-text('Weiter')");
+    await c.click("text=Anfragen");
+    await c.click(".dialog >> text=Fertig");
+    await arrives(a, ".post >> text=Annehmen");
+    await a.click(".post >> text=Annehmen");
+    await keepAsking(c);
+    await until(c, () => JSON.parse(localStorage.getItem("meganotes.friends.v1")).friends.length === 1, "nicht befreundet");
+    await c.click("text=/^Freunde$/ >> nth=0");
+    // Udo learns alone with the clock: Eva sees him at the desk, the lamp is on and the time runs
+    await a.click("text=/^Lernen$/ >> nth=0");
+    await a.click(".learn-hub .rhythm:has-text('Pomodoro')");
+    await a.click(".learn-hub >> text=Start");
+    await arrives(c, ".live-friends .seat.work[aria-label='Udo lernt'] .shade.on");
+    ok(/^2[45]:/.test(await c.locator(".live-friends .seat-clock").textContent()), "Uhr des Freundes stimmt nicht");
+    // she asks, he agrees, and there is a room for the two
+    await c.click(".live-friends button");
+    await arrives(a, ".toast.knock:has-text('Eva')");
+    await a.click(".toast.knock button:text-is('Ja')");
+    await arrives(c, ".post:has-text('Udo & Eva') >> text=Reingehen");
+    await c.click(".post:has-text('Udo & Eva') >> text=Reingehen");
+    await c.waitForSelector(".space .seat[aria-label='Udo lernt']");
+    await a.click("text=/^Freunde$/ >> nth=0");
+    await a.click(".space-row:has-text('Udo & Eva')");
+    await a.waitForSelector(".space .seat[aria-label='Eva ist da']");
+    // talking: only who wants to, and the other one sees it
+    await a.click(".talk >> text=Sprechen");
+    await c.waitForSelector(".space .seat[aria-label='Udo lernt'] .talks");
+    eq(await c.evaluate(() => window.__heard()), 0, "Mikrofon an, ohne gefragt zu haben");
+    await c.click(".talk >> text=Mitreden");
+    await Promise.all([a, c].map((p) => p.waitForFunction(async () => (await window.__heard()) > 2000)));
+    // goes on while writing
+    await c.click(".dialog >> text=Fertig");
+    await c.waitForSelector(".voice-pill:has-text('Udo')");
+    await c.click(".voice-pill [aria-label='Mikrofon ausschalten']");
+    await c.waitForSelector(".voice-pill [aria-label='Mikrofon einschalten']");
+    // another window in front doesn't end it
+    await c.evaluate(() => { Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "hidden" }); document.dispatchEvent(new Event("visibilitychange")); });
+    await c.waitForTimeout(1500);
+    eq(await a.locator(".space .seat[aria-label='Eva ist da'] .talks").count(), 1, "im Hintergrund aufgelegt");
+    await c.evaluate(() => { delete document.visibilityState; document.dispatchEvent(new Event("visibilitychange")); });
+    await c.click(".voice-pill >> text=Auflegen");
+    await c.waitForSelector(".voice-pill", { state: "detached" });
+    await a.waitForFunction(() => !document.querySelector(".space .seat[aria-label='Eva ist da'] .talks"));
+    // going out hangs up
+    await a.click(".space >> text=Rausgehen");
+    await a.waitForTimeout(300);
+    eq(await a.locator(".voice-pill").count(), 0, "draußen und noch zu hören");
   },
 
   async "Lernraum ohne Zugangscode: eröffnen, Freund einladen, zusammen lernen"(b, s) {
@@ -2134,7 +2204,7 @@ const tests = {
     await a.fill("[aria-label='Dein Name']", "Pia");
     await a.click(".dialog button:has-text('Weiter')");
     await a.waitForSelector(".dialog h2:has-text('Ohne Code')");
-    await a.waitForSelector(".seat.me.here");
+    await a.waitForSelector(".space .seat.me.here");
     eq(await a.locator("[aria-label=Zugangscode]").count(), 0, "fragt nach dem Zugangscode");
     await a.click(".dialog >> text=Fertig");
     await a.click("text=/^Dokumente$/");
@@ -2162,10 +2232,10 @@ const tests = {
     await a.click(".toast.knock button:text-is('Ja')");
     await arrives(c, ".post:has-text('Ohne Code') >> text=Reingehen");
     await c.click(".post:has-text('Ohne Code') >> text=Reingehen");
-    await c.waitForSelector(".seat[aria-label^='Pia']");
+    await c.waitForSelector(".space .seat[aria-label^='Pia']");
     await a.click("text=/^Freunde$/ >> nth=0");
     await a.click(".space-row");
-    await a.waitForSelector(".seat[aria-label^='Jan']");
+    await a.waitForSelector(".space .seat[aria-label^='Jan']");
     const maySend = (p) => p.evaluate(async () => (await (await fetch("./api/status")).json()).maySend);
     eq([await maySend(a), await maySend(c)], [false, false], "der Lernraum schaltet alles andere frei");
     await a.click("text=Lernraum schließen");
@@ -2557,13 +2627,13 @@ const tests = {
 
 (async () => {
   const only = process.argv[2];
-  const b = await playwright[process.env.BROWSER ?? "chromium"].launch();
+  const b = await playwright[process.env.BROWSER ?? "chromium"].launch(process.env.BROWSER ? {} : { args: ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream", "--autoplay-policy=no-user-gesture-required"] });
   const s = await server(path.join(tmp, "daten"));
   s.cookie = await fetch(s.url + "api/login", { method: "POST", headers: { "content-type": "application/json", "sec-fetch-site": "same-origin" }, body: JSON.stringify({ code: CODE }) }).then((r) => r.headers.get("set-cookie").split(";")[0].slice(5));
   let failed = 0;
   // The devices of different tests know nothing of each other, so they can share a server.
   // In WebKit every device is a browser of its own: too many at once and nothing loads in time.
-  const queue = Object.entries(tests).filter(([name]) => !only || name.includes(only));
+  const queue = Object.entries(tests).filter(([name]) => (!only || name.includes(only)) && !(process.env.BROWSER && /^Sprechen/.test(name))); // no microphone there
   const work = async () => {
     for (let next; (next = queue.shift()); ) {
       const [name, fn] = next;

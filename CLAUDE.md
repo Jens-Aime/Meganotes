@@ -11,8 +11,8 @@ Zusammenarbeit: „du“, kurz und verständlich, wenig Rückfragen, so viel wie
 
 Ich sehe, wer gerade was lernt, frage an, ob ich dazukommen darf, und teile Notizen. Nachhilfelehrer nutzen dieselben Lernräume und Hefte wie alle anderen, keine eigene Version.
 
-Davon gibt es heute: Freunde über Benutzername oder QR-Code, Lernräume auf Einladung (wer lernt was, Uhr gemeinsam laufen lassen, Zeichen geben), sehen welcher Freund gerade in einem Lernraum lernt und fragen, ob man dazukommen darf, gemeinsame Hefte live, Feed unter Freunden, Lernpakt, Lehrermodus.
-Noch nicht gebaut: Wer allein mit der Lernuhr lernt, ohne Lernraum, wird Freunden nicht gezeigt.
+Davon gibt es heute: Freunde über Benutzername oder QR-Code, Lernräume auf Einladung (wer lernt was, Uhr gemeinsam laufen lassen, Zeichen geben), Freunde beim Lernen am Tisch sehen (auch ohne Lernraum) und fragen, ob man dazukommen darf, im Lernraum miteinander sprechen, gemeinsame Hefte live, Feed unter Freunden, Lernpakt, Lehrermodus.
+Noch nicht gebaut: Video im Lernraum. Technisch dieselbe direkte Verbindung wie beim Sprechen.
 
 ## Threads
 
@@ -27,7 +27,7 @@ Noch nicht gebaut: Wer allein mit der Lernuhr lernt, ohne Lernraum, wird Freunde
 - „Vertrieb“ erfindet keine Nutzerzahlen oder Bewertungen und schreibt niemanden an, ohne dass der Nutzer es freigibt.
 - Ist unklar, welcher Thread das ist: nachfragen und bis dahin nichts am Code ändern.
 
-## Offen (Stand 24.12.2026, 0.60)
+## Offen (Stand 25.12.2026, 0.61)
 
 Nicht nebenbei beheben, erst wenn der Nutzer es in „Bauen“ beauftragt:
 
@@ -43,7 +43,7 @@ Nie auf einem echten iPad geprüft: Stiftgefühl, Kamera, Ton, Teilen-Menü, Mit
 - `web/`: React, TypeScript, Vite. Alles liegt zuerst auf dem Gerät (IndexedDB).
   - `src/editor/engine.ts` Zeichenfläche ohne Framework: Stift, Zoom, Lasso, Rückgängig; `Editor.tsx` alles darum herum
   - `src/ink/` Strichform, Vorlagen, Formeln, Zeichnen der Seiten
-  - `src/model/` Daten und Logik. `db.ts` Speicher, `rooms.ts` gemeinsame Hefte, `spaces.ts` Lernräume, `friends.ts` Freunde, `presence.ts` wer gerade lernt und Anfragen, `feed.ts` Feed und Lernpakt, `partner.ts` Empfehlungslinks
+  - `src/model/` Daten und Logik. `db.ts` Speicher, `rooms.ts` gemeinsame Hefte, `spaces.ts` Lernräume, `friends.ts` Freunde, `presence.ts` wer gerade lernt und Anfragen, `talk.ts` Sprechen (`voice.ts` ist das Vorlesen), `feed.ts` Feed und Lernpakt, `partner.ts` Empfehlungslinks
   - `src/sync/` verschlüsselter Geräte-Abgleich, `src/tutor/` KI, `src/library/` Bibliothek und Lernen, `src/learn/` Lernmethoden, `src/pdf/` Import und Export
   - `src/update.ts` enthält `VERSION`; bei jeder Veröffentlichung mit Änderungen an der App erhöhen
 - `server/`: Node 22 ohne Pakete, SQLite auf dem fly.io-Volume `/data`. `server.mjs` verteilt; `sync`, `room`, `share`, `box` (Freunde), `partner`, `push`. Neue Datei hier → auch ins `Dockerfile` (ein Test prüft es).
@@ -91,7 +91,9 @@ Jede Fehlerbehebung bekommt einen Test. Tests nie überspringen oder abschwäche
 - **Server ohne Pakete:** kleiner, weniger Angriffsfläche. Strenge CSP: keine Inline-Skripte.
 - **Eigener KI-Schlüssel oder Server-Schlüssel:** Anmeldung mit einem claude.ai-Konto ist für fremde Apps nicht möglich.
 - **Oberfläche:** keine erklärenden Hinweissätze, wenige Werkzeuge in der Leiste, Fenster schließen nur über Abbrechen oder Fertig, auch für Kinder einfach. Nur Ordner, keine Module. Die nächste leere Seite wartet immer schon.
-- **Freunde sehen, wer lernt:** nur wer in einem Lernraum sitzt, nur für Freunde, ohne Namen des Raums, im Lernraum abschaltbar. Ein Nein bleibt still, der andere erfährt es nicht.
+- **Freunde sehen, wer lernt:** wer in einem Lernraum sitzt oder die Lernuhr laufen hat, mit Fach und Uhr, nur für Freunde, ohne Namen des Raums, unter „Freunde“ abschaltbar. Ein Nein bleibt still, der andere erfährt es nicht.
+- **Sprechen geht direkt von Gerät zu Gerät (WebRTC):** kostet nichts und läuft nicht über unseren Server. Höchstens 6 Leute. Ein STUN-Server von Cloudflare sagt dem Gerät seine IP-Adresse. Ohne TURN-Server klappt es in manchen Netzen nicht, etwa Mobilfunk oder Schule. Nie auf echten Geräten geprüft.
+- **Die Kamera geht erst an, wenn jemand auf „QR-Code scannen“ tippt.** Benutzernamen gehen immer ohne sie.
 - **Lernräume ohne Zugangscode:** Solche Räume fassen nur ihren Namen (16 KB), sind in der Zahl begrenzt und schalten nichts anderes frei. So kann niemand Fremdes den Speicher füllen.
 - **Empfehlungslinks zählen nur Summen pro Tag:** keine Verfolgung einzelner Menschen. Die Zahlen sind deshalb fälschbar.
 
@@ -103,5 +105,6 @@ Jede Fehlerbehebung bekommt einen Test. Tests nie überspringen oder abschwäche
 - **Alte Fassung getestet:** Bei einem Typfehler bleibt das alte `dist/` stehen, und der Server liefert Altes aus dem Speicher.
 - **Zeitgeber, die immer neu gestellt werden:** Meldungen an Freunde kamen nie an, weil jedes Ereignis die Wartezeit neu begann. Der frühere Termin muss gelten.
 - **Tests, die mit der Uhr wetten:** auf einen Zustand warten, nicht auf Millisekunden. Im gemeinsamen Testserver braucht jeder Test eigene Benutzernamen.
+- **Verbindungen in Tests:** Antworten von `fetch` aufheben. Wirft Node sie weg, schließt es die Verbindung irgendwann, und Zählungen stimmen nicht mehr.
 - **Knöpfe unter anderem:** Meldungen und Leisten lagen über Knöpfen, lange Titel brachen um. `rundgang.cjs` findet das.
 - **CSS:** `--muted` gibt es nicht, es heißt `--text-2`.

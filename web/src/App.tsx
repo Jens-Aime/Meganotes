@@ -13,7 +13,7 @@ import { startRooms } from "./model/rooms";
 import { startSpaces } from "./model/spaces";
 import { startWeek } from "./model/feed";
 import { startPresence } from "./model/presence";
-import { Cheers, KnockToast } from "./ui/Spaces";
+import { Cheers, KnockToast, VoicePill } from "./ui/Spaces";
 import { Nudges } from "./ui/Pact";
 import { arrive, readFrom, startCounting } from "./model/partner";
 import { ClockOverlay } from "./ui/Clock";
@@ -143,6 +143,7 @@ export function App() {
       <ClockOverlay />
       <Cheers />
       <KnockToast />
+      <VoicePill />
       <Nudges />
       <RoomNews openId={openId} onOpen={(id) => void open(id)} />
       {ready && (

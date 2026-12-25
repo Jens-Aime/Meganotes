@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { dismiss, hurry, lookForPost, setVisible, useFriends, type Friend, type Live } from "../model/friends";
 import { ask, letIn, useAsked } from "../model/presence";
-import { canJoin, cheer, CHEER_EVENT, CHEERS, enter, getSubject, goOut, invite, joinClock, leaveSpace, makeSpace, roomOf, setSubject, useSpaces, type Seat, type SpaceView } from "../model/spaces";
+import { canJoin, cheer, CHEER_EVENT, CHEERS, enter, getSubject, goOut, invite, joinClock, leaveSpace, makeSpace, roomOf, seatOf, setSubject, useSpaces, type Seat, type SpaceView } from "../model/spaces";
 import { duration, MIN } from "../model/study";
+import { canTalk, hangUp, mute, talk, useVoice } from "../model/talk";
 import { clockText, useClock } from "../model/timer";
 import { useAccount } from "../tutor/account";
 import { askText, errorOf, sure, tell } from "./ask";
@@ -50,14 +51,20 @@ function Desk({ seat }: { seat?: Seat }) {
   );
 }
 
+const doing = (s: Seat) => (s.phase === "work" ? (s.held ? "hält an" : "lernt") : s.phase === "rest" ? "macht Pause" : "ist da");
 function Place({ seat, me, space, open, onOpen }: { seat: Seat; me: boolean; space: SpaceView; open: boolean; onOpen: () => void }) {
   const signs = space.cheers.filter((c) => c.to === seat.id);
-  const label = seat.phase === "work" ? (seat.held ? "hält an" : "lernt") : seat.phase === "rest" ? "macht Pause" : "ist da";
+  const label = doing(seat);
   return (
     <li className={"seat " + seat.phase + (seat.held ? " held" : "") + (me ? " me" : "")} aria-label={`${me ? "Du" : seat.name} ${label}`}>
       <button className="seat-top" disabled={me} aria-expanded={me ? undefined : open} onClick={onOpen}>
         <Avatar name={seat.name} address={seat.id} />
         <Desk seat={seat} />
+        {seat.talks && (
+          <span className="talks" role="img" aria-label="spricht mit">
+            <Icon.mic />
+          </span>
+        )}
         {signs.map((c) => (
           <i key={c.at} className="sign">
             {c.sign}
@@ -112,36 +119,111 @@ export function LiveFriends({ onOpen }: { onOpen: (id: string) => void }) {
   if (!me || !live.length) return null;
   const go = (l: Live) => void ask(l.address).catch((e) => tell("Das hat nicht geklappt", errorOf(e)));
   return (
-    <ul className="live-friends" aria-label="Lernen gerade">
+    <ul className="seats live-friends" aria-label="Lernen gerade">
       {live.map((l) => (
-        <li key={l.address}>
-          <span className="lit">
-            <Avatar {...l} />
-          </span>
-          <span>
-            <b>{l.name}</b>
-            <small>{l.subject ? `lernt ${l.subject}` : "lernt gerade"}</small>
-          </span>
-          {known.has(l.address) ? (
-            <button className="btn primary" onClick={() => onOpen(known.get(l.address)!)}>
-              Reingehen
-            </button>
-          ) : (
-            <button className="btn primary" disabled={asked.has(l.address)} aria-label={asked.has(l.address) ? `${l.name} ist gefragt` : `${l.name} fragen, ob ich dazukommen darf`} onClick={() => go(l)}>
-              {asked.has(l.address) ? "Gefragt" : "Dazukommen?"}
-            </button>
-          )}
-        </li>
+        <FriendSeat key={l.address} live={l} asked={asked.has(l.address)} onEnter={known.has(l.address) ? () => onOpen(known.get(l.address)!) : null} onAsk={() => go(l)} />
       ))}
     </ul>
   );
 }
+/** A friend at the desk, just as in a room, but seen from outside. */
+function FriendSeat({ live, asked, onEnter, onAsk }: { live: Live; asked: boolean; onEnter: (() => void) | null; onAsk: () => void }) {
+  useSeconds();
+  const seat = seatOf(live.address, live.name, { w: live.clock, j: live.subject, t: live.today }, live.at);
+  return (
+    <li className={"seat " + seat.phase + (seat.held ? " held" : "")} aria-label={`${seat.name} ${doing(seat)}`}>
+      <div className="seat-top">
+        <Avatar name={live.name} address={live.address} />
+        <Desk seat={seat} />
+      </div>
+      <b>{seat.name}</b>
+      <span className="seat-clock">{seat.phase === "here" ? "\u00a0" : face(seat)}</span>
+      <span className="seat-subject">{seat.subject || "\u00a0"}</span>
+      {onEnter ? (
+        <button className="btn primary" onClick={onEnter}>
+          Reingehen
+        </button>
+      ) : (
+        <button className="btn primary" disabled={asked} aria-label={asked ? `${seat.name} ist gefragt` : `${seat.name} fragen, ob ich dazukommen darf`} onClick={onAsk}>
+          {asked ? "Gefragt" : "Dazukommen?"}
+        </button>
+      )}
+    </li>
+  );
+}
+/** Whether friends see oneself like that. */
+export function Seen() {
+  const { visible } = useFriends();
+  return (
+    <label className="space-seen">
+      Freunde sehen, wenn ich lerne
+      <input type="checkbox" className="switch" checked={visible} onChange={(e) => void setVisible(e.target.checked)} />
+    </label>
+  );
+}
 
-/** Somebody asks to join; only shown on the device that is in a room. */
+/** Talking with everybody who is in the room and wants to. */
+function Talk({ space }: { space: SpaceView }) {
+  const voice = useVoice();
+  const [busy, setBusy] = useState(false);
+  if (!canTalk() || !space.inside || space.ended) return null;
+  const others = space.seats.slice(1).some((s) => s.talks);
+  const go = async () => {
+    setBusy(true);
+    await talk().catch((e) => tell("Das hat nicht geklappt", errorOf(e)));
+    setBusy(false);
+  };
+  return (
+    <div className="talk">
+      {voice ? (
+        <>
+          <VoiceButtons />
+          {voice.without.length > 0 && (
+            <p className="hint error" role="alert">
+              Keine Verbindung zu {voice.without.join(", ")}
+            </p>
+          )}
+        </>
+      ) : (
+        <button className="btn" disabled={busy} onClick={() => void go()}>
+          <Icon.mic /> {others ? "Mitreden" : "Sprechen"}
+        </button>
+      )}
+    </div>
+  );
+}
+function VoiceButtons() {
+  const voice = useVoice();
+  if (!voice) return null;
+  return (
+    <>
+      <button aria-pressed={voice.muted} aria-label={voice.muted ? "Mikrofon einschalten" : "Mikrofon ausschalten"} onClick={() => mute(!voice.muted)}>
+        {voice.muted ? <Icon.micOff /> : <Icon.mic />}
+      </button>
+      <button className="hang-up" onClick={hangUp}>
+        Auflegen
+      </button>
+    </>
+  );
+}
+/** … goes on while one is writing. */
+export function VoicePill() {
+  const voice = useVoice();
+  if (!voice) return null;
+  return (
+    <div className="rec-pill voice-pill" role="status">
+      <span>{voice.with.join(", ") || "Noch niemand da"}</span>
+      <VoiceButtons />
+    </div>
+  );
+}
+
+/** Somebody asks to join; only shown on the device one is learning with. */
 function useKnocks() {
   const { inbox } = useFriends();
   const inside = [...useSpaces().values()].some((s) => s.inside && !s.ended);
-  return inside ? inbox.filter((x) => x.kind === "ask") : [];
+  const { timer } = useClock();
+  return inside || timer ? inbox.filter((x) => x.kind === "ask") : [];
 }
 function Knock({ note }: { note: ReturnType<typeof useKnocks>[number] }) {
   const [busy, setBusy] = useState(false);
@@ -180,7 +262,7 @@ export function KnockToast() {
 export function SpaceDialog({ id, onClose, onFriends }: { id: string; onClose: () => void; onFriends: () => void }) {
   const space = useSpaces().get(id);
   const { timer } = useClock();
-  const { friends, visible } = useFriends();
+  const { friends } = useFriends();
   const knocks = useKnocks();
   const [open, setOpen] = useState<string | null>(null);
   const [asking, setAsking] = useState(false);
@@ -267,6 +349,7 @@ export function SpaceDialog({ id, onClose, onFriends }: { id: string; onClose: (
             </button>
           </div>
         )}
+        <Talk space={space} />
         <div className="space-clock">
           {timer ? (
             <div className="running">
@@ -276,12 +359,7 @@ export function SpaceDialog({ id, onClose, onFriends }: { id: string; onClose: (
             <StartClock />
           )}
         </div>
-        {friends.length > 0 && (
-          <label className="space-seen">
-            Freunde sehen, dass ich lerne
-            <input type="checkbox" className="switch" checked={visible} onChange={(e) => void setVisible(e.target.checked)} />
-          </label>
-        )}
+        {friends.length > 0 && <Seen />}
         <div className="row space-foot">
           <button className="btn" onClick={() => (goOut(), onClose())}>
             Rausgehen
