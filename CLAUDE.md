@@ -27,7 +27,7 @@ Noch nicht gebaut: Video im Lernraum. Technisch dieselbe direkte Verbindung wie 
 - „Vertrieb“ erfindet keine Nutzerzahlen oder Bewertungen und schreibt niemanden an, ohne dass der Nutzer es freigibt.
 - Ist unklar, welcher Thread das ist: nachfragen und bis dahin nichts am Code ändern.
 
-## Offen (Stand 25.12.2026, 0.61)
+## Offen (Stand 25.12.2026, 0.62)
 
 Nicht nebenbei beheben, erst wenn der Nutzer es in „Bauen“ beauftragt:
 
@@ -105,6 +105,8 @@ Jede Fehlerbehebung bekommt einen Test. Tests nie überspringen oder abschwäche
 - **Alte Fassung getestet:** Bei einem Typfehler bleibt das alte `dist/` stehen, und der Server liefert Altes aus dem Speicher.
 - **Zeitgeber, die immer neu gestellt werden:** Meldungen an Freunde kamen nie an, weil jedes Ereignis die Wartezeit neu begann. Der frühere Termin muss gelten.
 - **Tests, die mit der Uhr wetten:** auf einen Zustand warten, nicht auf Millisekunden. Im gemeinsamen Testserver braucht jeder Test eigene Benutzernamen.
+- **Neues auf der offenen Seite „Freunde“** kommt alle 5 Sekunden an und gilt dann als gesehen. Tests, die den Punkt erwarten, müssen vorher woanders sein.
+- **Einladung schneller als das Heft:** Der Raum steht sofort, das Heft folgt erst. Wer den Link gleich öffnete, las „gibt es nicht mehr“. `peekRoom` wartet jetzt darauf.
 - **Verbindungen in Tests:** Antworten von `fetch` aufheben. Wirft Node sie weg, schließt es die Verbindung irgendwann, und Zählungen stimmen nicht mehr.
 - **Knöpfe unter anderem:** Meldungen und Leisten lagen über Knöpfen, lange Titel brachen um. `rundgang.cjs` findet das.
 - **CSS:** `--muted` gibt es nicht, es heißt `--text-2`.

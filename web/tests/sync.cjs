@@ -366,6 +366,42 @@ const tests = {
     eq(await drawn(guest), [true, true, 400, true], "gesendetes Heft");
   },
 
+  async "Einladung geöffnet, bevor das Heft beim Server ist: sie wartet darauf"(b, s) {
+    const [a, c] = await Promise.all([device(b, s), device(b, s, null, true)]);
+    await create(a, "Referat");
+    await write(a, 200, 200);
+    await saved(a);
+    // the room is there at once, the notebook only follows (held in the page: WebKit's service worker passes by p.route)
+    await a.evaluate(() => {
+      const real = window.fetch;
+      const held = new Promise((ok) => (window.__go = ok));
+      window.fetch = async (url, init) => {
+        if (init?.method === "PUT" && /\/api\/room\//.test(String(url))) await held;
+        return real(url, init);
+      };
+    });
+    await c.addInitScript(() => {
+      const real = window.fetch;
+      window.__missing = 0;
+      window.fetch = async (url, init) => {
+        const r = await real(url, init);
+        if (r.status === 404 && /\/api\/room\//.test(String(url))) window.__missing++;
+        return r;
+      };
+    });
+    const link = await together(a, "Jens");
+    await c.goto("about:blank");
+    await visit(c, link);
+    // asked twice in vain: it goes on waiting
+    await c.waitForFunction(() => window.__missing > 1 || document.querySelector(".dialog [role=alert]"));
+    eq(await c.locator(".dialog [role=alert]").count(), 0, "Einladung gilt als beendet");
+    await a.evaluate(() => window.__go());
+    await c.fill("[aria-label='Dein Name']", "Peter");
+    await c.click(".dialog button:has-text('Weiter')");
+    await c.click("text=Mitmachen");
+    await c.waitForFunction(() => window.__engine?.pages[0]?.strokes.length === 1);
+  },
+
   async "Zoomfenster im gemeinsamen Heft: Striche gehen hin und her"(b, s) {
     const [a, c] = await Promise.all([device(b, s), device(b, s, null, true)]);
     await create(a, "Referat");
@@ -2443,11 +2479,12 @@ const tests = {
     await a.click(".dialog >> text=Fertig");
     await a.click("[aria-label=Exportieren]");
     await a.click(".menu >> text=Heft senden");
+    // whoever is looking at the page of the friends sees it at once and needs no dot
+    await c.click("text=/^Dokumente$/");
     await a.click("text=Allen Freunden zeigen");
     await a.waitForSelector(".send-way:has-text('Allen Freunden zeigen'):disabled >> svg");
     await a.click(".dialog >> text=Fertig");
     // there it is, page by page; a dot says there is something new
-    await c.click("text=/^Dokumente$/");
     await arrives(c, ".views .dot");
     await c.click("text=/^Freunde$/ >> nth=0");
     await c.waitForSelector(".feed li:has-text('Ableitungen'):has-text('Lena')");
@@ -2469,6 +2506,9 @@ const tests = {
     await c.keyboard.press(" ");
     await c.click(".reel >> text=Gewusst");
     await c.waitForSelector(".reel.end:has-text('/ 1')");
+    // it is dark there in the light design, too
+    const light = await c.locator(".reel.end .today-face > *").evaluateAll((l) => l.map((e) => Math.min(...getComputedStyle(e).color.match(/\d+/g).slice(0, 3).map(Number))));
+    ok(light.length === 2 && light.every((x) => x > 150), "Ergebnis ist dunkel auf dunkel: " + light);
     await c.click(".reels >> text=Fertig");
     // the other own device shows the same
     await settle(a, a2);
@@ -2650,7 +2690,7 @@ const tests = {
         for (const c of own.contexts)
           for (const p of c.pages()) {
             const seen = await Promise.race([
-              p.evaluate(async () => [document.body.innerText.replace(/\s+/g, " ").slice(0, 160), await Promise.race([indexedDB.databases().then((l) => l.map((d) => d.name + d.version).join()), new Promise((ok) => setTimeout(() => ok("Speicher antwortet nicht"), 1500))])]),
+              p.evaluate(async () => [document.body.innerText.replace(/\s+/g, " ").slice(0, 160), document.querySelector(".dialog")?.innerText.replace(/\s+/g, " ").slice(0, 160) ?? "kein Fenster", await Promise.race([indexedDB.databases().then((l) => l.map((d) => d.name + d.version).join()), new Promise((ok) => setTimeout(() => ok("Speicher antwortet nicht"), 1500))])]),
               new Promise((ok) => setTimeout(() => ok("Seite antwortet nicht"), 4000)),
             ]).catch((e) => e.message.split("\n")[0]);
             console.log("    Bild:", JSON.stringify(seen));

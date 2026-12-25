@@ -6563,8 +6563,12 @@ body:has(.space) .toast.knock {
   justify-items: center;
   gap: 30px;
 }
-.reel.end .ring {
+.reel.end .ring,
+.reel.end .today-face b {
   color: #fff;
+}
+.reel.end .today-face span {
+  color: #b9bccb;
 }
 .say {
   display: grid;
