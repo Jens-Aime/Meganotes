@@ -106,6 +106,7 @@ Jede Fehlerbehebung bekommt einen Test. Tests nie überspringen oder abschwäche
 - **Zeitgeber, die immer neu gestellt werden:** Meldungen an Freunde kamen nie an, weil jedes Ereignis die Wartezeit neu begann. Der frühere Termin muss gelten.
 - **Tests, die mit der Uhr wetten:** auf einen Zustand warten, nicht auf Millisekunden. Im gemeinsamen Testserver braucht jeder Test eigene Benutzernamen.
 - **Neues auf der offenen Seite „Freunde“** kommt alle 5 Sekunden an und gilt dann als gesehen. Tests, die den Punkt erwarten, müssen vorher woanders sein.
+- **Einladung schneller als das Heft:** Der Raum steht sofort, das Heft folgt erst. Wer den Link gleich öffnete, las „gibt es nicht mehr“. `peekRoom` wartet jetzt darauf.
 - **Verbindungen in Tests:** Antworten von `fetch` aufheben. Wirft Node sie weg, schließt es die Verbindung irgendwann, und Zählungen stimmen nicht mehr.
 - **Knöpfe unter anderem:** Meldungen und Leisten lagen über Knöpfen, lange Titel brachen um. `rundgang.cjs` findet das.
 - **CSS:** `--muted` gibt es nicht, es heißt `--text-2`.

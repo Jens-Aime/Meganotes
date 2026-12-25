@@ -1204,11 +1204,18 @@ export async function peekRoom(code: string): Promise<Invitation> {
   const probe = new Shared({ id: "-", code, member: "-", createdAt: 0 });
   try {
     await probe.ready;
-    const got = await probe.download(await nameFor(probe.keys, "notebook", ""));
+    const name = await nameFor(probe.keys, "notebook", "");
+    let got = await probe.download(name);
+    // The invitation can be faster than the notebook, which is still being sent. If the room has
+    // ended, asking for its list says so.
+    for (const end = Date.now() + 60_000; !got && Date.now() < end; got = await probe.download(name)) {
+      await call(`${probe.keys.vault}?since=0`);
+      await new Promise((ok) => setTimeout(ok, 1000));
+    }
     setAccount({ maySend: true });
     const nb = got && (unpack(got.plain) as Envelope).value;
     const id = cleanIds([nb?.id])[0];
-    if (!nb || !id) throw new RoomError("ended");
+    if (!nb || !id) throw new RoomError(got ? "ended" : "server");
     return { code, notebookId: id, title: String(nb.title).slice(0, 300), cover: /^#[0-9a-f]{6}$/i.test(String(nb.cover)) ? String(nb.cover) : "#2f4b7c", pages: cleanIds(nb.pageIds).length, mine: rooms.get(id)?.room.code === code };
   } catch (e) {
     throw e instanceof RoomError ? human(e) : e instanceof DOMException ? new Error("Die Einladung ist beschädigt.") : e;

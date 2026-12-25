@@ -366,6 +366,29 @@ const tests = {
     eq(await drawn(guest), [true, true, 400, true], "gesendetes Heft");
   },
 
+  async "Einladung geöffnet, bevor das Heft beim Server ist: sie wartet darauf"(b, s) {
+    const [a, c] = await Promise.all([device(b, s), device(b, s, null, true)]);
+    await create(a, "Referat");
+    await write(a, 200, 200);
+    await saved(a);
+    // the room is there at once, the notebook only follows
+    let go;
+    const held = new Promise((ok) => (go = ok));
+    await a.route(/\/api\/room\/[^/]+\/[^/]+$/, async (r) => (r.request().method() === "PUT" && (await held), r.continue().catch(() => {})));
+    const link = await together(a, "Jens");
+    const asked = c.waitForResponse((r) => /\/api\/room\//.test(r.url()) && r.status() === 404);
+    await c.goto("about:blank");
+    await visit(c, link);
+    await asked;
+    await c.waitForTimeout(300);
+    eq(await c.locator(".dialog [role=alert]").count(), 0, "Einladung gilt als beendet");
+    go();
+    await c.fill("[aria-label='Dein Name']", "Peter");
+    await c.click(".dialog button:has-text('Weiter')");
+    await c.click("text=Mitmachen");
+    await c.waitForFunction(() => window.__engine?.pages[0]?.strokes.length === 1);
+  },
+
   async "Zoomfenster im gemeinsamen Heft: Striche gehen hin und her"(b, s) {
     const [a, c] = await Promise.all([device(b, s), device(b, s, null, true)]);
     await create(a, "Referat");
@@ -2654,7 +2677,7 @@ const tests = {
         for (const c of own.contexts)
           for (const p of c.pages()) {
             const seen = await Promise.race([
-              p.evaluate(async () => [document.body.innerText.replace(/\s+/g, " ").slice(0, 160), await Promise.race([indexedDB.databases().then((l) => l.map((d) => d.name + d.version).join()), new Promise((ok) => setTimeout(() => ok("Speicher antwortet nicht"), 1500))])]),
+              p.evaluate(async () => [document.body.innerText.replace(/\s+/g, " ").slice(0, 160), document.querySelector(".dialog")?.innerText.replace(/\s+/g, " ").slice(0, 160) ?? "kein Fenster", await Promise.race([indexedDB.databases().then((l) => l.map((d) => d.name + d.version).join()), new Promise((ok) => setTimeout(() => ok("Speicher antwortet nicht"), 1500))])]),
               new Promise((ok) => setTimeout(() => ok("Seite antwortet nicht"), 4000)),
             ]).catch((e) => e.message.split("\n")[0]);
             console.log("    Bild:", JSON.stringify(seen));
