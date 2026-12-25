@@ -67,6 +67,7 @@ type Known = Extract<Person, { kind: "friend" }>;
 export type Pact = Extract<Person, { kind: "pact" }>;
 export type TheirPact = Extract<Person, { kind: "theirs" }> & { name: string };
 export type Post = Extract<Person, { kind: "post" }>;
+type TakenBack = Extract<Person, { kind: "gone" }>;
 
 interface State {
   me: { address: string; name: string; handle?: string } | null;
@@ -412,7 +413,7 @@ async function understand(o: Own, n: number, plain: string, byName: boolean, age
     return null;
   }
   if (["post", "unpost", "heart", "week", "pact", "nudge"].includes(v.kind)) {
-    if (isFriend(f.address)) await feedNote(f.address, v);
+    if (isFriend(f.address)) await feedNote(f.address, v, Date.now() - age);
     return null;
   }
   if (v.kind === "live" || v.kind === "ask") {
@@ -434,7 +435,20 @@ async function understand(o: Own, n: number, plain: string, byName: boolean, age
 
 /** At most so many of one friend; the oldest make room. */
 const POSTS_EACH = 40;
-async function feedNote(from: string, v: Record<string, unknown>) {
+/** … and of what they took back */
+const GONE_EACH = 100;
+/** `at`: when it came to the letterbox */
+async function feedNote(from: string, v: Record<string, unknown>, at: number) {
+  // Simply deleting is not enough: the other own device may have found the thing itself in the
+  // letterbox, and a change there beats a deletion here.
+  const takenBack = (id: string) => {
+    const old = entries().filter((p) => "kind" in p && p.kind === "gone" && p.from === from && p.id !== id) as TakenBack[];
+    return change([{ id, kind: "gone", from, at }], old.sort((a, b) => b.at - a.at).slice(GONE_EACH - 1).map((p) => p.id));
+  };
+  const over = (id: string) => {
+    const p = people.get(id);
+    return !!p && "kind" in p && p.kind === "gone" && p.at > at;
+  };
   const num = (x: unknown, max: number) => (typeof x === "number" && x > 0 ? Math.min(max, Math.round(x)) : 0);
   if (v.kind === "nudge") {
     window.dispatchEvent(new CustomEvent(NUDGE_EVENT, { detail: { address: from, name: state.friends.find((x) => x.address === from)!.name } }));
@@ -442,23 +456,25 @@ async function feedNote(from: string, v: Record<string, unknown>) {
   }
   if (v.kind === "pact") {
     const id = `pact:${from}`;
-    if (v.off) return change([], [id]);
+    if (over(id)) return;
+    if (v.off) return takenBack(id);
     const list = (x: unknown, n: number, max: number) => (Array.isArray(x) ? x.slice(0, n).map((y) => num(y, max)) : []);
     const days = [...new Set(list(v.days, 7, 6))];
     if (!days.length || typeof v.week !== "string" || !/^\d{4}-\d\d-\d\d$/.test(v.week)) return;
-    return change([{ id, kind: "theirs", from, min: Math.max(5, num(v.min, 600)), days, week: v.week, done: Array.from({ length: 7 }, (_, i) => list(v.done, 7, 1440)[i] ?? 0), at: Date.now() }]);
+    return change([{ id, kind: "theirs", from, min: Math.max(5, num(v.min, 600)), days, week: v.week, done: Array.from({ length: 7 }, (_, i) => list(v.done, 7, 1440)[i] ?? 0), at }]);
   }
   if (v.kind === "week") {
     const id = `week:${from}`;
-    if (v.off) return change([], [id]);
+    if (over(id)) return;
+    if (v.off) return takenBack(id);
     if (typeof v.week !== "string" || !/^\d{4}-\d\d-\d\d$/.test(v.week)) return;
-    return change([{ id, kind: "week", from, week: v.week, ms: num(v.ms, 7 * 86_400_000), days: num(v.days, 7), at: Date.now() }]);
+    return change([{ id, kind: "week", from, week: v.week, ms: num(v.ms, 7 * 86_400_000), days: num(v.days, 7), at }]);
   }
   const key = typeof v.id === "string" && /^[\w-]{6,40}$/.test(v.id) ? v.id : null;
   if (!key) return;
   // the address is part of the name: nobody can replace or remove what somebody else shows
   const id = `post:${from}:${key}`;
-  if (v.kind === "unpost") return change([], [id]);
+  if (v.kind === "unpost") return takenBack(id);
   if (v.kind === "heart") {
     const mine = people.get(`post:${key}`);
     if (mine && "kind" in mine && mine.kind === "post" && mine.from === null) await change([{ id: `heart:${key}:${from}`, kind: "heart", post: mine.id, name: state.friends.find((x) => x.address === from)!.name, said: v.said === "help" || v.said === "stuck" ? v.said : "heart", about: num(v.about, 5000) || undefined }]);
@@ -469,9 +485,12 @@ async function feedNote(from: string, v: Record<string, unknown>) {
   const now = Date.now();
   const until = Math.min(typeof v.until === "number" ? v.until : 0, now + 31 * 86_400_000);
   if (until <= now) return;
+  // each is shown under a number of its own: once taken back, it doesn't return
+  const known = people.get(id);
+  if (known && "kind" in known && known.kind === "gone") return;
   const old = entries().filter((p): p is Post => "kind" in p && p.kind === "post" && p.from === from && p.id !== id).sort((a, b) => b.at - a.at).slice(POSTS_EACH - 1);
-  const at = Math.min(now, typeof v.at === "number" && v.at > now - 31 * 86_400_000 ? v.at : now);
-  await change([{ id, kind: "post", from, name: "", title: text(v.title, 200) || "Heft", pages: Math.max(1, Math.min(5000, Math.round(Number(v.pages)) || 1)), code, preview, at, until, came: now, cards: num(v.cards, 200) || undefined }], old.map((p) => p.id));
+  const shown = Math.min(now, typeof v.at === "number" && v.at > now - 31 * 86_400_000 ? v.at : now);
+  await change([{ id, kind: "post", from, name: "", title: text(v.title, 200) || "Heft", pages: Math.max(1, Math.min(5000, Math.round(Number(v.pages)) || 1)), code, preview, at: shown, until, came: now, cards: num(v.cards, 200) || undefined }], old.map((p) => p.id));
 }
 
 async function empty(o: Own): Promise<{ inbox: Note[]; live: Live[] }> {
@@ -536,7 +555,7 @@ export async function lookForPost() {
     // also when somebody's time has only been prolonged: the list is made with it
     if (JSON.stringify(inbox) !== JSON.stringify(state.inbox) || live.length || gist(live) !== gist(state.live)) show(inbox, live);
     const now = Date.now();
-    const old = entries().filter((p) => "kind" in p && ((p.kind === "asked" && p.at < now - FORGET) || (p.kind === "post" && p.until < now) || (p.kind === "heart" && !people.has(p.post))));
+    const old = entries().filter((p) => "kind" in p && (((p.kind === "asked" || p.kind === "gone") && p.at < now - FORGET) || (p.kind === "post" && p.until < now) || (p.kind === "heart" && !people.has(p.post))));
     if (old.length) await change([], old.map((a) => a.id));
   } finally {
     looking = false;

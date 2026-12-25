@@ -181,7 +181,10 @@ const shownWeek = (v?: boolean) => {
   return !!v;
 };
 /** Friends hear how much was learned this week, but only if one wants them to. */
-async function tellWeek() {
+let telling: Promise<void> = Promise.resolve();
+/** One after the other: a number still on its way must not arrive behind "no longer". */
+const tellWeek = () => (telling = telling.then(sayWeek, sayWeek));
+async function sayWeek() {
   const { friends, showsWeek } = getFriends();
   if (!showsWeek) {
     if (!shownWeek()) return;

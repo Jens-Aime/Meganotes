@@ -383,6 +383,8 @@ export type Person =
   | { id: "pact"; kind: "pact"; min: number; days: number[]; with: string[]; /** still have to hear that it is over */ bye?: string[] }
   /** … and what a friend has promised here, with the minutes of each day of this week */
   | { id: string; kind: "theirs"; from: string; min: number; days: number[]; week: string; done: number[]; at: number }
+  /** a friend took back what had this id; kept, as another own device may not have seen it yet */
+  | { id: string; kind: "gone"; from: string; at: number }
   /** proves to the server that these are the devices of whoever runs Meganotes, see partner.ts */
   | { id: "owner"; kind: "owner"; key: string }
   /** asked by user name, no answer yet */

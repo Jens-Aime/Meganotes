@@ -1818,26 +1818,26 @@ const tests = {
       await c.click("text=QR-Code scannen");
     }
     await c.waitForSelector(".meet b:has-text('Lena <3')");
-    await c.fill("[aria-label='Dein Name']", "Mia");
+    await c.fill("[aria-label='Dein Name']", "Mirjam");
     await c.click(".dialog button:has-text('Weiter')");
     await c.click("text=Als Freund hinzufügen");
     await c.click(".dialog >> text=Fertig");
     // appears next to the code that has just been scanned
-    await a.click(".my-code .post:has-text('Mia') >> text=Annehmen");
-    await a.waitForSelector(".friend-list:has-text('Mia')");
+    await a.click(".my-code .post:has-text('Mirjam') >> text=Annehmen");
+    await a.waitForSelector(".friend-list:has-text('Mirjam')");
     await a.click(".dialog >> text=Fertig");
     // from now on: one tap
-    await create(a, "Bio");
+    await create(a, "Biologie");
     await write(a, 300, 200);
     await saved(a);
     await a.click("[aria-label=Exportieren]");
     await a.click(".menu >> text=Heft senden");
-    await a.click("[aria-label='An Mia senden']");
+    await a.click("[aria-label='An Mirjam senden']");
     await a.waitForSelector(".send-friends i");
     await a.click(".dialog >> text=Fertig");
     const post = (p) => p.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
-    await arrives(c, ".post:has-text('Bio') >> text=Ansehen");
-    await c.click(".post:has-text('Bio') >> text=Ansehen");
+    await arrives(c, ".post:has-text('Biologie') >> text=Ansehen");
+    await c.click(".post:has-text('Biologie') >> text=Ansehen");
     await c.click(".dialog button:has-text('Öffnen')");
     await c.waitForFunction(() => window.__engine?.pages[0]?.strokes.length === 1);
     await write(c, 300, 300);
@@ -1851,8 +1851,8 @@ const tests = {
     await c.waitForTimeout(300);
     eq(await c.locator(".post").count(), 0, "erledigte Post liegt noch da");
     await library(a);
-    await arrives(a, ".post:has-text('Mia') >> text=Ansehen");
-    await a.click(".post:has-text('Mia') >> text=Ansehen");
+    await arrives(a, ".post:has-text('Mirjam') >> text=Ansehen");
+    await a.click(".post:has-text('Mirjam') >> text=Ansehen");
     await a.click(".dialog button:has-text('zusammenführen')");
     await a.waitForFunction(() => window.__engine?.pages[0]?.strokes.length === 2);
     await library(a);
@@ -1875,9 +1875,9 @@ const tests = {
     // removed: nothing arrives any more
     await a.click(".library button:has-text('mpfangen')");
     await a.click("text=Mein Code");
-    await a.click("[aria-label='Mia entfernen']");
+    await a.click("[aria-label='Mirjam entfernen']");
     await a.click(".dialog >> text=Fertig");
-    await openNb(c, "Bio");
+    await openNb(c, "Biologie");
     await c.click("[aria-label=Exportieren]");
     await c.click(".menu >> text=Heft senden");
     await c.click("[aria-label='An Lena <3 senden']");
@@ -1886,8 +1886,9 @@ const tests = {
     await a.waitForTimeout(700);
     eq(await a.locator(".post").count(), 0, "Entfernte können noch senden");
     // nothing readable on the server
+    // (no short words: three letters turn up by chance in a megabyte of encrypted data)
     const disk = fs.readdirSync(s.data).filter((f) => /^(boxes|shares)/.test(f) && fs.statSync(path.join(s.data, f)).isFile()).map((f) => fs.readFileSync(path.join(s.data, f)).toString("latin1")).join();
-    for (const word of ["Lena", "Mia", "Bio", "hello"]) ok(!disk.includes(word), "lesbar auf dem Server: " + word);
+    for (const word of ["Lena", "Mirjam", "Biologie", "hello"]) ok(!disk.includes(word), "lesbar auf dem Server: " + word);
     await own?.close();
   },
 
@@ -1904,7 +1905,7 @@ const tests = {
     };
     await mine(a, "Lena", "@Léna.M");
     await a.waitForSelector(".handle:has-text('@lena.m')");
-    await mine(c, "Mia", "lena.m");
+    await mine(c, "Mirjam", "lena.m");
     await c.waitForSelector("[role=alert]:has-text('vergeben')");
     await c.fill("[aria-label=Benutzername]", "mia");
     await c.click("text=Sichern");
@@ -1938,10 +1939,10 @@ const tests = {
     await a.click(".dialog >> text=Fertig");
     await arrives(a2, ".post:has-text('@mia')");
     await a2.click(".post:has-text('Fremd') >> [aria-label=Ablehnen]");
-    await a2.click(".post:has-text('Mia') >> text=Annehmen");
+    await a2.click(".post:has-text('Mirjam') >> text=Annehmen");
     await a2.waitForSelector(".post", { state: "detached" });
     await settle(a2, a);
-    eq((await people(a)).friends, ["Mia/mia"], "Freunde auf dem ersten Gerät");
+    eq((await people(a)).friends, ["Mirjam/mia"], "Freunde auf dem ersten Gerät");
     await keepAsking(c);
     await until(c, () => JSON.parse(localStorage.getItem("meganotes.friends.v1")).friends.length === 1, "Antwort kommt nicht an");
     eq((await people(c)).friends, ["Lena/lena.m"], "Freunde nach der Antwort");
@@ -1971,7 +1972,7 @@ const tests = {
     eq(taken, 404, "alter Name führt noch hin");
     // not even the server can read who asks whom
     const disk = fs.readdirSync(s.data).filter((f) => /^boxes/.test(f)).map((f) => fs.readFileSync(path.join(s.data, f)).toString("latin1")).join();
-    for (const word of ["Lena", "Mia", "Fremd", "hello", p1.address]) ok(!disk.includes(word), "lesbar auf dem Server: " + word);
+    for (const word of ["Lena", "Mirjam", "Fremd", "hello", p1.address]) ok(!disk.includes(word), "lesbar auf dem Server: " + word);
   },
 
   async "Lernraum: einladen, sehen wer lernt, mitmachen, Zeichen geben, schließen"(b, s) {
@@ -1987,7 +1988,7 @@ const tests = {
       await p.waitForSelector(".handle");
       await p.click(".dialog >> text=Fertig");
     };
-    await Promise.all([mine(a, "Lena"), mine(c, "Mia")]);
+    await Promise.all([mine(a, "Lena"), mine(c, "Mirjam")]);
     await c.click(".library button:has-text('mpfangen')");
     await c.fill("[aria-label='Benutzername, Link oder Code']", "lena_raum");
     await c.click(".dialog button:has-text('Weiter')");
@@ -2007,7 +2008,7 @@ const tests = {
     await a.fill("[aria-label='Was lernst du?']", "Stochastik");
     await a.keyboard.press("Enter");
     await a.click("[aria-label=Einladen]");
-    await a.click("[aria-label='Mia einladen']");
+    await a.click("[aria-label='Mirjam einladen']");
     await a.waitForSelector(".send-friends i");
     await a.click(".space .rhythm:has-text('Pomodoro')");
     await a.click(".space >> text=Start");
@@ -2015,7 +2016,7 @@ const tests = {
     await arrives(c, ".post:has-text('Abi-Keller') >> text=Reingehen");
     await c.click(".post:has-text('Abi-Keller') >> text=Reingehen");
     await c.waitForSelector(".space .seat[aria-label='Lena lernt']:has-text('Stochastik')");
-    await a.waitForSelector(".space .seat[aria-label='Mia ist da']");
+    await a.waitForSelector(".space .seat[aria-label='Mirjam ist da']");
     // both have their break at the same time, but nobody gets time for nothing
     await a.evaluate(() => {
       const t = JSON.parse(localStorage.getItem("meganotes.timer.v1"));
@@ -2030,16 +2031,16 @@ const tests = {
     await c.waitForSelector(".space .seat.me.work");
     const left = (p, who) => p.locator(`.space .seat[aria-label='${who} lernt'] .seat-clock`).textContent().then((t) => t.split(":").reduce((n, x) => n * 60 + +x, 0));
     await a.click(".space-row");
-    await a.waitForSelector(".space .seat[aria-label='Mia lernt']");
+    await a.waitForSelector(".space .seat[aria-label='Mirjam lernt']");
     ok(Math.abs((await left(c, "Du")) - (await left(a, "Du"))) < 4, "Uhren laufen auseinander");
     const head = await c.evaluate(() => JSON.parse(localStorage.getItem("meganotes.timer.v1")).timer.head);
     ok(head > 9.9 * 60_000 && head < 10.5 * 60_000, "vorher Gelerntes zählt mit: " + head);
     // puts the iPad away while the clock is running: still there until the round is over
     const hide = (p, on) => p.evaluate((on) => { Object.defineProperty(document, "visibilityState", { configurable: true, get: () => (on ? "hidden" : "visible") }); document.dispatchEvent(new Event("visibilitychange")); }, on);
     await hide(c, true);
-    await a.waitForFunction(() => window.__spaces()[0].seats.some((x) => x.name === "Mia" && x.until > Date.now() + 5 * 60_000));
+    await a.waitForFunction(() => window.__spaces()[0].seats.some((x) => x.name === "Mirjam" && x.until > Date.now() + 5 * 60_000));
     await hide(c, false);
-    await a.waitForFunction(() => window.__spaces()[0].seats.some((x) => x.name === "Mia" && x.until <= Date.now()));
+    await a.waitForFunction(() => window.__spaces()[0].seats.some((x) => x.name === "Mirjam" && x.until <= Date.now()));
     await c.waitForSelector(".space .seat[aria-label='Lena lernt']");
     // a sign: on the desk, or as a message while writing
     await c.click(".space .seat[aria-label='Lena lernt'] button");
@@ -2051,12 +2052,12 @@ const tests = {
     await c.waitForTimeout(500);
     await c.click(".space .seat[aria-label='Lena lernt'] button");
     await c.click(".signs-row button:has-text('👏')");
-    await a.waitForSelector(".toast.cheer:has-text('Mia'):has-text('👏')");
+    await a.waitForSelector(".toast.cheer:has-text('Mirjam'):has-text('👏')");
     // the other own device knows the room, too, and is the same person
     await settle(a, a2);
     await a2.click("text=/^Freunde$/ >> nth=0");
     await a2.click(".space-row:has-text('Abi-Keller')");
-    await a2.waitForSelector(".space .seat[aria-label='Mia lernt']");
+    await a2.waitForSelector(".space .seat[aria-label='Mirjam lernt']");
     await c.waitForTimeout(400);
     eq(await c.locator(".space .seats .seat").count(), 3, "Lena sitzt doppelt da");
     await a2.click(".space >> text=Rausgehen");
@@ -2066,7 +2067,7 @@ const tests = {
     await a.waitForFunction(() => document.querySelectorAll(".space-row .faces .avatar").length <= 1);
     // nothing readable on the server, and a stranger with the number of the room sees nothing
     const disk = fs.readdirSync(path.join(s.data, "rooms")).filter((f) => fs.statSync(path.join(s.data, "rooms", f)).isFile()).map((f) => fs.readFileSync(path.join(s.data, "rooms", f)).toString("latin1")).join();
-    for (const word of ["Abi", "Lena", "Mia", "Stochastik"]) ok(!disk.includes(word), "lesbar auf dem Server: " + word);
+    for (const word of ["Abi-Keller", "Lena", "Mirjam", "Stochastik"]) ok(!disk.includes(word), "lesbar auf dem Server: " + word);
     // closed by whoever made it: gone for everybody
     await a.click("text=/^Freunde$/ >> nth=0");
     await a.click(".space-row");
@@ -2090,7 +2091,7 @@ const tests = {
       await p.waitForSelector(".handle");
       await p.click(".dialog >> text=Fertig");
     };
-    await Promise.all([mine(a, "Ida", "ida_dazu"), mine(c, "Tom", "tom_dazu"), mine(d, "Ole", "ole_dazu")]);
+    await Promise.all([mine(a, "Idalia", "ida_dazu"), mine(c, "Tom", "tom_dazu"), mine(d, "Ole", "ole_dazu")]);
     const befriend = async (p) => {
       await p.click(".library button:has-text('mpfangen')");
       await p.fill("[aria-label='Benutzername, Link oder Code']", "ida_dazu");
@@ -2113,10 +2114,10 @@ const tests = {
     await a.fill("[aria-label='Was lernst du?']", "Vektoren");
     await a.keyboard.press("Enter");
     // both friends see it, but not which room it is
-    await arrives(c, ".live-friends li:has-text('Ida'):has-text('Vektoren')");
-    await arrives(d, ".live-friends li:has-text('Ida')");
+    await arrives(c, ".live-friends li:has-text('Idalia'):has-text('Vektoren')");
+    await arrives(d, ".live-friends li:has-text('Idalia')");
     ok(!(await c.locator("body").textContent()).includes("Geheimkeller"), "der Name des Raums ist zu sehen");
-    // asked while Ida stands in the room: the question is there, too, and a no stays silent
+    // asked while Idalia stands in the room: the question is there, too, and a no stays silent
     await d.click(".live-friends button");
     await d.waitForSelector(".live-friends button:disabled:has-text('Gefragt')");
     await arrives(a, ".space .post:has-text('Ole')");
@@ -2133,11 +2134,11 @@ const tests = {
     await a.waitForSelector(".toast.knock", { state: "detached" });
     await arrives(c, ".post:has-text('Geheimkeller') >> text=Reingehen");
     await c.click(".post:has-text('Geheimkeller') >> text=Reingehen");
-    await c.waitForSelector(".space .seat[aria-label^='Ida']");
+    await c.waitForSelector(".space .seat[aria-label^='Idalia']");
     // whoever knows the room doesn't have to ask again
     await c.click(".space >> text=Rausgehen");
     await c.click(".live-friends >> text=Reingehen");
-    await c.waitForSelector(".space .seat[aria-label^='Ida']");
+    await c.waitForSelector(".space .seat[aria-label^='Idalia']");
     await c.click(".space >> text=Rausgehen");
     eq(await d.locator(".post").count(), 0, "abgelehnt und doch eingeladen");
     // not seen any more, and seen again; the shown week and the name stay as they are
@@ -2148,13 +2149,13 @@ const tests = {
     await arrives(c, ".live-friends", "detached");
     await arrives(d, ".live-friends", "detached");
     await a.click(".space .space-seen input");
-    await arrives(d, ".live-friends li:has-text('Ida')");
+    await arrives(d, ".live-friends li:has-text('Idalia')");
     // gone means gone, also if the app was closed instead
     await a.evaluate(() => sessionStorage.clear());
     await a.reload();
     await arrives(d, ".live-friends", "detached");
     const disk = fs.readdirSync(s.data).filter((f) => /^boxes/.test(f)).map((f) => fs.readFileSync(path.join(s.data, f)).toString("latin1")).join();
-    for (const word of ["Vektoren", "Geheimkeller", "Ida"]) ok(!disk.includes(word), "lesbar auf dem Server: " + word);
+    for (const word of ["Vektoren", "Geheimkeller", "Idalia"]) ok(!disk.includes(word), "lesbar auf dem Server: " + word);
   },
 
   async "Sprechen: Freund lernt allein, wird gefragt, beide hören sich, stumm, auflegen"(b, s) {
@@ -2557,6 +2558,69 @@ const tests = {
     ok(!disk.includes("Ableitungen"), "lesbar auf dem Server");
   },
 
+  async "Zwei eigene Geräte leeren den Briefkasten: was ein Freund zurücknimmt, bleibt weg"(b, s) {
+    const [[a, a2], c] = await Promise.all([pair(b, s), device(b, s, null, true)]);
+    const mine = async (p, name) => {
+      await p.click("text=/^Freunde$/ >> nth=0");
+      await p.click(".social >> text=Mein Code");
+      await p.fill("[aria-label='Dein Name']", name);
+      await p.click(".dialog button:has-text('Weiter')");
+      await p.fill("[aria-label=Benutzername]", `${name}_kasten`);
+      await p.click("text=Sichern");
+      await p.waitForSelector(".handle");
+      await p.click(".dialog >> text=Fertig");
+    };
+    await Promise.all([mine(a, "Lena"), mine(c, "Mia")]);
+    await c.click(".social [aria-label='Freund hinzufügen']");
+    await c.fill("[aria-label='Benutzername, Link oder Code']", "lena_kasten");
+    await c.click(".dialog button:has-text('Weiter')");
+    await c.click("text=Anfragen");
+    await c.click(".dialog >> text=Fertig");
+    await arrives(a, ".post >> text=Annehmen");
+    await a.click(".post >> text=Annehmen");
+    await a.waitForSelector(".social [aria-label=Mia]");
+    await arrives(c, ".social [aria-label=Lena]");
+    await settle(a, a2);
+    await a2.click("text=/^Freunde$/ >> nth=0");
+    await a.click(".shared-garden >> text=Mitmachen");
+    await a.waitForSelector(".shared-garden >> text=Nicht mehr mitmachen");
+    await settle(a, a2);
+    await a2.waitForSelector(".shared-garden >> text=Nicht mehr mitmachen");
+    // only one of the two gets to the letterbox, and what it finds doesn't reach the other yet
+    const shut = (p, ...what) =>
+      p.evaluate((what) => {
+        const real = (window.__real ??= window.fetch);
+        window.fetch = (url, init) => (what.some((w) => String(url).includes(w)) ? Promise.reject(new TypeError("Load failed")) : real(url, init));
+      }, what);
+    await shut(a2, "/api/box/");
+    await shut(a, "/api/sync/");
+    await c.evaluate(async () => (await window.__sync.db()).put("sessions", { id: "s1", kind: "focus", at: Date.now(), ms: 30 * 60_000 }));
+    await c.click(".shared-garden >> text=Mitmachen");
+    await arrives(a, ".shared-garden li:has-text('Mia'):has-text('30 Min.')");
+    // the other one hears first that it is over, without ever having seen it
+    await shut(a, "/api/box/", "/api/sync/");
+    const gone = a2.evaluate(
+      () =>
+        new Promise((ok) => {
+          const real = window.__real;
+          window.fetch = async (url, init) => {
+            const r = await real(url, init);
+            if (init?.method === "DELETE" && String(url).includes("/api/box/")) ok(true);
+            return r;
+          };
+        }),
+    );
+    await c.click(".shared-garden >> text=Nicht mehr mitmachen");
+    await c.waitForSelector(".shared-garden >> text=Mitmachen");
+    await keepAsking(a2);
+    await gone;
+    await shut(a);
+    await a.evaluate(() => window.dispatchEvent(new Event("online")));
+    await settle(a2, a);
+    await settle(a, a2);
+    for (const p of [a, a2]) eq(await p.locator(".shared-garden li").count(), 1, "Mias Garten bleibt stehen");
+  },
+
   async "Freunde: zwei Geräte, die vorher jedes für sich Freunde hatten, werden eine Person"(b, s) {
     const [a, a2, c, d] = await Promise.all([device(b, s), device(b, s), device(b, s), device(b, s)]);
     const names = { a: "Lena", a2: "Lena iPhone", c: "Mia", d: "Tom" };
@@ -2685,7 +2749,7 @@ const tests = {
         console.log(`✓ ${name} (${((Date.now() - t) / 1000).toFixed(1)} s)`);
       } catch (e) {
         failed++;
-        console.log(`✗ ${name}\n    ${e.message.split("\n").slice(0, 4).join("\n    ")}\n    Last ${os.loadavg()[0].toFixed(1)} auf ${os.cpus().length} Kernen, frei ${Math.round(os.freemem() / 1e6)} von ${Math.round(os.totalmem() / 1e6)} MB`);
+        console.log(`✗ ${name}\n    ${e.message.split("\n").slice(0, 4).join("\n    ")}\n    Zeile ${[...(e.stack ?? "").matchAll(/sync\.cjs:(\d+)/g)].map((m) => m[1]).join(" < ") || "unbekannt"}\n    Last ${os.loadavg()[0].toFixed(1)} auf ${os.cpus().length} Kernen, frei ${Math.round(os.freemem() / 1e6)} von ${Math.round(os.totalmem() / 1e6)} MB`);
         // what was on the screens
         for (const c of own.contexts)
           for (const p of c.pages()) {

@@ -107,6 +107,9 @@ Jede Fehlerbehebung bekommt einen Test. Tests nie überspringen oder abschwäche
 - **Tests, die mit der Uhr wetten:** auf einen Zustand warten, nicht auf Millisekunden. Im gemeinsamen Testserver braucht jeder Test eigene Benutzernamen.
 - **Neues auf der offenen Seite „Freunde“** kommt alle 5 Sekunden an und gilt dann als gesehen. Tests, die den Punkt erwarten, müssen vorher woanders sein.
 - **Einladung schneller als das Heft:** Der Raum steht sofort, das Heft folgt erst. Wer den Link gleich öffnete, las „gibt es nicht mehr“. `peekRoom` wartet jetzt darauf.
+- **Zwei eigene Geräte, ein Briefkasten:** Nimmt ein Freund etwas zurück, reicht Löschen nicht. Das andere Gerät hat es vielleicht gerade erst gefunden, und Änderung schlägt Löschung. Deshalb bleibt ein Vermerk (`kind: "gone"`).
+- **Der Lerntag beginnt um 4 Uhr:** Ein Test mit „25 Minuten früher“ scheiterte jede Nacht zwischen 4:00 und 4:25 Uhr.
+- **„Lesbar auf dem Server“:** Nach Wörtern mit drei Buchstaben nicht suchen, die stehen zufällig auch in verschlüsselten Daten.
 - **Verbindungen in Tests:** Antworten von `fetch` aufheben. Wirft Node sie weg, schließt es die Verbindung irgendwann, und Zählungen stimmen nicht mehr.
 - **Knöpfe unter anderem:** Meldungen und Leisten lagen über Knöpfen, lange Titel brachen um. `rundgang.cjs` findet das.
 - **CSS:** `--muted` gibt es nicht, es heißt `--text-2`.
