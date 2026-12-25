@@ -2443,11 +2443,12 @@ const tests = {
     await a.click(".dialog >> text=Fertig");
     await a.click("[aria-label=Exportieren]");
     await a.click(".menu >> text=Heft senden");
+    // whoever is looking at the page of the friends sees it at once and needs no dot
+    await c.click("text=/^Dokumente$/");
     await a.click("text=Allen Freunden zeigen");
     await a.waitForSelector(".send-way:has-text('Allen Freunden zeigen'):disabled >> svg");
     await a.click(".dialog >> text=Fertig");
     // there it is, page by page; a dot says there is something new
-    await c.click("text=/^Dokumente$/");
     await arrives(c, ".views .dot");
     await c.click("text=/^Freunde$/ >> nth=0");
     await c.waitForSelector(".feed li:has-text('Ableitungen'):has-text('Lena')");
@@ -2469,6 +2470,9 @@ const tests = {
     await c.keyboard.press(" ");
     await c.click(".reel >> text=Gewusst");
     await c.waitForSelector(".reel.end:has-text('/ 1')");
+    // it is dark there in the light design, too
+    const light = await c.locator(".reel.end .today-face > *").evaluateAll((l) => l.map((e) => Math.min(...getComputedStyle(e).color.match(/\d+/g).slice(0, 3).map(Number))));
+    ok(light.length === 2 && light.every((x) => x > 150), "Ergebnis ist dunkel auf dunkel: " + light);
     await c.click(".reels >> text=Fertig");
     // the other own device shows the same
     await settle(a, a2);
