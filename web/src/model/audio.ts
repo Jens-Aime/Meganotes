@@ -4,6 +4,7 @@
 import { useSyncExternalStore } from "react";
 import { db } from "./db";
 import { uid } from "./ids";
+import { isTalking } from "./spaces";
 import type { Recording } from "./types";
 
 const SLICE = 4000;
@@ -42,6 +43,8 @@ function pickType() {
 
 export async function startRecording(notebookId: string, name: string) {
   if (active) return;
+  // nobody is to be recorded in secret
+  if (isTalking()) throw new Error("Du sprichst gerade mit Freunden. Lege zuerst auf.");
   if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
     throw new Error("Dieses Gerät kann hier leider nichts aufnehmen.");
   }

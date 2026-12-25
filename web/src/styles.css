@@ -3088,6 +3088,10 @@ body:has(.teacher-bar, .player, .grid-bar) .rec-pill {
 .scanner.on video {
   opacity: 1;
 }
+.scan-start,
+.scan-here {
+  margin-top: 14px;
+}
 .receive-tabs {
   display: flex;
   margin-bottom: 14px;
@@ -6158,57 +6162,78 @@ input.seat-subject::placeholder {
   margin: 0;
 }
 .live-friends {
-  display: grid;
-  gap: 8px;
-  margin: 10px 0 0;
-  padding: 0;
-  list-style: none;
+  margin-top: 10px;
 }
-.live-friends li {
+.live-friends .btn {
+  max-width: 100%;
+  margin-top: 6px;
+  padding-inline: 12px;
+}
+.send-friends .lit .avatar {
+  box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px #f2b84b;
+}
+.social .space-seen {
+  width: 100%;
+  margin-top: 14px;
+}
+.talks {
+  position: absolute;
+  top: 2px;
+  left: calc(50% + 16px);
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: #2f9e62;
+  color: #fff;
+}
+.talks svg {
+  width: 15px;
+  height: 15px;
+}
+.talk {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 12px;
-  padding: 8px 12px;
+  justify-content: center;
+  gap: 10px;
+}
+.talk > button:not(.btn) {
+  min-width: 48px;
+  min-height: 44px;
+  padding: 0 14px;
   border-radius: 14px;
   background: var(--surface-2);
 }
-.live-friends li > span:nth-child(2) {
-  flex: 1;
-  min-width: 0;
+.talk > .hint {
+  flex-basis: 100%;
+  margin: 0;
+  text-align: center;
 }
-.live-friends b,
-.live-friends small {
+.talk > .hang-up:not(.btn),
+.voice-pill .hang-up {
+  background: #c93a3a;
+  color: #fff;
+}
+.voice-pill {
+  max-width: calc(100vw - 24px);
+}
+.voice-pill > span {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.live-friends b {
-  display: block;
-}
-.live-friends small {
-  display: block;
-  color: var(--text-2);
-}
-.live-friends .btn {
+.voice-pill button {
   flex: none;
 }
-@media (max-width: 480px) {
-  .live-friends li {
-    flex-wrap: wrap;
-  }
-  .live-friends .btn {
-    width: 100%;
-    justify-content: center;
-  }
+/* the same buttons already stand in the room */
+body:has(.space) .voice-pill {
+  display: none;
 }
-.live-friends .avatar {
-  width: 42px;
-  height: 42px;
-  font-size: 18px;
-}
-.live-friends .lit .avatar,
-.send-friends .lit .avatar {
-  box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px #f2b84b;
+body:has(.voice-pill) .toast {
+  bottom: calc(84px + env(safe-area-inset-bottom));
 }
 .toast.knock {
   display: flex;

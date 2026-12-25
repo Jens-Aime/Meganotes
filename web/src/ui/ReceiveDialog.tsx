@@ -46,6 +46,8 @@ export function ReceiveDialog({ arrival, onOpen, onClose }: { arrival: Arrival; 
   const [own, setOwn] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /** the camera only opens when somebody wants to scan; names can be typed without it */
+  const [scanning, setScanning] = useState(false);
   const [camera, setCamera] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const started = useRef(false);
@@ -202,7 +204,7 @@ export function ReceiveDialog({ arrival, onOpen, onClose }: { arrival: Arrival; 
       <>
         <div className="seg receive-tabs" role="tablist">
           <button role="tab" aria-selected={tab === "scan"} className={"seg-btn" + (tab === "scan" ? " active" : "")} onClick={() => (setTab("scan"), setError(null))}>
-            Scannen
+            {arrival.tab === "scan" ? "Hinzufügen" : "Empfangen"}
           </button>
           <button role="tab" aria-selected={tab === "me"} className={"seg-btn" + (tab === "me" ? " active" : "")} onClick={() => (setTab("me"), setError(null))}>
             Mein Code
@@ -212,7 +214,6 @@ export function ReceiveDialog({ arrival, onOpen, onClose }: { arrival: Arrival; 
           <MyCode />
         ) : (
           <>
-            {camera ? <p className="hint">{camera}</p> : !error && <Scanner onRead={take} onError={setCamera} />}
             <form
               className="row"
               onSubmit={(e) => {
@@ -241,6 +242,16 @@ export function ReceiveDialog({ arrival, onOpen, onClose }: { arrival: Arrival; 
                 </button>
               )}
             </form>
+            {scanning && !camera ? (
+              <div className="scan-here">
+                <Scanner onRead={take} onError={setCamera} />
+              </div>
+            ) : (
+              <button className="btn wide scan-start" onClick={() => (setCamera(null), setError(null), setScanning(true))}>
+                <Icon.scan /> QR-Code scannen
+              </button>
+            )}
+            {camera && <p className="hint">{camera}</p>}
           </>
         )}
       </>
@@ -249,7 +260,7 @@ export function ReceiveDialog({ arrival, onOpen, onClose }: { arrival: Arrival; 
 
   return (
     <Dialog
-      title={room ? "Gemeinsames Heft" : friend || handle ? "Neuer Freund" : tab === "me" && !direct && !heft ? "Mein Code" : "Empfangen"}
+      title={room ? "Gemeinsames Heft" : friend || handle ? "Neuer Freund" : tab === "me" && !direct && !heft ? "Mein Code" : arrival.tab ? "Freund hinzufügen" : "Empfangen"}
       onClose={onClose}
       cancel={!added && !(tab === "me" && !heft && !friend && !handle && !room)}
       footer={

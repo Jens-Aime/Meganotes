@@ -49,6 +49,10 @@ Beim Laden der App und bei jeder Anfrage erhält der Server technisch notwendig 
 4. Geräte-Abgleich, gemeinsame Hefte, Senden, Freunde und Lernräume
 Wenn du diese Funktionen benutzt, werden Inhalte auf deinem Gerät verschlüsselt und so auf dem Server abgelegt. Den Schlüssel haben nur du und die Menschen, mit denen du teilst. Wir können die Inhalte nicht lesen. Gesendete und gezeigte Hefte sowie Nachrichten an Freunde werden nach 30 Tagen gelöscht. Hefte, die der Betreiber selbst zu einem Empfehlungslink legt, bleiben bis zu 1000 Tage. Unbenutzte gemeinsame Hefte werden nach etwa 400 Tagen gelöscht, unbenutzte Briefkästen nach 90 bis 400 Tagen. Der Geräte-Abgleich bleibt gespeichert, bis du ihn in den Einstellungen löschst.
 
+Lernst du gerade, sehen deine Freunde das mit Fach und Uhr. Das kannst du unter Freunde abschalten.
+
+Sprichst du in einem Lernraum, geht der Ton verschlüsselt direkt von Gerät zu Gerät und wird nicht gespeichert. Dabei erfahren die Geräte der anderen deine IP-Adresse. Damit sich die Geräte finden, fragt deines einen Server von Cloudflare, Inc. (USA) nach seiner eigenen IP-Adresse. Inhalte gehen dort nicht hin.
+
 5. Benutzername
 Legst du einen Benutzernamen fest, speichern wir ihn zusammen mit einem öffentlichen Schlüssel, damit Freunde dich finden. Gibst du ihn auf, bleibt er ein halbes Jahr gesperrt und wird dann gelöscht.
 

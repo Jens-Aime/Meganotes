@@ -38,6 +38,8 @@ export interface Seat {
   /** learned today, without the running phase */
   today: number;
   seen: number;
+  /** can be heard */
+  talks: boolean;
   /** has put the device away while the clock is running: counts as there until then */
   until: number;
 }
@@ -88,6 +90,15 @@ const kept = (store: () => Storage, key: string) => {
 let inside = kept(() => sessionStorage, INSIDE);
 let subject = kept(() => localStorage, SUBJECT) ?? "";
 let today = 0;
+export const getToday = () => today;
+/** the room one is talking in, see talk.ts */
+let talking: string | null = null;
+export const isTalking = () => !!talking;
+export function setTalking(id: string | null) {
+  if (talking === id) return;
+  talking = id;
+  tell();
+}
 
 const cleanText = (v: unknown, max: number) => (typeof v === "string" ? v.replace(/[\p{C}\s]+/gu, " ").trim().slice(0, max) : "");
 export const getSubject = () => subject;
@@ -103,7 +114,8 @@ async function countToday() {
   today = all.filter((s) => s.kind === "focus" && dayOf(s.at) === day).reduce((n, s) => n + s.ms, 0);
 }
 
-const state = () => {
+/** What others get to know about the clock. */
+export const clockState = () => {
   const t = getTimer();
   if (!t) return { s: "here" };
   const r = t.phase === "work" && !t.held && t.work ? { id: t.id, work: t.work, rest: t.rest } : null;
@@ -111,7 +123,45 @@ const state = () => {
   return { s: t.phase, e: Math.round(elapsed(t)), l: planned(t), h: !!t.held, r };
 };
 
+/** Somebody at a desk, from what their device says; `at`: when it said so. */
+export function seatOf(id: string, name: string, m: Record<string, unknown>, at: number): Seat {
+  const w = (m.w ?? {}) as Record<string, unknown>;
+  const num = (v: unknown, max: number) => (typeof v === "number" && v > 0 ? Math.min(max, v) : 0);
+  const r = w.r as Record<string, unknown> | null;
+  const known = r && (RHYTHMS.some((x) => x.id === r.id) || r.id === "timer") && num(r.work, 360) >= 1;
+  return {
+    id,
+    name,
+    subject: cleanText(m.j, 40),
+    phase: w.s === "work" || w.s === "rest" ? w.s : "here",
+    from: at - num(w.e, 24 * 3_600_000),
+    length: num(w.l, 24 * 3_600_000),
+    held: !!w.h,
+    rhythm: known ? { id: r.id as RhythmId, work: num(r.work, 360), rest: num(r.rest, 60) } : null,
+    today: num(m.t, 24 * 3_600_000),
+    seen: at,
+    talks: !!m.v,
+    until: at + Math.min(LONGEST, num(m.u, LONGEST)),
+  };
+}
+
 // ------------------------------------------------------------------ one room
+
+/** How two devices agree on a direct line, see talk.ts. */
+export interface Signal {
+  space: string;
+  from: string;
+  type: "offer" | "answer";
+  sdp: string;
+}
+let onSignal: (s: Signal) => void = () => {};
+export const hearSignals = (l: typeof onSignal) => void (onSignal = l);
+export const sendSignal = (space: string, to: string, type: Signal["type"], sdp: string) => all.get(space)?.say({ x: { to, type, sdp } });
+/** Every device that can be heard in a room, but not the own ones. */
+export function talkers(id: string) {
+  const o = all.get(id);
+  return o ? [...o.seats].flatMap(([client, s]) => (s.talks && s.id !== o.space.member ? [{ client, member: s.id, name: s.name }] : [])) : [];
+}
 
 class One {
   keys!: Keys;
@@ -150,7 +200,7 @@ class One {
   }
   hello(extra: Record<string, unknown> = {}, last = false) {
     this.said = Date.now();
-    return this.say({ w: state(), j: subject, t: today, ...extra }, true, last);
+    return this.say({ w: clockState(), j: subject, t: today, ...(talking === this.space.id ? { v: 1 } : {}), ...extra }, true, last);
   }
 
   async hear(data: string) {
@@ -168,29 +218,15 @@ class One {
       this.cheer(to, id, cleanName(m.n) || "Jemand", String(cheer.x));
       return;
     }
+    const x = m.x as Record<string, unknown> | undefined;
+    if (x) {
+      if (x.to === clientId && (x.type === "offer" || x.type === "answer") && typeof x.sdp === "string") onSignal({ space: this.space.id, from: c, type: x.type, sdp: x.sdp });
+      return;
+    }
     if (m.bye) this.seats.delete(c);
     else {
       if (!this.seats.has(c) && this.seats.size >= 60) return;
-      const w = (m.w ?? {}) as Record<string, unknown>;
-      const num = (v: unknown, max: number) => (typeof v === "number" && v > 0 ? Math.min(max, v) : 0);
-      const phase = w.s === "work" || w.s === "rest" ? w.s : "here";
-      const r = w.r as Record<string, unknown> | null;
-      const known = r && (RHYTHMS.some((x) => x.id === r.id) || r.id === "timer") && num(r.work, 360) >= 1;
-      const e = num(w.e, 24 * 3_600_000),
-        l = num(w.l, 24 * 3_600_000);
-      this.seats.set(c, {
-        id,
-        name: cleanName(m.n) || "Jemand",
-        subject: cleanText(m.j, 40),
-        phase,
-        from: now - e,
-        length: l,
-        held: !!w.h,
-        rhythm: known ? { id: r.id as RhythmId, work: num(r.work, 360), rest: num(r.rest, 60) } : null,
-        today: num(m.t, 24 * 3_600_000),
-        seen: now,
-        until: now + Math.min(LONGEST, num(m.u, LONGEST)),
-      });
+      this.seats.set(c, seatOf(id, cleanName(m.n) || "Jemand", m, now));
     }
     show();
   }
@@ -218,7 +254,7 @@ const all = new Map<string, One>();
 function mine(space: Space): Seat {
   const t = getTimer();
   const now = Date.now();
-  return { id: space.member, name: getMe()?.name ?? "", subject, phase: t?.phase ?? "here", from: t ? now - elapsed(t) : now, length: t ? planned(t) : 0, held: !!t?.held, rhythm: null, today, seen: now, until: 0 };
+  return { id: space.member, name: getMe()?.name ?? "", subject, phase: t?.phase ?? "here", from: t ? now - elapsed(t) : now, length: t ? planned(t) : 0, held: !!t?.held, rhythm: null, today, seen: now, talks: talking === space.id, until: 0 };
 }
 
 function show() {
@@ -233,6 +269,8 @@ function show() {
           const old = by.get(s.id);
           if (s.id !== o.space.member && (!old || Number(s.phase !== "here") > Number(old.phase !== "here") || (s.phase === old.phase && s.seen > old.seen))) by.set(s.id, s);
         }
+        // … and is heard from any of them
+        for (const [id, s] of by) if (!s.talks && [...o.seats.values()].some((x) => x.id === id && x.talks)) by.set(id, { ...s, talks: true });
         const others = [...by.values()].sort((a, b) => a.name.localeCompare(b.name, "de") || (a.id < b.id ? -1 : 1));
         return [
           o.space.id,
@@ -255,6 +293,8 @@ export const whereAmI = () => {
   const o = inside ? all.get(inside) : null;
   return o && !o.ended ? o.space : null;
 };
+/** An own room with this name that is still open. */
+export const roomNamed = (name: string) => [...all.values()].find((o) => o.space.kill && !o.ended && o.space.name === name)?.space.id;
 export const onSpaces = (l: () => void) => {
   listeners.add(l);
   return () => void listeners.delete(l);
@@ -262,7 +302,7 @@ export const onSpaces = (l: () => void) => {
 /** Different for every friend, so two of them can't compare; only who knows the code can tell which room it is. */
 export const tagOf = async (code: string, friend: string) => (await sha(`${code}|${friend}`)).slice(0, 32);
 export async function roomOf(tag: string, me: string) {
-  for (const o of all.values()) if (!o.ended && (await tagOf(o.space.code, me)) === tag) return o.space.id;
+  if (tag) for (const o of all.values()) if (!o.ended && (await tagOf(o.space.code, me)) === tag) return o.space.id;
   return null;
 }
 
@@ -304,6 +344,8 @@ export function startSpaces() {
     const t = getTimer();
     // learning with a book beside the locked iPad is learning, too
     const left = t && !t.held && planned(t) ? planned(t) - elapsed(t) : 0;
+    // whoever is talking is still there, whatever is in front
+    if (o && talking) return void o.hello({ u: 2 * 60_000 }, true);
     if (o) void (left > 0 ? o.hello({ u: Math.round(left) }, true) : o.say({ bye: true }, false, true));
   });
   setInterval(() => all.forEach((o) => o.beat()), 5000);

@@ -23,7 +23,7 @@ const SALT = "meganotes-friend-1";
 const NOTE = "note";
 const LENGTH = 16;
 const EVERY = 60_000;
-const SOON = 15_000;
+const SOON = 5000;
 /** nobody is still waiting at the door after that */
 export const ASK_LASTS = 30 * 60_000;
 export const LIVE_LONGEST = 4 * 3_600_000;
@@ -51,7 +51,11 @@ export interface Live {
   subject: string;
   /** says which room it is, but only to those who know that room */
   tag: string;
-  /** by the clock of this device */
+  /** what the clock says: see seatOf in spaces.ts */
+  clock: unknown;
+  today: unknown;
+  /** when that was, and until when it holds; by the clock of this device */
+  at: number;
   until: number;
   /** the own letterbox it was in */
   box: string;
@@ -416,7 +420,7 @@ async function understand(o: Own, n: number, plain: string, byName: boolean, age
     if (!known) return null;
     if (v.kind === "ask") return age < ASK_LASTS ? { ...came, name: known.name, kind: "ask" } : null;
     const left = Math.min(typeof v.for === "number" ? v.for : 0, LIVE_LONGEST) - age;
-    return left > 0 ? { kind: "live", address: f.address, name: known.name, subject: text(v.subject, 40), tag: text(v.tag, 64), until: Date.now() + left, box: o.address } : null;
+    return left > 0 ? { kind: "live", address: f.address, name: known.name, subject: text(v.subject, 40), tag: text(v.tag, 64), clock: v.w, today: v.t, at: Date.now() - age, until: Date.now() + left, box: o.address } : null;
   }
   if (v.kind !== "heft" && v.kind !== "room" && v.kind !== "space") return null;
   const code = typeof v.code === "string" ? readCode(v.code, v.kind === "heft" ? LENGTH : ROOM_CODE) : null;
@@ -528,7 +532,7 @@ export async function lookForPost() {
       live.push(...got.live);
     }
     const inbox = all.filter((x) => !done.has(x.n));
-    const gist = (l: Live[]) => JSON.stringify(l.map((x) => [x.address, x.subject, x.tag]).sort());
+    const gist = (l: Live[]) => JSON.stringify(l.map((x) => [x.address, x.subject, x.tag, x.clock]).sort());
     // also when somebody's time has only been prolonged: the list is made with it
     if (JSON.stringify(inbox) !== JSON.stringify(state.inbox) || live.length || gist(live) !== gist(state.live)) show(inbox, live);
     const now = Date.now();
@@ -541,14 +545,18 @@ export async function lookForPost() {
 }
 
 /** Why news are wanted sooner than usual: somebody is waiting for an answer or looks who is there. */
-const reasons = new Set<string>();
-export const hurry = (why: string, on: boolean) => void (on ? reasons.add(why) : reasons.delete(why));
+const reasons = new Map<string, number>();
+/** `every`: seconds between two looks */
+export const hurry = (why: string, on: boolean, every = 5) => void (on ? reasons.set(why, Math.round((every * 1000) / SOON)) : reasons.delete(why));
 
 export function startPost() {
   const look = () => document.visibilityState === "visible" && void lookForPost();
   look();
   let n = 0;
-  const t = setInterval(() => (++n % (EVERY / SOON) === 0 || reasons.size) && look(), SOON);
+  const t = setInterval(() => {
+    n++;
+    if (n % (EVERY / SOON) === 0 || [...reasons.values()].some((r) => n % r === 0)) look();
+  }, SOON);
   document.addEventListener("visibilitychange", look);
   window.addEventListener("online", look);
   return () => {

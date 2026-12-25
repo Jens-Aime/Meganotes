@@ -1,9 +1,9 @@
-// Friends see who is in a room for learning right now and can ask to join. Only friends get to
+// Friends see who is learning right now, in a room or alone with the clock, and can ask to join. Only friends get to
 // know, encrypted like every other note, and it ends by itself: a note says how long it is good
 // for, not until when (the clocks of two devices may differ). It never names the room.
 import { useSyncExternalStore } from "react";
 import { ASK_LASTS, askToJoin, dismiss, dropNote, getFriends, Gone, hurry, LIVE_LONGEST, onFriends, type Note } from "./friends";
-import { getSubject, invite, onSpaces, tagOf, whereAmI } from "./spaces";
+import { clockState, enter, getSubject, getToday, invite, makeSpace, onSpaces, roomNamed, tagOf, whereAmI } from "./spaces";
 import { getTimer, onClock, planned, remaining } from "./timer";
 
 /** without a running clock nobody knows whether one is still there */
@@ -33,9 +33,12 @@ const failed = (r: PromiseSettledResult<unknown>[]) => r.some((x) => x.status ==
 async function tellFriends() {
   const { me, friends, visible } = getFriends();
   const space = whereAmI();
-  hurry("inside", !!space);
+  const t = getTimer();
+  const learning = !!space || !!t;
+  // somebody may ask to join
+  hurry("learning", learning, 15);
   if (!me || !navigator.onLine) return;
-  if (!space || !visible) {
+  if (!learning || !visible) {
     told = "";
     if (!wasTold() || Date.now() < notBefore) return;
     const r = await Promise.allSettled(friends.map((f) => dropNote(f.address, { kind: "live", off: true }, "live")));
@@ -44,16 +47,15 @@ async function tellFriends() {
     return;
   }
   if (!friends.length) return;
-  const t = getTimer();
   // learning with a book beside the locked iPad is learning, too
   const left = t && !t.held && planned(t) ? remaining(t) : 0;
   const good = Math.min(LIVE_LONGEST, Math.max(GOOD_FOR, left + SPARE));
-  const news = JSON.stringify([space.id, getSubject(), t && [t.phase, t.from, t.held], friends.map((f) => f.address)]);
+  const news = JSON.stringify([space?.id, getSubject(), t && [t.phase, t.from, t.held, t.work], friends.map((f) => f.address)]);
   if (news === told && (until - Date.now() > RENEW || document.visibilityState !== "visible")) return;
   told = news;
   until = Date.now() + good;
   wasTold(true);
-  const r = await Promise.allSettled(friends.map(async (f) => dropNote(f.address, { kind: "live", for: good, subject: getSubject(), tag: await tagOf(space.code, f.address) }, "live")));
+  const r = await Promise.allSettled(friends.map(async (f) => dropNote(f.address, { kind: "live", for: good, subject: getSubject(), w: clockState(), t: getToday(), tag: space ? await tagOf(space.code, f.address) : "" }, "live")));
   if (failed(r)) until = Math.min(until, Date.now() + RENEW + 30_000); // again soon
 }
 
@@ -114,10 +116,14 @@ export async function ask(address: string) {
 // the answer is an invitation like every other
 onFriends(() => getFriends().inbox.forEach((x) => x.kind === "space" && forget(x.address)));
 
-/** Lets somebody in who has asked. */
+/** Lets somebody in who has asked. Whoever was learning alone gets a room for the two of them. */
 export async function letIn(note: Note) {
-  const space = whereAmI();
-  if (!space) return;
-  await invite(space.id, note);
+  let id = whereAmI()?.id;
+  if (!id) {
+    const name = `${getFriends().me!.name} & ${note.name}`.slice(0, 40);
+    id = roomNamed(name) ?? (await makeSpace(name));
+    enter(id);
+  }
+  await invite(id, note);
   dismiss(note);
 }

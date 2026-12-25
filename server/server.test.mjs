@@ -677,8 +677,9 @@ test("Lernraum ohne Zugangscode: klein, begrenzt, und lässt nirgends sonst here
   assert.equal((await go("POST", ID(200), { ...small, cookie })).status, 200);
   // guests leave lines for the others
   const lines = [];
-  for (let i = 0; i < 251; i++) lines.push((await go("GET", `live?client=client-${1000 + i}&rooms=${ID(1)}`, { "fly-client-ip": `10.0.${i % 5}.1` })).status);
-  assert.deepEqual([lines[249], lines[250]], [200, 429]);
+  // the answers are kept: a line whose answer is thrown away is closed by Node sooner or later
+  for (let i = 0; i < 251; i++) lines.push(await go("GET", `live?client=client-${1000 + i}&rooms=${ID(1)}`, { "fly-client-ip": `10.0.${i % 5}.1` }));
+  assert.deepEqual([lines[249].status, lines[250].status], [200, 429]);
   assert.equal((await go("GET", `live?client=client-9999&rooms=${ID(1)}`, { cookie, "fly-client-ip": "10.0.9.1" })).status, 200);
   // unused ones go sooner than those of people with the code
   const gone = new Promise((r) => s.c.once("exit", r));

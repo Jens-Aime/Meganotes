@@ -15,7 +15,7 @@ import { Icon } from "./icons";
 import { Dialog } from "./Menu";
 import { PactPanel } from "./Pact";
 import { Reels } from "./Reels";
-import { LiveFriends, Spaces } from "./Spaces";
+import { LiveFriends, Seen, Spaces } from "./Spaces";
 import { ago } from "./Together";
 
 /** Friends, their rooms and what they are showing. */
@@ -49,6 +49,7 @@ export function Social({ notebooks, space, onSpace, onAdd, onTake }: { notebooks
           </button>
         </div>
         <LiveFriends onOpen={onSpace} />
+        {friends.length > 0 && <Seen />}
       </section>
       <Spaces openId={space} onOpen={onSpace} />
       {friends.length > 0 && <PactPanel />}
