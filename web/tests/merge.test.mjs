@@ -44,3 +44,15 @@ test("verlorene Bestätigung: Kennungen sagen, ob das Paket angekommen war", () 
   // made by an older version of the app
   assert.equal(ids(page("a"), ["1"], sent, undefined, page("a"), page("a", "b")), "a");
 });
+
+test("von einem Freund zurückgenommen: das zweite eigene Gerät bringt es nicht wieder", () => {
+  const week = (at) => ({ id: "week:x", kind: "week", from: "x", week: "2026-12-21", ms: 60_000, days: 1, at });
+  const post = (at) => ({ id: "post:x:1", kind: "post", from: "x", title: "Bio", at });
+  const gone = (id, at) => ({ id, kind: "gone", from: "x", at });
+  for (const [a, b, want] of [
+    [week(1), gone("week:x", 2), "gone"],
+    [week(3), gone("week:x", 2), "week"], // takes part again
+    [post(3), gone("post:x:1", 2), "gone"], // the time is the one of the friend's clock
+  ])
+    for (const [local, remote] of [[a, b], [b, a]]) assert.equal(merge("people", null, local, remote).kind, want);
+});

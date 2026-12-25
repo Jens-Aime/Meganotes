@@ -140,5 +140,10 @@ export function merge(store: string, base: Rec | null, local: Rec, remote: Rec):
     out.updatedAt = Math.max(n(local.updatedAt), n(remote.updatedAt));
     return out;
   }
+  // one own device has it from a friend, the other heard that it was taken back: the later news counts
+  if (store === "people" && local.kind !== remote.kind && (local.kind === "gone" || remote.kind === "gone")) {
+    const [gone, other] = local.kind === "gone" ? [local, remote] : [remote, local];
+    return other.kind === "post" || n(gone.at) >= n(other.at) ? gone : other;
+  }
   return mergeFields(base, local, remote, store === "cards" ? n(local.reps) >= n(remote.reps) : true);
 }

@@ -4095,6 +4095,11 @@ z.close()`;
   },
 };
 
+/** A time zone where it is noon: a day of learning begins at 4, so what began 25 minutes ago can belong to yesterday. */
+const noon = () => {
+  const ahead = 12 - new Date().getUTCHours();
+  return ahead ? `Etc/GMT${ahead > 0 ? "-" : "+"}${Math.abs(ahead)}` : "UTC"; // the signs are the other way round there
+};
 (async () => {
   await fixtures();
   const safari = process.env.BROWSER === "webkit";
@@ -4117,7 +4122,7 @@ z.close()`;
   const worker = async () => {
     for (let t; (t = queue.shift()); ) {
       const [name, fn] = t;
-      const ctx = await browser.newContext({ viewport: { width: 1180, height: 820 }, acceptDownloads: true, ...(/ohne Internet/.test(name) ? { serviceWorkers: "allow" } : {}) });
+      const ctx = await browser.newContext({ viewport: { width: 1180, height: 820 }, acceptDownloads: true, ...(/ohne Internet/.test(name) ? { serviceWorkers: "allow" } : {}), ...(/^Garten: laufende/.test(name) ? { timezoneId: noon() } : {}) });
       const p = await ctx.newPage();
       p.setDefaultTimeout(12000);
       const errors = [];
