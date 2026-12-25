@@ -371,18 +371,31 @@ const tests = {
     await create(a, "Referat");
     await write(a, 200, 200);
     await saved(a);
-    // the room is there at once, the notebook only follows
-    let go;
-    const held = new Promise((ok) => (go = ok));
-    await a.route(/\/api\/room\/[^/]+\/[^/]+$/, async (r) => (r.request().method() === "PUT" && (await held), r.continue().catch(() => {})));
+    // the room is there at once, the notebook only follows (held in the page: WebKit's service worker passes by p.route)
+    await a.evaluate(() => {
+      const real = window.fetch;
+      const held = new Promise((ok) => (window.__go = ok));
+      window.fetch = async (url, init) => {
+        if (init?.method === "PUT" && /\/api\/room\//.test(String(url))) await held;
+        return real(url, init);
+      };
+    });
+    await c.addInitScript(() => {
+      const real = window.fetch;
+      window.__missing = 0;
+      window.fetch = async (url, init) => {
+        const r = await real(url, init);
+        if (r.status === 404 && /\/api\/room\//.test(String(url))) window.__missing++;
+        return r;
+      };
+    });
     const link = await together(a, "Jens");
-    const asked = c.waitForResponse((r) => /\/api\/room\//.test(r.url()) && r.status() === 404);
     await c.goto("about:blank");
     await visit(c, link);
-    await asked;
-    await c.waitForTimeout(300);
+    // asked twice in vain: it goes on waiting
+    await c.waitForFunction(() => window.__missing > 1 || document.querySelector(".dialog [role=alert]"));
     eq(await c.locator(".dialog [role=alert]").count(), 0, "Einladung gilt als beendet");
-    go();
+    await a.evaluate(() => window.__go());
     await c.fill("[aria-label='Dein Name']", "Peter");
     await c.click(".dialog button:has-text('Weiter')");
     await c.click("text=Mitmachen");
