@@ -112,8 +112,8 @@ export function Exams({ folders, notebooks, onOpen, onFriends }: { folders: Fold
           <div key={e.id} className={"exam" + (n <= 3 ? " soon" : "")}>
             <button className="exam-head" onClick={() => setShown(e.id)}>
               <span className="exam-days">
-                <b>{n}</b>
-                <small>{n === 1 ? "Tag" : "Tage"}</small>
+                {n > 0 && <b>{n}</b>}
+                <small>{n === 0 ? "Heute" : n === 1 ? "Tag" : "Tage"}</small>
               </span>
               <span className="exam-title">
                 <b>{e.title}</b>

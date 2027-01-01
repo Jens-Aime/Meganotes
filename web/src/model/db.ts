@@ -527,6 +527,7 @@ export async function deleteNotebook(nb: Notebook) {
 }
 
 export const TRASH_DAYS = 30;
+export const daysLeft = (deletedAt: number) => Math.max(1, Math.ceil(TRASH_DAYS - (Date.now() - deletedAt) / 86400000));
 
 /** Empties what has been in the trash for more than TRASH_DAYS. */
 export async function purgeTrash() {

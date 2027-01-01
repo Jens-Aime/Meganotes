@@ -247,7 +247,7 @@ const seed = async (big = 60) => {
       folderIds: [f],
       notebookIds: [],
       topics: tp,
-      plan: [0, 1, 2, 3].map((k) => ({ id: `e${i}s${k}`, day: day(k * 2), kind: ["pages", "cards", "repeat", "test"][k], notebookId: i ? "n3" : "n0", from: 0, to: 3, done: k === 0 && !i })),
+      plan: [0, 1, 2, 3].map((k) => ({ id: `e${i}s${k}`, day: day(k * 2), kind: ["pages", "cards", "repeat", "test"][k], notebookId: i ? "n3" : "n0", from: 1, to: 3, done: k === 0 && !i })),
       createdAt: now,
     });
   for (const [i, [w, a, z, t, r, f]] of [

@@ -70,7 +70,7 @@ export function MethodsDialog({ notebookId, topics = "", title = "", onDone, onR
   if (view === "sort") return <SortDialog topics={topics} title={title} busy={busy} onMake={make} onClose={back} />;
   const paper = { template: "", paper: "#ffffff", width: A4.width, height: A4.height };
   return (
-    <Dialog title="Lernmethoden" onClose={onClose} cancel={false} footer={<button className="link" onClick={onClose}>Schließen</button>}>
+    <Dialog title="Lernmethoden" onClose={onClose} cancel={false} footer={<button className="link strong" onClick={onClose}>Fertig</button>}>
       <div className="methods">
         <div className="method-ways">
           {WAYS.map(({ view: v, label, art: Art }) => (

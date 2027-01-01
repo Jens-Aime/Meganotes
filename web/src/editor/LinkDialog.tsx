@@ -80,7 +80,7 @@ export function LinkDialog({ here, pages, now, onPick, onClose }: { here: Notebo
             {list.map((p, i) => (
               <button key={p.id} onClick={() => onPick(`seite:${p.id}`, label(p, i))} aria-label={label(p, i)}>
                 <Thumb page={p} width={96} />
-                <small>{p.bookmark || i + 1}</small>
+                <small>{p.bookmark ? `${i + 1} · ${p.bookmark}` : i + 1}</small>
               </button>
             ))}
           </div>

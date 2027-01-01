@@ -82,8 +82,8 @@ export function Learn({ folders, notebooks, onOpen, onFriends }: { folders: Fold
               className="goal"
               aria-label={`Tagesziel ${goal} Minuten ändern`}
               onClick={async () => {
-                const n = Number(await askText("Tagesziel in Minuten", String(goal), { numeric: true }));
-                if (n > 0) setGoal(Math.round(n));
+                const n = parseInt((await askText("Tagesziel in Minuten", String(goal), { text: "5 bis 600", numeric: true })) ?? "", 10);
+                if (n > 0) setGoal(n);
               }}
             >
               / {goal} Min.
@@ -91,7 +91,7 @@ export function Learn({ folders, notebooks, onOpen, onFriends }: { folders: Fold
           </span>
         </Ring>
         <div className="today-side">
-          <div className={"streak" + (row ? " on" : "")} aria-label={`${row} Tage in Folge`}>
+          <div className={"streak" + (row ? " on" : "")} aria-label={`${row} ${row === 1 ? "Tag" : "Tage"} in Folge`}>
             <Icon.flame />
             <b>{row}</b>
             <span>{row === 1 ? "Tag" : "Tage"}</span>

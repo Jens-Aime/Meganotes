@@ -46,7 +46,7 @@ import { canvasToBase64 } from "../tutor/claude";
 import { renderPageImage } from "../ink/pageRender";
 import { importPdf, pdfLinkAt, pdfPageText, pdfTexts, pdfWords } from "../pdf/pdf";
 import { lineBoxes, pickWords, wordsText } from "../pdf/words";
-import { exportPdf, exportImages, downloadBytes, shareFiles } from "../pdf/export";
+import { exportPdf, exportImages, downloadBytes, fileName, shareFiles } from "../pdf/export";
 import { Icon } from "../ui/icons";
 import { ClockButton } from "../ui/Clock";
 import { setPlace } from "../model/timer";
@@ -508,28 +508,30 @@ export function Editor({
   useEffect(() => {
     const k = (e: KeyboardEvent) => {
       if ((e.target as HTMLElement)?.closest("input,textarea")) return;
+      // a window or a menu lies on top: the page below doesn't hear the keys
+      if (document.querySelector(".dialog-backdrop, .popover-backdrop, .grid-view")) return;
       const mod = e.metaKey || e.ctrlKey;
       if (mod && e.key.toLowerCase() === "z") {
         e.preventDefault();
         if (e.shiftKey) engineRef.current?.redo();
         else engineRef.current?.undo();
-      } else if (mod && (e.key === "c" || e.key === "x") && engineRef.current?.selection) {
+      } else if (mod && ["c", "x"].includes(e.key.toLowerCase()) && engineRef.current?.selection) {
         e.preventDefault();
-        clipKeys.current.copy(e.key === "x");
-      } else if (mod && e.key === "v") {
+        clipKeys.current.copy(e.key.toLowerCase() === "x");
+      } else if (mod && e.key.toLowerCase() === "v") {
         // other apps' things come with a paste event; some browsers send none if nothing can be typed into
         pasted.current = false;
         setTimeout(() => !pasted.current && clipKeys.current.ask(), 120);
       } else if ((e.key === "Backspace" || e.key === "Delete") && engineRef.current?.selection) {
         engineRef.current.deleteSelection();
-      } else if (mod && e.key === "a" && !document.querySelector(".dialog-backdrop")) {
+      } else if (mod && e.key.toLowerCase() === "a") {
         e.preventDefault();
         engineRef.current?.selectAll();
-      } else if (["PageDown", "PageUp", "ArrowRight", "ArrowLeft"].includes(e.key) && !mod && !document.querySelector(".dialog-backdrop")) {
+      } else if (["PageDown", "PageUp", "ArrowRight", "ArrowLeft"].includes(e.key) && !mod) {
         // also what a remote control for presentations sends
         e.preventDefault();
         const to = (engineRef.current?.currentIndex() ?? 0) + (e.key === "PageDown" || e.key === "ArrowRight" ? 1 : -1);
-        if (engineRef.current?.pages[to]) engineRef.current.scrollToPage(to);
+        engineRef.current?.scrollToPage(to); // also to the empty one at the end
       }
     };
     const paste = (e: ClipboardEvent) => {
@@ -783,7 +785,6 @@ export function Editor({
     }
   };
 
-  /** Pages made by the app, after the current one; the solutions go to the end. */
   /** Pages made by the app: after this one, and what belongs to them at the end. */
   const insertMade = async ({ pages: made, after = [], cards = [], hints = [] }: Pick<Made, "pages" | "after" | "cards" | "hints">) => {
     const e = engineRef.current!;
@@ -856,7 +857,6 @@ export function Editor({
     }, 30);
   };
 
-  /** Change the paper of this page, or of all own pages in the notebook. */
   const setBookmark = (i: number, name: string | undefined) => {
     const e = engineRef.current!;
     const { bookmark: _old, ...rest } = e.pages[i];
@@ -866,6 +866,7 @@ export function Editor({
     setPages([...e.pages]);
   };
 
+  /** Change the paper of this page, or of all own pages in the notebook. */
   const changePaper = (paper: Paper, all = false) => {
     const e = engineRef.current!;
     rememberPaper(paper);
@@ -907,7 +908,7 @@ export function Editor({
     const e = engineRef.current;
     if (!n || !e) return;
     flash(as === "pdf" ? "PDF wird erstellt …" : "Bilder werden erstellt …");
-    const base = (n.title || "Notizbuch").replace(/[\\/:*?"<>|]/g, "-");
+    const base = fileName(n.title);
     try {
       const list = (idx ?? e.pages.map((_, i) => i)).map((index) => ({ page: e.pages[index], index }));
       if (as === "images") return shareFiles(await exportImages(base, list));
@@ -1363,6 +1364,8 @@ export function Editor({
 
   // on the empty page that waits at the end
   const onSpare = pages.length > 0 && current >= pages.length;
+  /** all sheets on the desk, the waiting one too: what the number behind the slash says */
+  const sheets = Math.max(pages.length + (pages.length && engineRef.current?.spare ? 1 : 0), current + 1);
   const curPageMarked = pages[current]?.bookmark;
   const askBookmark = async (i: number) => {
     const name = await askText("Lesezeichen", "", { placeholder: "Name" });
@@ -1396,6 +1399,8 @@ export function Editor({
     }
     setBeside(!beside);
   };
+  /** as it is right now: the previews in `pages` lag behind the pen */
+  const here = pages[current] && engineRef.current?.page(pages[current].id);
   const moreItems: MenuItem[] = [
     ...(phone
       ? [
@@ -1423,6 +1428,7 @@ export function Editor({
         ]),
     {
       label: "Papier & Vorlage",
+      icon: <Icon.file />,
       onClick: () => setTplPopover(new DOMRect(window.innerWidth - 300, 60, 280, 0)),
     },
     { label: "An Breite anpassen", icon: <Icon.zoomFit />, onClick: () => engineRef.current?.fitWidth() },
@@ -1434,7 +1440,7 @@ export function Editor({
       },
     },
     { label: "Einstellungen", icon: <Icon.settings />, onClick: onOpenSettings },
-    ...(pages[current]?.strokes.length || pages[current]?.items?.length
+    ...(here?.strokes.length || here?.items?.length
       ? [
           {
             label: "Seite leeren",
@@ -1442,7 +1448,7 @@ export function Editor({
             onClick: () => {
               const e = engineRef.current;
               e?.clearSelection();
-              e?.change(pages[current].id, { strokes: [], items: [] });
+              e?.change(here.id, { strokes: [], items: [] });
             },
           },
         ]
@@ -1797,7 +1803,7 @@ export function Editor({
               tool={tools.tool}
               color={tools.penColor}
               page={current}
-              pages={Math.max(pages.length, current + 1)}
+              pages={sheets}
               onTool={(t) => setTools((x) => ({ ...x, tool: t }))}
               onColor={(c) => setTools((x) => ({ ...x, penColor: c }))}
               onPage={(i) => {
@@ -1810,7 +1816,7 @@ export function Editor({
           )}
           <div className="page-pill" style={teaching ? { display: "none" } : undefined}>
             <span>
-              {pages.length ? current + 1 : 0} / {pages.length && Math.max(pages.length, current + 1)}
+              {pages.length ? current + 1 : 0} / {pages.length && sheets}
             </span>
             <button onClick={() => (onSpare ? nextPage() : void addPage())} aria-label="Seite hinzufügen">
               <Icon.plus />
@@ -1862,7 +1868,7 @@ export function Editor({
             { label: "Platz schaffen", icon: <Icon.room />, onClick: () => (layGuide(null), engineRef.current?.setSpacing(true)) },
             { label: "Verknüpfung", icon: <Icon.link />, onClick: () => setLinking({ selected: false }) },
             { label: "Tabelle", icon: <Icon.table />, onClick: () => setTable(insertMenu) },
-            { label: "Rechner", icon: <Icon.calc />, onClick: () => setCalc(true) },
+            { label: "Rechner", icon: <Icon.calc />, onClick: () => (engineRef.current?.setSpacing(false), setCalc(true)) },
             { label: "Elemente", icon: <Icon.shapes />, onClick: () => setElements(insertMenu) },
             { label: "Tonaufnahme", icon: <Icon.mic />, onClick: () => setDialog("audio") },
             { label: "Abdeckband zum Abfragen", icon: <Icon.tape />, onClick: () => setTools((t) => ({ ...t, tool: "tape" })) },

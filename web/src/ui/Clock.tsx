@@ -127,15 +127,16 @@ function Sounds() {
   );
 }
 
+/** Up to five in ones, then in steps. */
 export function Minutes({ label, value, min, max, step, onChange }: { label: string; value: number; min: number; max: number; step: number; onChange: (n: number) => void }) {
   return (
     <div className="stepper">
       <span>{label}</span>
-      <button className="icon-btn small" aria-label={`${label} kürzer`} disabled={value <= min} onClick={() => onChange(Math.max(min, Math.ceil(value / step) * step - step))}>
+      <button className="icon-btn small" aria-label={`${label} kürzer`} disabled={value <= min} onClick={() => onChange(Math.max(min, value <= 5 && min < 5 ? value - 1 : Math.ceil(value / step) * step - step))}>
         <Icon.minus />
       </button>
       <b>{value}</b>
-      <button className="icon-btn small" aria-label={`${label} länger`} disabled={value >= max} onClick={() => onChange(Math.min(max, Math.floor(value / step) * step + step))}>
+      <button className="icon-btn small" aria-label={`${label} länger`} disabled={value >= max} onClick={() => onChange(Math.min(max, value < 5 && min < 5 ? value + 1 : Math.floor(value / step) * step + step))}>
         <Icon.plus />
       </button>
     </div>
@@ -178,12 +179,12 @@ export function StartClock({ onStart }: { onStart?: () => void }) {
       {id === "eigen" && (
         <div className="steppers">
           <Minutes label="Lernen" value={work} min={5} max={180} step={5} onChange={setWork} />
-          <Minutes label="Pause" value={rest} min={1} max={60} step={rest < 5 ? 1 : 5} onChange={setRest} />
+          <Minutes label="Pause" value={rest} min={1} max={60} step={5} onChange={setRest} />
         </div>
       )}
       {id === "timer" && (
         <div className="steppers">
-          <Minutes label="Minuten" value={count} min={1} max={360} step={count < 5 ? 1 : 5} onChange={setCount} />
+          <Minutes label="Minuten" value={count} min={1} max={360} step={5} onChange={setCount} />
         </div>
       )}
       <Sounds />

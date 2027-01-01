@@ -71,13 +71,14 @@ export function PageSidebar({
         if (name !== null) actions.bookmark(i, name.trim());
       },
     },
-    ...(pages[i].bookmark !== undefined ? [{ label: "Lesezeichen entfernen", onClick: () => actions.bookmark(i, undefined) }] : []),
-    ...(i > 0 ? [{ label: "Nach oben", onClick: () => actions.move(i, i - 1) }] : []),
-    ...(i < pages.length - 1 ? [{ label: "Nach unten", onClick: () => actions.move(i, i + 1) }] : []),
+    ...(pages[i].bookmark !== undefined ? [{ label: "Lesezeichen entfernen", icon: <Icon.close />, onClick: () => actions.bookmark(i, undefined) }] : []),
+    ...(i > 0 ? [{ label: "Nach oben", icon: <i className="menu-up"><Icon.back /></i>, onClick: () => actions.move(i, i - 1) }] : []),
+    ...(i < pages.length - 1 ? [{ label: "Nach unten", icon: <i className="menu-down"><Icon.back /></i>, onClick: () => actions.move(i, i + 1) }] : []),
     ...(pages.length > 2
       ? [
           {
             label: "Verschieben zu Seite …",
+            icon: <Icon.sort />,
             onClick: async () => {
               const to = parseInt((await askText("An welche Stelle?", String(i + 1), { text: `1 bis ${pages.length}`, yes: "Verschieben", numeric: true })) ?? "", 10);
               if (to >= 1) actions.move(i, Math.min(pages.length, to) - 1);

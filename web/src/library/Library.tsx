@@ -18,7 +18,7 @@ import { uid } from "../model/ids";
 import { importPdf, pdfTexts } from "../pdf/pdf";
 import { copyPaper } from "../model/papers";
 import { readZip } from "../model/zip";
-import { bringBackStrays, getPages, newPage, onRemoteChanges, purgeTrash, reachable, TRASH_DAYS } from "../model/db";
+import { bringBackStrays, getPages, newPage, onRemoteChanges, purgeTrash, reachable, daysLeft } from "../model/db";
 import { problemText, useSync } from "../sync/sync";
 import { readPages, searchPages, unreadPages, type Hit, type Unread } from "../model/search";
 import { getSettings } from "../model/settings";
@@ -44,6 +44,7 @@ import { SendDialog } from "../ui/SendDialog";
 import { listCards } from "../model/cards";
 import { CardsDialog } from "../ui/Cards";
 import { lastBackup } from "../model/backup";
+import { dateText } from "../model/study";
 import { flushAll, useSaveError } from "../model/saver";
 import { closeTab } from "../model/tabs";
 import { takeout } from "../model/takeout";
@@ -77,7 +78,7 @@ export function Library({
   onReceive,
 }: {
   onOpen: (id: string, page?: number) => void;
-  onOpenSettings: () => void;
+  onOpenSettings: (at?: "backup") => void;
   onReceive: (a: Arrival) => void;
 }) {
   const account = useAccount();
@@ -400,7 +401,7 @@ export function Library({
   };
 
   const moveTargets = (current: string | null, exclude: Set<string>, onPick: (to: string | null) => void): MenuItem[] => [
-    ...(current !== null ? [{ label: "Dokumente (oberste Ebene)", onClick: () => onPick(null) }] : []),
+    ...(current !== null ? [{ label: "Dokumente (oberste Ebene)", icon: <Icon.book />, onClick: () => onPick(null) }] : []),
     ...folders
       .filter((f) => !exclude.has(f.id) && f.id !== current)
       .sort((a, b) => folderLabel(a).localeCompare(folderLabel(b), "de"))
@@ -443,8 +444,8 @@ export function Library({
     setBusy("PDF wird erstellt …");
     try {
       await flushAll();
-      const { exportPdf, downloadBytes, downloadBlob } = await import("../pdf/export");
-      if (chosen.length === 1) downloadBytes(await exportPdf(chosen[0], await getPages(chosen[0])), `${chosen[0].title}.pdf`);
+      const { exportPdf, downloadBytes, downloadBlob, fileName } = await import("../pdf/export");
+      if (chosen.length === 1) downloadBytes(await exportPdf(chosen[0], await getPages(chosen[0])), `${fileName(chosen[0].title)}.pdf`);
       else {
         const { blob, count, failed } = await takeout((i, n) => setBusy(`Heft ${i + 1} von ${n} …`), new Set(chosen.map((n) => n.id)));
         if (failed.length) await tell("Diese Hefte fehlen", failed.join("\n"));
@@ -480,6 +481,7 @@ export function Library({
     { label: "Senden", icon: <Icon.plane />, onClick: () => setSending(nb.id) },
     {
       label: "Umbenennen",
+      icon: <Icon.pen />,
       onClick: async () => {
         const t = await askText("Umbenennen", nb.title);
         if (t && t.trim()) {
@@ -506,6 +508,7 @@ export function Library({
       : [{ label: "Umschlag", icon: <i className="menu-color" style={{ background: nb.cover }} />, onClick: () => setColoring({ title: "Umschlag", colors: COVER_COLORS, value: nb.cover, save: (cover) => changeNotebook(nb.id, { cover }) }) }]),
     {
       label: nb.favorite ? "Nicht mehr Favorit" : "Als Favorit markieren",
+      icon: <Icon.star />,
       onClick: async () => {
         await changeNotebook(nb.id, { favorite: !nb.favorite });
         void reload();
@@ -565,10 +568,16 @@ export function Library({
     },
   ];
 
-  const folderItems = (f: Folder, rect: DOMRect): MenuItem[] => [
+  const folderItems = (f: Folder, rect: DOMRect): MenuItem[] => {
+    const places = moveTargets(f.parentId ?? null, descendants(f.id), async (to) => {
+      await saveFolder({ ...f, parentId: to });
+      void reload();
+    });
+    return [
     { label: "Lernen", icon: <Icon.cards />, onClick: () => setStudy({ scope: { folderIds: [f.id], notebookIds: [] }, title: f.name, folderId: f.id }) },
     {
       label: "Umbenennen",
+      icon: <Icon.pen />,
       onClick: async () => {
         const t = await askText("Umbenennen", f.name);
         if (t?.trim()) {
@@ -578,22 +587,7 @@ export function Library({
       },
     },
     { label: "Farbe", icon: <i className="menu-color" style={{ background: f.color ?? "#8fa3d8" }} />, onClick: () => setColoring({ title: "Farbe", colors: FOLDER_COLORS, value: f.color, save: (color) => saveFolder({ ...f, color }) }) },
-    {
-      label: "Verschieben nach …",
-      icon: <Icon.folder />,
-      onClick: () =>
-        setTimeout(
-          () =>
-            setMenu({
-              rect,
-              items: moveTargets(f.parentId ?? null, descendants(f.id), async (to) => {
-                await saveFolder({ ...f, parentId: to });
-                void reload();
-              }),
-            }),
-          0,
-        ),
-    },
+    ...(places.length ? [{ label: "Verschieben nach …", icon: <Icon.folder />, onClick: () => void setTimeout(() => setMenu({ rect, items: places }), 0) }] : []),
     {
       label: "Ordner löschen",
       danger: true,
@@ -605,7 +599,8 @@ export function Library({
         }
       },
     },
-  ];
+    ];
+  };
 
   const badge = (nb: Notebook) => {
     const room = nb.trashedAt ? undefined : rooms.get(nb.id);
@@ -646,12 +641,12 @@ export function Library({
       <div className="nb-meta">
         <div className="nb-date">
           {nb.trashedAt ? (
-            `wird in ${Math.max(1, Math.ceil(TRASH_DAYS - (Date.now() - nb.trashedAt) / DAY))} Tagen gelöscht`
+            `wird in ${daysLeft(nb.trashedAt)} ${daysLeft(nb.trashedAt) === 1 ? "Tag" : "Tagen"} gelöscht`
           ) : nb.folderId && nb.folderId !== folderId ? (
             <span className="nb-folder">{folders.find((f) => f.id === nb.folderId)?.name ?? ""}</span>
           ) : (
             <>
-              {new Date(nb.updatedAt).toLocaleDateString("de-DE", { day: "numeric", month: "short", ...(new Date(nb.updatedAt).getFullYear() === new Date().getFullYear() ? {} : { year: "numeric" }) })} ·{" "}
+              {dateText(nb.updatedAt)} ·{" "}
               {nb.pageIds.length} {nb.pageIds.length === 1 ? "Seite" : "Seiten"}
             </>
           )}
@@ -677,7 +672,7 @@ export function Library({
     const color = f.color ?? "#8fa3d8";
     const parts = [
       nbs.length ? `${nbs.length} ${nbs.length === 1 ? "Heft" : "Hefte"}` : "",
-      subs ? `${subs} ${subs === 1 ? "Ordner" : "Ordner"}` : "",
+      subs ? `${subs} Ordner` : "",
     ].filter(Boolean);
     return (
       <div key={f.id} className="nb-card">
@@ -812,12 +807,12 @@ export function Library({
               className={"icon-btn sync-state" + (sync.busy ? " busy" : sync.problem ? " problem" : "")}
               aria-label="Geräte-Abgleich"
               title={sync.busy ? "Wird abgeglichen …" : sync.problem ? problemText(sync.problem) : "Alles abgeglichen"}
-              onClick={onOpenSettings}
+              onClick={() => onOpenSettings()}
             >
               {sync.problem && !sync.busy ? <Icon.cloudOff /> : <Icon.cloud />}
             </button>
           )}
-          <button className="icon-btn" aria-label="Einstellungen" onClick={onOpenSettings}>
+          <button className="icon-btn" aria-label="Einstellungen" onClick={() => onOpenSettings()}>
             <Icon.settings />
           </button>
         </div>
@@ -912,7 +907,7 @@ export function Library({
             <span>
               <b>Zeit für eine Sicherung.</b> {sync.code ? "So ist auch versehentlich Gelöschtes nicht verloren." : "Deine Hefte liegen nur auf diesem Gerät."}
             </span>
-            <button className="btn primary" onClick={onOpenSettings}>
+            <button className="btn primary" onClick={() => onOpenSettings("backup")}>
               Jetzt sichern
             </button>
             <button

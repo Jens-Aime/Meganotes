@@ -102,6 +102,10 @@ export function Beside({ notebookId, livePages, onClose, onSwap }: { notebookId:
     });
     engine.current = e;
     e.setReading(true);
+    const renew = (ps: Page[]) => {
+      e.setPagesInPlace(ps);
+      setView({ page: Math.min(e.currentIndex(), Math.max(0, ps.length - 1)), count: ps.length });
+    };
     const load = async (first: boolean) => {
       const n = await getNotebook(id);
       if (!alive) return;
@@ -109,7 +113,7 @@ export function Beside({ notebookId, livePages, onClose, onSwap }: { notebookId:
       const ps = (await getPages(n)).map((p) => pendingPage(p.id) ?? p);
       if (!alive) return;
       setNb(n);
-      if (!first) return e.setPagesInPlace(ps);
+      if (!first) return renew(ps);
       const at = savedBeside(notebookId)?.page ?? 0;
       e.setPages(ps, false);
       if (at > 0 && at < ps.length) e.scrollToPage(at);
@@ -131,7 +135,9 @@ export function Beside({ notebookId, livePages, onClose, onSwap }: { notebookId:
   }, [settings.darkDesk, settings.sideways, id]);
   // the same notebook on both sides: show what is being written over there
   useEffect(() => {
-    if (id === notebookId && engine.current?.pages.length && livePages.length) engine.current.setPagesInPlace(livePages);
+    if (id !== notebookId || !engine.current?.pages.length || !livePages.length) return;
+    engine.current.setPagesInPlace(livePages);
+    setView((v) => ({ page: Math.min(v.page, livePages.length - 1), count: livePages.length }));
   }, [livePages, id, notebookId]);
 
   const drag = (e: React.PointerEvent) => {

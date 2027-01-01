@@ -129,7 +129,7 @@ function PactDialog({ first, onClose }: { first: string[]; onClose: () => void }
   const had = pact?.with.length ? pact : null;
   const [min, setMin] = useState(had?.min ?? 30);
   const [days, setDays] = useState(had?.days ?? [0, 1, 2, 3, 4]);
-  const [partners, setPartners] = useState(had?.with ?? (first.length ? first : friends.length === 1 ? [friends[0].address] : []));
+  const [partners, setPartners] = useState(had?.with.filter((a) => friends.some((f) => f.address === a)) ?? (first.length ? first : friends.length === 1 ? [friends[0].address] : []));
   const [busy, setBusy] = useState(false);
   const flip = <T,>(l: T[], x: T) => (l.includes(x) ? l.filter((y) => y !== x) : [...l, x]);
   const save = async (to: string[]) => {

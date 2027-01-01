@@ -81,6 +81,10 @@ export function duration(ms: number) {
   return m < 60 ? `${m} Min.` : `${Math.floor(m / 60)} Std.${m % 60 ? ` ${m % 60} Min.` : ""}`;
 }
 
+/** "3. Jan."; the year only where one could mix it up. */
+export const dateText = (ms: number, now = Date.now()) =>
+  new Date(ms).toLocaleDateString("de-DE", { day: "numeric", month: "short", ...(Math.abs(now - ms) < 330 * DAY ? {} : { year: "numeric" }) });
+
 export function dayName(day: string, today: string, long = false) {
   const n = daysBetween(today, day);
   if (n === 0) return "Heute";

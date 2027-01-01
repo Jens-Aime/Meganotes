@@ -252,6 +252,9 @@ export async function exportPdf(nb: Notebook, pages: Page[], heft?: Uint8Array):
   return out.save();
 }
 
+/** No character that a file system doesn't like. */
+export const fileName = (title: string, none = "Notizbuch") => (title || none).replace(/[\\/:*?"<>|]/g, "-");
+
 export function downloadBytes(bytes: Uint8Array, name: string, type = "application/pdf") {
   downloadBlob(new Blob([bytes as BlobPart], { type }), name);
 }

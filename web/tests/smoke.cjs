@@ -481,6 +481,18 @@ const tests = {
     await input(p, "pen", [["up", 3, 440, 300]]);
     await stylus([["end", 440, 300]]);
     eq(await count(), 4, "doppelt geschrieben");
+    // the beginning was swallowed, only the movement arrives
+    await input(p, "pen", [["move", 8, 300, 360], ["move", 8, 330, 362], ["move", 8, 360, 360], ["up", 8, 360, 360]]);
+    eq(await count(), 5, "Strich ohne gemeldeten Anfang fehlt");
+    // neither a straggler after the end nor a pencil above the glass writes
+    await input(p, "pen", [["move", 8, 362, 360]]);
+    await p.evaluate(() => {
+      const el = document.querySelectorAll(".canvas-host canvas")[1];
+      const b = el.getBoundingClientRect();
+      for (let i = 0; i < 5; i++) el.dispatchEvent(new PointerEvent("pointermove", { pointerId: 9, pointerType: "pen", buttons: 0, clientX: b.left + 300 + i * 20, clientY: b.top + 420, bubbles: true }));
+    });
+    await input(p, "pen", [["up", 9, 380, 420]]);
+    eq(await count(), 5, "schreibt, ohne aufzusetzen");
 
     // The hand beside the sheet: taken from Safari also between two letters, but buttons can be tapped.
     const beside = (sel, r, wait = 0) =>
@@ -3171,8 +3183,11 @@ z.close()`;
     await p.keyboard.press("PageUp");
     eq(await at(), 3, "Taste zurück");
     await p.keyboard.press("PageDown");
-    await p.keyboard.press("PageDown");
     eq(await at(), 4, "Taste weiter");
+    await p.keyboard.press("PageDown");
+    eq(await at(), 5, "Taste zur leeren Seite");
+    await p.keyboard.press("PageUp");
+    eq(await at(), 4, "und zurück");
     await p.keyboard.press("Control+a");
     eq(await p.evaluate(() => window.__engine.selection?.ids.size), 1, "alles auswählen");
   },
@@ -3861,7 +3876,7 @@ z.close()`;
     await p.fill("input[placeholder=Suchen]", "zwischenwert");
     await p.click(".hit:has-text('Seite 137')");
     await inEditor(p);
-    await p.waitForFunction(() => document.querySelector(".page-pill span")?.textContent.replace(/\s/g, "") === "137/200", null, { timeout: 4000 });
+    await p.waitForFunction(() => document.querySelector(".page-pill span")?.textContent.replace(/\s/g, "") === "137/201", null, { timeout: 4000 });
   },
 
   async "PDF einfügen, Seite löschen und zurückholen"(p) {
@@ -4067,7 +4082,7 @@ z.close()`;
     await pen(2);
     await p.waitForTimeout(1200);
     eq(await state(), { pages: [1, 2, 1], spare: "grid 0", nb: 3, stored: 3, same: true }, "weitergeschrieben");
-    ok((await pill()) === "3/3", "Anzeige: " + (await pill()));
+    ok((await pill()) === "3/4", "Anzeige: " + (await pill()));
     ok((await p.locator(".page-item").count()) === 4, "Seitenleiste zeigt die wartende Seite nicht");
     // look at the empty one, choose other paper for it: now it counts
     await p.click("[aria-label='Nächste leere Seite']");
@@ -4136,6 +4151,167 @@ z.close()`;
     await p.waitForSelector("text=Altes Modell");
     await p.waitForSelector("text=1 Heft");
     ok((await p.locator("text=/Modul/").count()) === 0, "alte Module heißen noch so");
+  },
+
+  async "Seitenanzeige: hinter dem Strich stehen immer alle Blätter, auch das leere am Ende"(p) {
+    await newNotebook(p, "Zählen", "Liniert");
+    const pill = (want, msg) =>
+      p.waitForFunction((w) => document.querySelector(".page-pill span").textContent.replace(/\s/g, "") === w, want, { timeout: 4000 }).catch(async () => ok(false, `${msg}: ${await p.textContent(".page-pill span")} statt ${want}`));
+    const write = async (i) => {
+      await p.evaluate((i) => window.__engine.scrollToPage(i), i);
+      await p.waitForTimeout(80);
+      const r = await p.evaluate((i) => window.__engine.pageScreenRect([...window.__engine.pages, window.__engine.spare][i].id), i);
+      await drag(p, line(r.x + 120, r.y + 90, r.x + 260, r.y + 120));
+    };
+    await pill("1/2", "neues Heft");
+    await write(0);
+    await write(1);
+    await pill("2/3", "zwei beschrieben");
+    // just looking never changes how many there are
+    await p.mouse.move(590, 500);
+    const wheel = async (d) => {
+      for (let i = 0; i < 14; i++) await p.mouse.wheel(0, d);
+      await p.waitForTimeout(150);
+    };
+    await wheel(400);
+    await pill("3/3", "ganz unten");
+    await p.evaluate(() => window.__engine.scrollToPage(1));
+    await pill("2/3", "zurück auf der zweiten");
+    await wheel(-400);
+    await pill("1/3", "ganz oben");
+    // the arrow keys reach the empty one, too
+    await p.keyboard.press("PageDown");
+    await pill("2/3", "Taste");
+    await p.keyboard.press("PageDown");
+    await pill("3/3", "Taste zur leeren Seite");
+    await write(2);
+    await pill("3/4", "letzte Seite beschrieben");
+    // the teacher's bar says the same
+    await p.click("[aria-label=Lehrermodus]");
+    ok(/3\s*\/\s*4/.test(await p.textContent(".teacher-bar")), "Lehrerleiste: " + (await p.textContent(".teacher-bar")));
+    await p.click("text=Beenden");
+    // without the empty one there are only three
+    await p.click("[aria-label=Lesemodus]");
+    await pill("3/3", "Lesemodus");
+  },
+
+  async "Die Seite bleibt dieselbe, wenn das Fenster schmaler wird oder mehrere Seiten hineinpassen"(p) {
+    await newNotebook(p, "Stehen bleiben");
+    for (const i of [0, 1, 2]) {
+      await p.evaluate((i) => window.__engine.scrollToPage(i), i);
+      await p.waitForTimeout(60);
+      const r = await p.evaluate((i) => window.__engine.pageScreenRect([...window.__engine.pages, window.__engine.spare][i].id), i);
+      await drag(p, line(r.x + 120, r.y + 90, r.x + 260, r.y + 120));
+    }
+    const at = () => p.evaluate(() => window.__engine.currentIndex());
+    await p.evaluate(() => window.__engine.scrollToPage(1));
+    eq(await at(), 1, "angesprungen");
+    for (const [w, h] of [[390, 800], [1180, 820], [820, 1180], [390, 800]]) {
+      await p.setViewportSize({ width: w, height: h });
+      await p.waitForTimeout(250);
+      eq(await at(), 1, `bei ${w} x ${h}`);
+    }
+    await p.click("[aria-label=Seitenübersicht]");
+    await p.waitForTimeout(350);
+    eq(await at(), 1, "Seitenübersicht offen");
+    eq(await p.evaluate(() => [...document.querySelectorAll(".page-pill span")].map((x) => x.textContent.replace(/\s/g, ""))), ["2/4"], "Anzeige");
+  },
+
+  async "Tasten wirken nur auf das oberste Fenster"(p) {
+    await newNotebook(p, "Tasten");
+    await drag(p, line(300, 200, 500, 260));
+    await p.click("[aria-label=Lasso]");
+    await p.keyboard.press("Control+a");
+    await p.waitForFunction(() => window.__engine.selection);
+    const ink = () => p.evaluate(() => window.__engine.pages[0].strokes.length);
+    await p.click("[aria-label=Mehr]");
+    await p.keyboard.press("Backspace");
+    eq(await ink(), 1, "unter dem Menü gelöscht");
+    await p.click(".menu >> text=Lernmethoden");
+    await p.waitForSelector(".dialog");
+    await p.keyboard.press("Delete");
+    await p.keyboard.press("Control+z");
+    eq(await ink(), 1, "unter dem Fenster gelöscht");
+    await p.click(".dialog >> text=Fertig");
+    // one Escape, one window
+    await p.click(".page-sidebar >> text=Übersicht").catch(async () => (await p.click("[aria-label=Seitenübersicht]"), await p.click(".page-sidebar >> text=Übersicht")));
+    await p.click(".grid-head >> text=Auswählen");
+    await p.click(".grid-page");
+    await p.click(".grid-bar >> text=Teilen");
+    await p.waitForSelector(".menu");
+    await p.keyboard.press("Escape");
+    await p.waitForFunction(() => !document.querySelector(".menu"));
+    ok(await p.locator(".grid-view").count(), "Escape schließt Menü und Übersicht zugleich");
+    await p.keyboard.press("Escape");
+    await p.waitForFunction(() => !document.querySelector(".grid-view"));
+  },
+
+  async "Der Rechner bleibt im Bild, auch wenn das iPad gedreht wird"(p) {
+    await newNotebook(p, "Drehen");
+    await p.click("[aria-label=Einfügen]");
+    await p.click(".menu >> text=Rechner");
+    const box = () => p.evaluate(() => (({ left, top, right }) => ({ left, top, right }))(document.querySelector(".calc").getBoundingClientRect()));
+    const head = await p.locator(".calc header .spacer").boundingBox();
+    const from = [head.x + head.width / 2, head.y + 10];
+    await stroke(p, [from, [1160, 500], [1175, 790]]);
+    ok((await box()).left > 700, "lässt sich nicht verschieben: " + JSON.stringify(await box()));
+    await p.setViewportSize({ width: 700, height: 560 });
+    await p.waitForTimeout(200);
+    const b = await box();
+    ok(b.left >= 0 && b.right <= 700 && b.top < 505, "nicht mehr im Bild: " + JSON.stringify(b));
+  },
+
+  async "Bibliothek: Kleinigkeiten in Karten und Menüs"(p) {
+    await newNotebook(p, "Alt");
+    await library(p);
+    const put = (store, rows) =>
+      p.evaluate(
+        async ([store, rows]) => {
+          const d = await new Promise((r) => (indexedDB.open("meganotes").onsuccess = (e) => r(e.target.result)));
+          const s = d.transaction(store, "readwrite").objectStore(store);
+          const all = await new Promise((r) => (s.getAll().onsuccess = (e) => r(e.target.result)));
+          const ago = (n) => Date.now() - n * 86400000;
+          for (const x of rows) {
+            const { days, binned, ...rest } = x;
+            await new Promise((r) => (s.put({ ...all[0], ...rest, ...(days ? { createdAt: ago(days), updatedAt: ago(days) } : {}), ...(binned ? { trashedAt: ago(binned) } : {}) }).onsuccess = r));
+          }
+          d.close();
+        },
+        [store, rows],
+      );
+    await put("notebooks", [{ days: 20 }, { id: "x", title: "Fast weg", binned: 29.5 }, { id: "y", title: "Lange her", days: 500 }]);
+    await put("folders", [{ id: "o", name: "Einziger", createdAt: 1, parentId: null }]);
+    await p.reload();
+    await p.waitForSelector("text=Einziger");
+    // a date needs its year only where one could mix it up; otherwise the number of pages has no room
+    const meta = (t) => p.locator(".nb-card", { hasText: t }).locator(".nb-date").textContent();
+    ok(!/20\d\d/.test(await meta("Alt")) && (await meta("Alt")).includes("1 Seite"), "Datum: " + (await meta("Alt")));
+    ok(/20\d\d/.test(await meta("Lange her")), "Jahr fehlt: " + (await meta("Lange her")));
+    // a folder that can't go anywhere doesn't offer it
+    await p.click("[aria-label=Ordner-Optionen]");
+    ok((await p.locator(".menu >> text=Umbenennen").count()) === 1 && !(await p.locator(".menu >> text=Verschieben nach").count()), "leeres Menü zum Verschieben");
+    await p.keyboard.press("Escape");
+    // straight to what one wants to do
+    await p.click("text=Jetzt sichern");
+    await p.waitForFunction(() => {
+      const r = [...document.querySelectorAll(".dialog h3")].find((x) => x.textContent === "Sicherung")?.getBoundingClientRect();
+      return r && r.top > 0 && r.bottom < innerHeight;
+    });
+    await p.keyboard.press("Escape");
+    await p.click("text=/Papierkorb \\(1\\)/");
+    ok((await meta("Fast weg")) === "wird in 1 Tag gelöscht", "Einzahl: " + (await meta("Fast weg")));
+  },
+
+  async "Lernuhr: kurze Zeiten gehen in Einerschritten"(p) {
+    await p.click("[aria-label=Lernuhr]");
+    await p.click(".clock-pop >> text=Eigener");
+    const rest = () => p.locator(".clock-pop .stepper", { hasText: "Pause" }).locator("b").textContent();
+    eq(await rest(), "5", "am Anfang");
+    await p.click("[aria-label='Pause kürzer']");
+    eq(await rest(), "4", "kürzer");
+    await p.click("[aria-label='Pause länger']");
+    await p.click("[aria-label='Pause länger']");
+    eq(await rest(), "10", "länger");
   },
 
   async "Startet nach dem ersten Besuch ohne Internet"(p, b) {
