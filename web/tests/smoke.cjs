@@ -445,6 +445,66 @@ const tests = {
     ok((await view()) !== v, "Finger scrollt nicht mehr");
   },
 
+  async "Hand liegt auf, Safari meldet den Stift nicht: der Buchstabe erscheint trotzdem"(p) {
+    await newNotebook(p);
+    await p.waitForTimeout(300);
+    const count = async () => (await page0(p)).s.length;
+    // like Safari: the pencil only as a touch, not as a pointer
+    const stylus = (steps) =>
+      p.evaluate(
+        ([steps]) => {
+          const el = document.querySelectorAll(".canvas-host canvas")[1];
+          const b = el.getBoundingClientRect();
+          for (const [type, x, y] of steps) {
+            const t = { identifier: 9, target: el, clientX: b.left + x, clientY: b.top + y, force: 0.4, touchType: "stylus" };
+            el.dispatchEvent(Object.assign(new Event("touch" + type, { bubbles: true, cancelable: true }), { changedTouches: [t] }));
+          }
+        },
+        [steps],
+      );
+    await input(p, "touch", [["down", 50, 600, 600]], 45); // the hand
+    await drag(p, line(200, 300, 260, 300));
+    eq(await count(), 1, "normaler Strich");
+    const o = Array.from({ length: 21 }, (_, i) => [300 + 14 * Math.cos(i * 0.314), 300 + 14 * Math.sin(i * 0.314)]);
+    await stylus([["start", ...o[0]], ...o.slice(1).map((q) => ["move", ...q]), ["end", ...o.at(-1)]]);
+    let s = (await page0(p)).s;
+    eq(s.length, 2, "das O fehlt");
+    ok(s[1].points.length > 15, `vom O sind nur ${s[1].points.length} Punkte da`);
+    // a dot, which never moves
+    await stylus([["start", 340, 280], ["end", 340, 280]]);
+    eq(await count(), 3, "der i-Punkt fehlt");
+    // reported both ways, as usual: written once, and normal writing goes on
+    await input(p, "pen", [["down", 3, 400, 300]]);
+    await stylus([["start", 400, 300]]);
+    await input(p, "pen", [["move", 3, 430, 300]]);
+    await stylus([["move", 430, 300]]);
+    await input(p, "pen", [["up", 3, 440, 300]]);
+    await stylus([["end", 440, 300]]);
+    eq(await count(), 4, "doppelt geschrieben");
+
+    // The hand beside the sheet: taken from Safari also between two letters, but buttons can be tapped.
+    const beside = (sel, r, wait = 0) =>
+      p.evaluate(
+        async ([sel, r, wait]) => {
+          const el = document.querySelectorAll(".canvas-host canvas")[1];
+          const b = el.getBoundingClientRect();
+          const pen = (type, x) => el.dispatchEvent(new PointerEvent("pointer" + type, { pointerId: 3, pointerType: "pen", pressure: 0.5, buttons: type === "up" ? 0 : 1, clientX: b.left + x, clientY: b.top + 400, bubbles: true }));
+          for (const [t, x] of [["down", 200], ["move", 220], ["move", 240], ["up", 240]]) pen(t, x);
+          await new Promise((ok) => setTimeout(ok, wait));
+          const t = { identifier: 7, clientX: b.left + 300, clientY: b.top + 480, radiusX: r, radiusY: r };
+          const e = Object.assign(new Event("touchstart", { bubbles: true, cancelable: true }), { changedTouches: [t] });
+          document.querySelector(sel).dispatchEvent(e);
+          return e.defaultPrevented;
+        },
+        [sel, r, wait],
+      );
+    eq(await beside("[aria-label=Mehr]", 12, 50), true, "Hand gleich nach dem Strich");
+    eq(await beside("body", 12, 500), true, "Hand neben dem Blatt zwischen zwei Buchstaben");
+    eq(await beside("[aria-label=Mehr]", 50, 500), true, "Handballen auf einem Knopf");
+    eq(await beside("[aria-label=Mehr]", 12, 500), false, "Finger kann keinen Knopf mehr antippen");
+    eq(await beside("body", 12, 1700), false, "längst nicht mehr am Schreiben");
+  },
+
   async "Neue Version kommt von selbst an"(p) {
     let app = "";
     await p.route("**/api/status", async (r) => {

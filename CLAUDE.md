@@ -27,7 +27,7 @@ Noch nicht gebaut: Video im Lernraum. Technisch dieselbe direkte Verbindung wie 
 - „Vertrieb“ erfindet keine Nutzerzahlen oder Bewertungen und schreibt niemanden an, ohne dass der Nutzer es freigibt.
 - Ist unklar, welcher Thread das ist: nachfragen und bis dahin nichts am Code ändern.
 
-## Offen (Stand 25.12.2026, 0.62)
+## Offen (Stand 01.01.2027, 0.63)
 
 Nicht nebenbei beheben, erst wenn der Nutzer es in „Bauen“ beauftragt:
 
@@ -102,6 +102,7 @@ Jede Fehlerbehebung bekommt einen Test. Tests nie überspringen oder abschwäche
 - **IndexedDB:** nie `tx.commit()` von Hand. `track.ts` hängt an jeder Transaktion und merkt Änderungen für den Abgleich vor.
 - **Abgleich:** Antwort des Servers verloren, zwei Fenster offen, gleichzeitig gelöscht und bearbeitet: Hier gingen Striche verloren. Änderung schlägt Löschung. Nach Eingriffen `sync.cjs` ganz laufen lassen.
 - **Safari ist anders als Chrome:** `aspect-ratio` in Rastern sprengt Spalten, keine automatische Silbentrennung (`ui/syllables.ts`), Dateinamen ohne Leerzeichen, Speicher nur in einem Profil auf der Platte.
+- **Stift reagiert nicht, solange die Hand aufliegt** (vom Nutzer gemeldet, auf dem iPad nicht nachgestellt): Safari hält eine ruhende Hand neben dem Blatt wohl für einen langen Druck, oder meldet den Stift nur als Berührung. `guard` und `missedPen` in `engine.ts` fangen beides ab. Hilft das nicht: Einstellungen, ganz unten, „Stift-Protokoll kopieren“. „verpasst“ und „Hand daneben“ zeigen, was gegriffen hat.
 - **Alte Fassung getestet:** Bei einem Typfehler bleibt das alte `dist/` stehen, und der Server liefert Altes aus dem Speicher.
 - **Zeitgeber, die immer neu gestellt werden:** Meldungen an Freunde kamen nie an, weil jedes Ereignis die Wartezeit neu begann. Der frühere Termin muss gelten.
 - **Tests, die mit der Uhr wetten:** auf einen Zustand warten, nicht auf Millisekunden. Im gemeinsamen Testserver braucht jeder Test eigene Benutzernamen.
