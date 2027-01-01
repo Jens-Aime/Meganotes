@@ -619,7 +619,8 @@ const tests = {
     await p.waitForFunction((n) => document.querySelector(".beside-page")?.textContent === `${n} / 200`, n);
     await p.click("[aria-label='Hefte tauschen']");
     await p.waitForFunction(() => window.__engine?.pages.length === 200);
-    ok((await p.textContent(".beside-title")) === "Mitschrift", "nicht getauscht");
+    // (the two notebooks load one after the other)
+    await p.waitForFunction(() => document.querySelector(".beside-title")?.textContent === "Mitschrift").catch(() => ok(false, "nicht getauscht"));
     await p.waitForFunction((n) => document.querySelector(".page-pill span").textContent.startsWith(n + " /"), n);
     await p.click("[aria-label='Heft daneben schließen']");
     ok((await p.locator(".beside").count()) === 0, "schließt nicht");
