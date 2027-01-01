@@ -5,6 +5,7 @@ import type { Card } from "../model/types";
 import { addCards, deleteCard, listCards, changeCard } from "../model/cards";
 import { onRemoteChanges } from "../model/db";
 import { listText, parseList } from "../model/quiz";
+import { dateText } from "../model/study";
 import { languageOf, setLanguage } from "../model/voice";
 import { Picture } from "./CardSide";
 import { Dialog, Menu } from "./Menu";
@@ -142,7 +143,7 @@ export function CardsDialog({ notebookId, notebookIds, title, onClose }: { noteb
                     <b><Rich text={c.front || (c.cover ? "Lückenkarte" : "Bild aus dem Heft")} size={16} max={300} /></b>
                     {!c.cover && <span><Rich text={c.back || "Bild aus dem Heft"} size={15} max={300} /></span>}
                   </button>
-                  <i>{c.due <= Date.now() ? "fällig" : new Date(c.due).toLocaleDateString("de-DE", { day: "numeric", month: "short" })}</i>
+                  <i>{c.due <= Date.now() ? "fällig" : dateText(c.due)}</i>
                   <button
                     className="icon-btn small"
                     aria-label="Karte löschen"

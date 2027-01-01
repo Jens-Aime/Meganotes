@@ -4,7 +4,7 @@ import { tellFriend, useFriends, type Friend } from "../model/friends";
 import { makeHeft, packHeft, wasSent } from "../model/heft";
 import { deleteLink, linkFor, sendLink, sentLinks, showLinkCode, SignInNeeded, type SentLink } from "../model/links";
 import type { Notebook } from "../model/types";
-import { downloadBytes, exportPdf } from "../pdf/export";
+import { downloadBytes, exportPdf, fileName } from "../pdf/export";
 import { SignIn } from "../tutor/SignIn";
 import { refreshAccount, useAccount } from "../tutor/account";
 import { Avatar } from "./Friends";
@@ -90,7 +90,7 @@ export function SendDialog({ notebookId, onClose, onFriends }: { notebookId: str
       const h = await makeHeft(notebookId);
       const bytes = await exportPdf(h.notebook, h.pages, await packHeft(h));
       await wasSent(h);
-      downloadBytes(bytes, `${(h.notebook.title || "Heft").replace(/[\\/:*?"<>|]/g, "-")}.pdf`);
+      downloadBytes(bytes, `${fileName(h.notebook.title, "Heft")}.pdf`);
       onClose();
     });
   // signed in just now: go on with what was wanted

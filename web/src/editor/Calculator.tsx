@@ -92,16 +92,17 @@ export function Calculator({ onClose, onPlace }: { onClose: () => void; onPlace:
       ref={box}
       className="calc"
       aria-label="Rechner"
-      style={{ left: at.x, top: at.y }}
+      // never beside the desk, also after the iPad was turned or the page overview opened
+      style={{ left: `max(0px, min(${at.x}px, calc(100% - 316px)))`, top: `max(0px, min(${at.y}px, calc(100% - 60px)))` }}
       onPointerDown={(e) => e.stopPropagation()}
     >
       <header
         onPointerDown={(e) => {
           if ((e.target as HTMLElement).closest("button")) return;
           const el = e.currentTarget;
-          const dx = e.clientX - at.x, dy = e.clientY - at.y;
           const room = box.current!.parentElement!.getBoundingClientRect();
           const me = box.current!.getBoundingClientRect();
+          const dx = e.clientX - (me.left - room.left), dy = e.clientY - (me.top - room.top);
           el.setPointerCapture(e.pointerId);
           el.onpointermove = (m) => setAt((place = { x: Math.max(0, Math.min(room.width - me.width, m.clientX - dx)), y: Math.max(0, Math.min(room.height - 60, m.clientY - dy)) }));
           el.onpointerup = el.onpointercancel = () => (el.onpointermove = null);

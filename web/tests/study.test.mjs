@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { addDays, byDay, byFolder, dayOf, daysBetween, duration, level, parseDay, streak } from "../src/model/study.ts";
+import { addDays, byDay, byFolder, dateText, dayOf, daysBetween, duration, level, parseDay, streak } from "../src/model/study.ts";
 
 const T = "2026-03-30"; // the clocks change on the 29th
 const MIN = 60_000;
@@ -43,4 +43,11 @@ test("Zeit je Fach und lesbare Dauer", () => {
   const p = (folderId, m) => ({ folderId, notebookId: null, ms: m * MIN });
   assert.deepEqual(byFolder([{ id: "a", kind: "focus", at: 0, ms: 0, parts: [p("a", 5), p("b", 20)] }, { id: "b", kind: "focus", at: 0, ms: 0, parts: [p("a", 30)] }]), [["a", 35 * MIN], ["b", 20 * MIN]]);
   assert.deepEqual([duration(0), duration(59.6 * MIN), duration(75 * MIN), duration(120 * MIN)], ["0 Min.", "1 Std.", "1 Std. 15 Min.", "2 Std."]);
+});
+
+test("Datum: das Jahr nur, wenn man es sonst verwechseln könnte", () => {
+  const now = new Date(2027, 0, 1, 12).getTime();
+  assert.equal(dateText(new Date(2026, 11, 31, 12).getTime(), now), "31. Dez.");
+  assert.equal(dateText(new Date(2026, 1, 20, 12).getTime(), now), "20. Feb.");
+  assert.match(dateText(new Date(2025, 11, 31, 12).getTime(), now), /2025$/);
 });

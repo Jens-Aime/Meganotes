@@ -165,7 +165,6 @@ function PickBook({ notebooks, onClose }: { notebooks: Notebook[]; onClose: () =
       <div className="pick-books">
         {[...notebooks]
           .sort((a, b) => b.updatedAt - a.updatedAt)
-          .slice(0, 60)
           .map((n) => (
             <button key={n.id} disabled={!!busy} onClick={() => void show(n.id)}>
               <i style={{ background: n.cover }} />

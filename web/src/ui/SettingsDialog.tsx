@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { createBackup, lastBackup, markBackup, restoreBackup } from "../model/backup";
 import { downloadBlob } from "../pdf/export";
+import { isoDay } from "../model/study";
 import { takeout } from "../model/takeout";
 import { HINT_LEVELS, MODELS, OPEN_MODELS, updateSettings, useSettings } from "../model/settings";
 import { refreshAccount, signOut, useAccount } from "../tutor/account";
@@ -20,7 +21,11 @@ const size = (n: number) =>
 
 const installed = matchMedia("(display-mode: standalone)").matches || !!(navigator as Navigator & { standalone?: boolean }).standalone;
 
-export function SettingsDialog({ onClose }: { onClose: () => void }) {
+export function SettingsDialog({ at, onClose }: { at?: "backup"; onClose: () => void }) {
+  const backupRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (at === "backup") backupRef.current?.scrollIntoView({ block: "start" });
+  }, [at]);
   const s = useSettings();
   const [key, setKey] = useState(s.apiKey);
   const [orKey, setOrKey] = useState(s.openrouterKey);
@@ -295,7 +300,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
         </label>
       </section>
 
-      <section className="settings-section">
+      <section className="settings-section" ref={backupRef}>
         <h3>Sicherung</h3>
         <p className="hint">
           Auch mit Geräte-Abgleich wichtig: Was du löschst, verschwindet auf allen Geräten.
@@ -307,7 +312,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
             <button
               className="btn primary"
               onClick={() => {
-                downloadBlob(backup, `Meganotes-Sicherung-${new Date().toISOString().slice(0, 10)}.meganotes`);
+                downloadBlob(backup, `Meganotes-Sicherung-${isoDay(new Date())}.meganotes`);
                 markBackup();
                 setBackup(null);
               }}
@@ -339,7 +344,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
             <button
               className="btn primary"
               onClick={() => {
-                downloadBlob(pdfs, `Meganotes-PDFs-${new Date().toISOString().slice(0, 10)}.zip`);
+                downloadBlob(pdfs, `Meganotes-PDFs-${isoDay(new Date())}.zip`);
                 setPdfs(null);
               }}
             >

@@ -5180,6 +5180,12 @@ body:has(.grid-bar, .teacher-bar, .player) .toast {
 .btn.danger {
   color: var(--danger);
 }
+.menu-up svg {
+  transform: rotate(90deg);
+}
+.menu-down svg {
+  transform: rotate(-90deg);
+}
 .menu-color {
   display: block;
   width: 17px;

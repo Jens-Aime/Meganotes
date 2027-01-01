@@ -27,7 +27,7 @@ Noch nicht gebaut: Video im Lernraum. Technisch dieselbe direkte Verbindung wie 
 - „Vertrieb“ erfindet keine Nutzerzahlen oder Bewertungen und schreibt niemanden an, ohne dass der Nutzer es freigibt.
 - Ist unklar, welcher Thread das ist: nachfragen und bis dahin nichts am Code ändern.
 
-## Offen (Stand 01.01.2027, 0.63)
+## Offen (Stand 01.01.2027, 0.64)
 
 Nicht nebenbei beheben, erst wenn der Nutzer es in „Bauen“ beauftragt:
 
@@ -90,7 +90,7 @@ Jede Fehlerbehebung bekommt einen Test. Tests nie überspringen oder abschwäche
 - **Genau eine Maschine auf fly.io:** Die Daten liegen auf einem Volume. 256 MB, höchstens 400 offene Live-Verbindungen, nie mit großem Ansturm getestet.
 - **Server ohne Pakete:** kleiner, weniger Angriffsfläche. Strenge CSP: keine Inline-Skripte.
 - **Eigener KI-Schlüssel oder Server-Schlüssel:** Anmeldung mit einem claude.ai-Konto ist für fremde Apps nicht möglich.
-- **Oberfläche:** keine erklärenden Hinweissätze, wenige Werkzeuge in der Leiste, Fenster schließen nur über Abbrechen oder Fertig, auch für Kinder einfach. Nur Ordner, keine Module. Die nächste leere Seite wartet immer schon.
+- **Oberfläche:** keine erklärenden Hinweissätze, wenige Werkzeuge in der Leiste, Fenster schließen nur über Abbrechen oder Fertig, auch für Kinder einfach. Nur Ordner, keine Module. Die nächste leere Seite wartet immer schon. Die Seitenanzeige zählt sie mit („1 / 3“), die Gesamtzahl ändert sich also nie durch Blättern.
 - **Freunde sehen, wer lernt:** wer in einem Lernraum sitzt oder die Lernuhr laufen hat, mit Fach und Uhr, nur für Freunde, ohne Namen des Raums, unter „Freunde“ abschaltbar. Ein Nein bleibt still, der andere erfährt es nicht.
 - **Sprechen geht direkt von Gerät zu Gerät (WebRTC):** kostet nichts und läuft nicht über unseren Server. Höchstens 6 Leute. Ein STUN-Server von Cloudflare sagt dem Gerät seine IP-Adresse. Ohne TURN-Server klappt es in manchen Netzen nicht, etwa Mobilfunk oder Schule. Nie auf echten Geräten geprüft.
 - **Die Kamera geht erst an, wenn jemand auf „QR-Code scannen“ tippt.** Benutzernamen gehen immer ohne sie.
@@ -102,7 +102,7 @@ Jede Fehlerbehebung bekommt einen Test. Tests nie überspringen oder abschwäche
 - **IndexedDB:** nie `tx.commit()` von Hand. `track.ts` hängt an jeder Transaktion und merkt Änderungen für den Abgleich vor.
 - **Abgleich:** Antwort des Servers verloren, zwei Fenster offen, gleichzeitig gelöscht und bearbeitet: Hier gingen Striche verloren. Änderung schlägt Löschung. Nach Eingriffen `sync.cjs` ganz laufen lassen.
 - **Safari ist anders als Chrome:** `aspect-ratio` in Rastern sprengt Spalten, keine automatische Silbentrennung (`ui/syllables.ts`), Dateinamen ohne Leerzeichen, Speicher nur in einem Profil auf der Platte.
-- **Stift reagiert nicht, solange die Hand aufliegt** (vom Nutzer gemeldet, auf dem iPad nicht nachgestellt): Safari hält eine ruhende Hand neben dem Blatt wohl für einen langen Druck, oder meldet den Stift nur als Berührung. `guard` und `missedPen` in `engine.ts` fangen beides ab. Hilft das nicht: Einstellungen, ganz unten, „Stift-Protokoll kopieren“. „verpasst“ und „Hand daneben“ zeigen, was gegriffen hat.
+- **Stift reagiert nicht, solange die Hand aufliegt** (vom Nutzer gemeldet, auf dem iPad nicht nachgestellt): Safari hält eine ruhende Hand neben dem Blatt wohl für einen langen Druck, oder meldet den Stift nur als Berührung. `guard` und `missedPen` in `engine.ts` fangen beides ab. Hilft das nicht: Einstellungen, ganz unten, „Stift-Protokoll kopieren“. „verpasst“, „ohne Anfang“ und „Hand daneben“ zeigen, was gegriffen hat. Zwei Protokolle mit 0.63 zeigen den Rest: Solange Safari eine Berührung der Hand meldet (schmal, rund 42 px, also nicht als Handballen erkannt), kommt vom Stift gar nichts an, weder Zeiger noch Berührung. Safari nimmt wohl immer nur eins von beiden an. Das kann eine Webseite nicht auffangen, eine native App vermutlich schon.
 - **Alte Fassung getestet:** Bei einem Typfehler bleibt das alte `dist/` stehen, und der Server liefert Altes aus dem Speicher.
 - **Zeitgeber, die immer neu gestellt werden:** Meldungen an Freunde kamen nie an, weil jedes Ereignis die Wartezeit neu begann. Der frühere Termin muss gelten.
 - **Tests, die mit der Uhr wetten:** auf einen Zustand warten, nicht auf Millisekunden. Im gemeinsamen Testserver braucht jeder Test eigene Benutzernamen.
@@ -113,4 +113,6 @@ Jede Fehlerbehebung bekommt einen Test. Tests nie überspringen oder abschwäche
 - **„Lesbar auf dem Server“:** Nach Wörtern mit drei Buchstaben nicht suchen, die stehen zufällig auch in verschlüsselten Daten.
 - **Verbindungen in Tests:** Antworten von `fetch` aufheben. Wirft Node sie weg, schließt es die Verbindung irgendwann, und Zählungen stimmen nicht mehr.
 - **Knöpfe unter anderem:** Meldungen und Leisten lagen über Knöpfen, lange Titel brachen um. `rundgang.cjs` findet das.
+- **Aktuelle Seite:** Sie wurde allein aus der Lage auf dem Bildschirm geschätzt und sprang um, sobald sich die Breite änderte oder mehrere Seiten hineinpassten. `stay` in `engine.ts` merkt sich die angesteuerte Seite, bis jemand scrollt.
+- **Escape und Tasten:** Jedes Fenster hörte für sich, also gingen mehrere zugleich zu, und Löschen wirkte auf das Blatt darunter. Neue Fenster nehmen `useEscape` aus `ui/Menu.tsx`.
 - **CSS:** `--muted` gibt es nicht, es heißt `--text-2`.

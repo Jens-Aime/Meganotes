@@ -8,14 +8,35 @@ export interface MenuItem {
   onClick: () => void;
 }
 
+const layers: { close: () => void }[] = [];
+/** Escape closes one thing at a time: what was opened last. */
+export function useEscape(onClose: () => void) {
+  const mine = useRef({ close: onClose });
+  mine.current.close = onClose;
+  useEffect(() => {
+    const me = mine.current;
+    const key = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.defaultPrevented || layers[layers.length - 1] !== me) return;
+      e.preventDefault(); // the one below hears the same key
+      me.close();
+    };
+    layers.push(me);
+    window.addEventListener("keydown", key);
+    return () => {
+      layers.splice(layers.indexOf(me), 1);
+      window.removeEventListener("keydown", key);
+    };
+  }, []);
+}
+
 /** A small popover menu anchored to a rectangle (iPad-style). */
 export function Menu({ anchor, items, onClose }: { anchor: DOMRect; items: MenuItem[]; onClose: () => void }) {
   return (
     <Popover anchor={anchor} onClose={onClose}>
       <div className="menu">
-        {items.map((it) => (
+        {items.map((it, i) => (
           <button
-            key={it.label}
+            key={i} // two notebooks may have the same name
             className={"menu-item" + (it.danger ? " danger" : "")}
             onClick={() => {
               onClose();
@@ -58,11 +79,7 @@ export function Popover({
     setPos({ left, top });
   }, [anchor]);
 
-  useEffect(() => {
-    const k = (e: KeyboardEvent) => e.key === "Escape" && onClose();
-    window.addEventListener("keydown", k);
-    return () => window.removeEventListener("keydown", k);
-  }, [onClose]);
+  useEscape(onClose);
 
   return (
     <div className="popover-backdrop" onPointerDown={(e) => e.target === e.currentTarget && onClose()}>
@@ -75,11 +92,7 @@ export function Popover({
 
 /** Stays open when something beside it is tapped, so nothing typed is lost by accident. */
 export function Dialog({ title, onClose, children, footer, cancel = true, wide }: { cancel?: boolean; wide?: boolean; title: string; onClose: () => void; children: ReactNode; footer?: ReactNode }) {
-  useEffect(() => {
-    const k = (e: KeyboardEvent) => e.key === "Escape" && onClose();
-    window.addEventListener("keydown", k);
-    return () => window.removeEventListener("keydown", k);
-  }, [onClose]);
+  useEscape(onClose);
   return (
     <div className="dialog-backdrop">
       <div className={"dialog" + (wide ? " wide" : "")} role="dialog" aria-label={title}>

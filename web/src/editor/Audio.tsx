@@ -102,6 +102,7 @@ export function RecordingsDialog({
           items={[
             {
               label: "Umbenennen",
+              icon: <Icon.pen />,
               onClick: async () => {
                 const n = (await askText("Name der Aufnahme", menu.r.name))?.trim();
                 if (n) await renameRecording(menu.r, n);

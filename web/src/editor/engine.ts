@@ -289,6 +289,7 @@ export class NoteEngine {
   /** this contact of the pencil has been reported as a pointer, and where it began as a touch */
   private penSeen = false;
   private penDownAt = -1e9;
+  private penEnd = { id: -1, t: -1e9 };
   private penTouch: null | { clientX: number; clientY: number; timeStamp: number } = null;
   /** the page can be moved, but not zoomed */
   zoomLocked = false;
@@ -357,7 +358,7 @@ export class NoteEngine {
 
   /** Paper for the empty page that always waits at the end; null = none. Set by the editor. */
   spareFor: (pages: Page[]) => Page | null = () => null;
-  /** That page. It isn't part of `pages` (and is saved nowhere) until something is on it. */
+  /** That page. It isn't part of `pages` (and is saved nowhere) until something is on it, but everybody sees it: whoever counts pages counts it. */
   spare: Page | null = null;
   /** everything on the desk: the pages and the spare one */
   private sheets: Page[] = [];
@@ -391,10 +392,12 @@ export class NoteEngine {
   /** Put the new version of a page in its place; the spare page becomes a real one. */
   private replace(page: Page) {
     if (page.id === this.spare?.id) {
+      const here = this.currentPage()?.id;
       this.pages = [...this.pages, page];
       this.spare = null;
       this.refreshSheets();
       this.clampView();
+      this.stay(here); // the new page below must not change which one someone is on
       this.requestRender();
     } else {
       const i = this.pages.findIndex((p) => p.id === page.id);
@@ -610,6 +613,7 @@ export class NoteEngine {
   private resize() {
     const r = this.host.getBoundingClientRect();
     const here = this.currentIndex();
+    const page = this.sheets[here]?.id;
     const atFit = this.fitted && r.width > 0 && r.width !== this.vw && Math.abs(this.zoom / this.fitZoom() - 1) < 0.01;
     const top = -this.offY / this.zoom;
     this.dpr = Math.min(window.devicePixelRatio || 1, 3);
@@ -629,6 +633,7 @@ export class NoteEngine {
     }
     if (this.sideways) this.offX = this.range(here)[1];
     this.clampView();
+    this.stay(page);
     this.requestRender();
     this.drawOverlay();
   }
@@ -729,11 +734,12 @@ export class NoteEngine {
     if (!this.vw) return;
     const at = this.currentIndex();
     this.zoom = this.fitZoom();
-    const ci = !this.fitted ? 0 : this.sideways ? at : this.currentIndex();
+    const ci = this.fitted ? at : 0; // asked before the zoom changed
     this.fitted = true;
     if (this.sideways) this.offX = this.range(ci)[1];
     this.offY = PAD - (this.layout[ci]?.y ?? 0) * this.zoom;
     this.clampView();
+    this.stay(this.sheets[ci]?.id);
     this.requestRender();
     this.scheduleIdle();
   }
@@ -777,8 +783,16 @@ export class NoteEngine {
     this.offY = PAD - l.y * this.zoom;
     if (this.sideways) this.offX = this.range(index)[1];
     this.clampView();
+    this.stay(this.sheets[index].id);
     this.requestRender();
     this.scheduleIdle();
+  }
+
+  /** The page someone went to. It is the current one until the view moves, even if several fit on the screen. */
+  private aim: { id: string; y: number; offY: number; zoom: number } | null = null;
+  private stay(id: string | undefined) {
+    const l = this.layout[this.sheets.findIndex((p) => p.id === id)];
+    if (id && l) this.aim = { id, y: l.y, offY: this.offY, zoom: this.zoom };
   }
 
   /** Back to a view as it was: how far a page was scrolled, and how big. */
@@ -831,11 +845,20 @@ export class NoteEngine {
       const middle = (this.vw / 2 - this.offX) / this.zoom;
       return Math.max(0, Math.min(this.sheets.length - 1, Math.round((middle - this.docW / 2) / this.cell())));
     }
+    if (this.aim && this.aim.offY === this.offY && this.aim.zoom === this.zoom) {
+      const i = this.sheets.findIndex((p) => p.id === this.aim!.id);
+      if (i >= 0 && this.layout[i].y === this.aim.y) return i;
+    }
+    // scrolled to the very end: that is the last page, however short it is
+    const end = this.vh - this.docH * this.zoom - PAD * 3;
+    if (end < PAD && this.offY <= end + 1) return Math.max(0, this.sheets.length - 1);
     const cy = (this.vh * 0.4 - this.offY) / this.zoom;
     let best = 0;
     for (let i = 0; i < this.layout.length; i++) {
       if (this.layout[i].y <= cy) best = i;
     }
+    // pages so short that the one before is still there as a whole: then it is that one
+    while (best > 0 && this.layout[best - 1].y * this.zoom + this.offY >= 0) best--;
     return best;
   }
 
@@ -1899,7 +1922,8 @@ export class NoteEngine {
     const guard = (e: TouchEvent) => {
       const t = e.changedTouches[0] as (Touch & { touchType?: string }) | undefined;
       const target = e.target as Element;
-      if (!t || t.touchType === "stylus" || el.contains(target)) return;
+      if (!t || el.contains(target)) return;
+      if (t.touchType === "stylus") return this.note("daneben", { pointerType: "pen", pointerId: t.identifier });
       const since = performance.now() - this.penAt;
       const wide = Math.max(t.radiusX || 0, t.radiusY || 0) * 2;
       // between two letters, too; but a finger may tap a button at any time
@@ -1994,6 +2018,7 @@ export class NoteEngine {
     if (e.type === "touchstart") {
       // the pointer event, if there is one, has come just before this
       this.penSeen = (this.penDown || this.penLost) && performance.now() - this.penDownAt < 300;
+      if (!this.penSeen) this.note("nur Berührung", { pointerType: "pen", pointerId: pen.identifier });
       this.penTouch = { clientX: pen.clientX, clientY: pen.clientY, timeStamp: e.timeStamp };
     } else if (this.penTouch && !this.penSeen && e.type !== "touchcancel" && !this.reading && DRAWING.has(this.tools.tool)) {
       const like = { pointerId: RESCUED, pointerType: "pen", button: 0, buttons: 1, pressure: pen.force || 0.4, width: 1, height: 1, ...this.penTouch, preventDefault() {} } as unknown as PointerEvent;
@@ -2547,7 +2572,13 @@ export class NoteEngine {
       // (also when it only hovers above the screen: the hand is about to land)
       this.penAt = performance.now();
       this.penPos = p;
-      if (e.buttons && this.penLost && this.canTakeUp(p)) return this.onDown(e);
+      // Safari sometimes swallows the beginning, most of all while the hand lies there: then it starts here.
+      // (a straggler of the stroke that just ended is none)
+      const begins = !this.penDown && !(this.penEnd.id === e.pointerId && performance.now() - this.penEnd.t < 60);
+      if (e.buttons && (this.penLost || begins) && this.canTakeUp(p)) {
+        if (!this.penLost) this.note("ohne Anfang", e);
+        return this.onDown(e);
+      }
     }
     if (this.taping?.pointerId === e.pointerId) {
       const page = this.page(this.taping.pageId);
@@ -2695,6 +2726,7 @@ export class NoteEngine {
       this.penPos = p;
       this.penDown = false;
       this.penLost = cancelled;
+      this.penEnd = { id: e.pointerId, t: performance.now() };
     }
 
     if (this.shaping?.drag?.pointerId === e.pointerId) return this.dropHandle(cancelled);

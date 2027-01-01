@@ -53,6 +53,7 @@ export function Todos({ folders }: { folders: Folder[] }) {
       : []),
     {
       label: "Umbenennen",
+      icon: <Icon.pen />,
       onClick: async () => {
         const n = (await askText("Aufgabe", t.title))?.trim();
         if (n) void change("todos", t.id, (x) => ({ ...x, title: n.slice(0, 300) }));

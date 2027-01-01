@@ -59,7 +59,7 @@ function arrivedLink(): Arrival | null {
 
 export function App() {
   const [openId, setOpenId] = useState<string | null>(readHash);
-  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState<boolean | "backup">(false);
   const [arrival, setArrival] = useState<Arrival | null>(null);
 
   useEffect(() => {
@@ -125,7 +125,7 @@ export function App() {
       {openId ? (
         <Editor key={openId} notebookId={openId} onClose={close} onSwitch={switchTo} onOpenSettings={() => setSettingsOpen(true)} onFriends={() => setArrival({ tab: "me" })} />
       ) : (
-        <Library onOpen={open} onOpenSettings={() => setSettingsOpen(true)} onReceive={setArrival} />
+        <Library onOpen={open} onOpenSettings={(at) => setSettingsOpen(at ?? true)} onReceive={setArrival} />
       )}
       {arrival && (
         <ReceiveDialog
@@ -161,7 +161,7 @@ export function App() {
         </div>
       )}
       <Questions />
-      {settingsOpen && <SettingsDialog onClose={() => setSettingsOpen(false)} />}
+      {settingsOpen && <SettingsDialog at={settingsOpen === "backup" ? "backup" : undefined} onClose={() => setSettingsOpen(false)} />}
     </>
   );
 }

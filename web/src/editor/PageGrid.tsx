@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import type { Notebook, Page } from "../model/types";
-import { type Binned, emptyBin, listBin, listNotebooks, TRASH_DAYS } from "../model/db";
+import { type Binned, emptyBin, listBin, daysLeft, listNotebooks } from "../model/db";
 import { Thumb } from "../ui/Thumb";
 import { Icon } from "../ui/icons";
-import { Menu, type MenuItem } from "../ui/Menu";
+import { Menu, type MenuItem, useEscape } from "../ui/Menu";
 import { sure } from "../ui/ask";
 
 export interface PageGridActions {
@@ -51,11 +51,7 @@ export function PageGrid({
   useEffect(() => {
     currentRef.current?.scrollIntoView({ block: "center" });
   }, []);
-  useEffect(() => {
-    const k = (e: KeyboardEvent) => e.key === "Escape" && onClose();
-    window.addEventListener("keydown", k);
-    return () => window.removeEventListener("keydown", k);
-  }, [onClose]);
+  useEscape(onClose);
 
   const idx = pages.flatMap((p, i) => (picked.has(p.id) ? [i] : []));
   const none = !idx.length;
@@ -74,11 +70,11 @@ export function PageGrid({
     setPicked(s);
   };
   const copyMenu = async (rect: DOMRect) => {
-    const others = (await listNotebooks()).filter((n) => n.id !== notebookId && !n.trashedAt);
+    const others = (await listNotebooks()).filter((n) => n.id !== notebookId && !n.trashedAt).sort((a, b) => b.updatedAt - a.updatedAt);
     setMenu({
       rect,
       items: others.length
-        ? others.slice(0, 40).map((n) => ({ label: n.title, onClick: () => void actions.copyTo(idx, n).then(done) }))
+        ? others.map((n) => ({ label: n.title, onClick: () => void actions.copyTo(idx, n).then(done) }))
         : [{ label: "Es gibt noch kein anderes Heft", onClick: () => {} }],
     });
   };
@@ -150,7 +146,7 @@ export function PageGrid({
               }
             >
               <Thumb page={b.page} width={150} className="page-thumb" />
-              <span>noch {Math.max(1, Math.ceil(TRASH_DAYS - (Date.now() - b.at) / 86400000))} Tage</span>
+              <span>noch {daysLeft(b.at)} {daysLeft(b.at) === 1 ? "Tag" : "Tage"}</span>
             </button>
           ))}
       </div>

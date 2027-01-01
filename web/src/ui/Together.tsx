@@ -4,6 +4,7 @@ import { inviteFriend, useFriends, type Friend } from "../model/friends";
 import { SignInNeeded } from "../model/links";
 import { canPush, usePush, wants } from "../model/push";
 import { joinRoom, leaveRoom, NEWS_EVENT, peekRoom, PROBLEMS, roomLink, setPush, startRoom, useRooms, WRITING, type Here, type Invitation, type News, type Person, type RoomView } from "../model/rooms";
+import { dateText } from "../model/study";
 import type { Notebook } from "../model/types";
 import { SignIn } from "../tutor/SignIn";
 import { refreshAccount, useAccount } from "../tutor/account";
@@ -28,7 +29,7 @@ export function ago(t: number) {
   if (min < 1) return "gerade eben";
   if (min < 60) return `vor ${min} Min.`;
   if (min < 60 * 20) return `vor ${Math.round(min / 60)} Std.`;
-  return new Date(t).toLocaleDateString("de-DE", { day: "numeric", month: "short" });
+  return dateText(t);
 }
 
 /** Little faces of those who are there; they pulse while they write. */
