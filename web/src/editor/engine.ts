@@ -116,6 +116,8 @@ const PAD = 28; // px around the document
 const MAX_CACHE = 6;
 const DESK = "#e8e6e1";
 const DESK_DARK = "#1c1d20";
+/** what a finger taps beside the page, even right after writing */
+const TAPPABLE = "button, a, input, textarea, select, label, summary, [role], [contenteditable], [tabindex]";
 /** pointer id for a pencil taken over from the touch events */
 const RESCUED = -77;
 /** so close to an edge (screen pixels) the pencil follows it */
@@ -284,6 +286,10 @@ export class NoteEngine {
   private penDown = false;
   /** the pencil is on the screen but nothing is drawn (system cancelled it, or it started beside the page) */
   private penLost = false;
+  /** this contact of the pencil has been reported as a pointer, and where it began as a touch */
+  private penSeen = false;
+  private penDownAt = -1e9;
+  private penTouch: null | { clientX: number; clientY: number; timeStamp: number } = null;
   /** the page can be moved, but not zoomed */
   zoomLocked = false;
   private sideways = false;
@@ -1876,20 +1882,30 @@ export class NoteEngine {
     };
     const wheel = (e: WheelEvent) => this.onWheel(e);
     const prevent = (e: Event) => e.preventDefault();
-    const touch = (e: TouchEvent) => (e.preventDefault(), this.rescuePen(e));
+    const begin = (e: TouchEvent) => (e.preventDefault(), this.missedPen(e));
+    const touch = (e: TouchEvent) => (begin(e), this.rescuePen(e));
     el.addEventListener("pointerdown", down, opts);
     el.addEventListener("pointermove", move, opts);
     el.addEventListener("pointerup", up, opts);
     el.addEventListener("pointercancel", cancel, opts);
     el.addEventListener("pointerleave", leave);
     el.addEventListener("wheel", wheel, opts);
-    el.addEventListener("touchstart", prevent, opts);
+    el.addEventListener("touchstart", begin, opts);
     el.addEventListener("touchmove", touch, opts);
     el.addEventListener("touchend", touch, opts);
     el.addEventListener("touchcancel", touch, opts);
-    // the hand may also lie on the toolbar or the page list while writing
+    // The hand may also lie on the toolbar or the page list. Safari takes it for a long press there
+    // and keeps the pencil to itself until the hand is lifted, so such a touch is taken from it.
     const guard = (e: TouchEvent) => {
-      if (this.writing && !el.contains(e.target as Node) && (e.changedTouches[0] as Touch & { touchType?: string })?.touchType !== "stylus") e.preventDefault();
+      const t = e.changedTouches[0] as (Touch & { touchType?: string }) | undefined;
+      const target = e.target as Element;
+      if (!t || t.touchType === "stylus" || el.contains(target)) return;
+      const since = performance.now() - this.penAt;
+      const wide = Math.max(t.radiusX || 0, t.radiusY || 0) * 2;
+      // between two letters, too; but a finger may tap a button at any time
+      const hand = this.writing || since < PEN_BUSY || (since < PEN_RECENT && (wide > PALM || (nearHand(this.penPos, this.local(t).x, this.local(t).y) && !target.closest?.(TAPPABLE))));
+      this.note(hand ? "Hand daneben" : "daneben", { pointerType: "touch", pointerId: t.identifier, width: wide });
+      if (hand) e.preventDefault();
     };
     document.addEventListener("touchstart", guard, { capture: true, passive: false });
     el.addEventListener("gesturestart", prevent, opts);
@@ -1901,7 +1917,7 @@ export class NoteEngine {
       el.removeEventListener("pointercancel", cancel);
       el.removeEventListener("pointerleave", leave);
       el.removeEventListener("wheel", wheel);
-      el.removeEventListener("touchstart", prevent);
+      el.removeEventListener("touchstart", begin);
       el.removeEventListener("touchmove", touch);
       el.removeEventListener("touchend", touch);
       el.removeEventListener("touchcancel", touch);
@@ -1967,6 +1983,26 @@ export class NoteEngine {
     this.penLost = !ends;
   }
 
+  /**
+   * With the hand on the screen Safari sometimes doesn't report the pencil as a pointer at all, only
+   * as a touch. Then the letter is written from that; without this nothing appears until the hand is lifted.
+   */
+  private missedPen(e: TouchEvent) {
+    const pen = [...e.changedTouches].find((t) => (t as Touch & { touchType?: string }).touchType === "stylus");
+    if (!pen) return;
+    const ends = e.type === "touchend" || e.type === "touchcancel";
+    if (e.type === "touchstart") {
+      // the pointer event, if there is one, has come just before this
+      this.penSeen = (this.penDown || this.penLost) && performance.now() - this.penDownAt < 300;
+      this.penTouch = { clientX: pen.clientX, clientY: pen.clientY, timeStamp: e.timeStamp };
+    } else if (this.penTouch && !this.penSeen && e.type !== "touchcancel" && !this.reading && DRAWING.has(this.tools.tool)) {
+      const like = { pointerId: RESCUED, pointerType: "pen", button: 0, buttons: 1, pressure: pen.force || 0.4, width: 1, height: 1, ...this.penTouch, preventDefault() {} } as unknown as PointerEvent;
+      this.note("verpasst", like);
+      this.onDown(like);
+    }
+    if (ends) this.penTouch = null;
+  }
+
   /** A pencil already on the screen may start here (it slid onto the page, or was cancelled). */
   private canTakeUp(p: { x: number; y: number }) {
     return !this.active && !this.reading && DRAWING.has(this.tools.tool) && !!this.hitPage(p.x, p.y);
@@ -1999,7 +2035,8 @@ export class NoteEngine {
       this.cb.onPenDetected();
       this.penAt = now;
       this.penPos = p;
-      this.penDown = true;
+      this.penDown = this.penSeen = true;
+      this.penDownAt = now;
       NoteEngine.penIn = this;
       this.penLost = false;
       // a palm that was already resting must not move the page while writing
